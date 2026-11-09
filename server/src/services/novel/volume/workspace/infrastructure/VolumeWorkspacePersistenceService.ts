@@ -234,11 +234,14 @@ export class VolumeWorkspacePersistenceService {
     if (!hydrated.changed) {
       return hydrated.document;
     }
-    return this.persistWorkspaceDocument(novelId, hydrated.document, {
+    const persisted = await this.persistWorkspaceDocument(novelId, hydrated.document, {
       emitEvent: false,
       syncPayoffLedger: false,
       volumeUpdateReason: "chapter_sync",
     });
+    // Hydration rewrites chapter fields only; keep where this workspace came
+    // from so a legacy migration still runs its follow-up ledger sync.
+    return { ...persisted, source: document.source };
   }
 
   protected findVolumeChapterMatch(

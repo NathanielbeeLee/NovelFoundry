@@ -280,7 +280,7 @@ test("style preview, detection and automatic rewrite never reintroduce the sourc
     ],
   }));
   const textPrompts = [];
-  let detectionPrompt = "";
+  const structuredPrompts = [];
   promptRunner.setPromptRunnerLLMFactoryForTests(async () => ({
     async *stream(messages) {
       textPrompts.push(messages.map((message) => String(message.content)).join("\n"));
@@ -288,7 +288,7 @@ test("style preview, detection and automatic rewrite never reintroduce the sourc
     },
   }));
   promptRunner.setPromptRunnerStructuredInvokerForTests(async (input) => {
-    detectionPrompt = input.messages.map((message) => String(message.content)).join("\n");
+    structuredPrompts.push(input.messages.map((message) => String(message.content)).join("\n"));
     return { data: {
       riskScore: 40, summary: "措辞重复", canAutoRewrite: true,
       violations: ["anti-1", "anti-2"].map((id) => ({
@@ -318,8 +318,13 @@ test("style preview, detection and automatic rewrite never reintroduce the sourc
     content: "他拿起钥匙。", styleProfileId: "style-1",
     issues: [{ ruleName: "OrbitReferenceStyle", excerpt: "他拿起钥匙。", suggestion: "避免复制 AtlasEchoCharacter，使用人物动作。" }],
   });
+  // Detection runs before the rewrite; the rewrite adds a semantic-preservation
+  // review that compares prose only and carries no style contract.
+  const detectionPrompt = structuredPrompts[0] ?? "";
   for (const prompt of [...textPrompts, detectionPrompt]) {
     assert.match(prompt, /短句推进，避免空泛总结/);
+  }
+  for (const prompt of [...textPrompts, ...structuredPrompts]) {
     assert.doesNotMatch(prompt, /AtlasEchoCharacter|OrbitReferenceStyle|北凉王世子|雪中悍刀行/);
   }
   assert.match(detectionPrompt, /global_anti_ai_rule_ids/);

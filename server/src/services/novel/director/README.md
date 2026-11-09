@@ -14,6 +14,7 @@ automation; it does not own a second chapter writer or fact ledger.
 - `recovery/`: stale lease and resume decisions;
 - `phases/`: stage-specific contracts and policies.
 
-Routes and Creative Hub start commands through the facade. Read projections are
+Routes and Creative Hub start commands through the runtime facade:
+`import { ... } from "./runtime/directorSubsystem"`. Read projections are
 side-effect free. Chapter generation and repair delegate to the shared chapter
 runtime and timeline finalization boundary.

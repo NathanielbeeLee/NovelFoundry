@@ -4,6 +4,9 @@ require("../dist/app.js");
 const { NovelDirectorService } = require("../dist/services/novel/director/NovelDirectorService.js");
 const { NovelDirectorConfirmRuntime } = require("../dist/services/novel/director/runtime/novelDirectorConfirmRuntime.js");
 const { prisma } = require("../dist/db/prisma.js");
+const {
+  novelCreateResourceRecommendationService,
+} = require("../dist/services/novel/NovelCreateResourceRecommendationService.js");
 
 function buildDirectorInput(overrides = {}) {
   return {
@@ -180,7 +183,15 @@ test("confirmCandidate returns the in-flight novel instead of creating a second 
   }
 });
 
-test("confirm runtime creates the novel through the standard runtime node", async () => {
+test("confirm runtime creates the novel through the standard runtime node", async (t) => {
+  // Genre and story-mode selection is an AI recommendation owned by its own
+  // service; this test covers runtime node wiring, not that recommendation.
+  t.mock.method(novelCreateResourceRecommendationService, "resolveRequired", async () => ({
+    genreId: "genre_demo",
+    primaryStoryModeId: "story_mode_demo",
+    recommendation: null,
+    promptBlock: "",
+  }));
   const calls = [];
   const backgroundRuns = [];
   const builtSeeds = [];
@@ -190,6 +201,8 @@ test("confirm runtime creates the novel through the standard runtime node", asyn
     competingFeel: "稳定推进",
     first30ChapterPromise: "前 30 章持续兑现成长",
     commercialTags: ["AI 写作", "长篇完成"],
+    // An explicit platform skips the separate AI platform recommendation.
+    writingPlatformPreference: "qidian_male",
   });
   const runtime = new NovelDirectorConfirmRuntime({
     workflowService: {

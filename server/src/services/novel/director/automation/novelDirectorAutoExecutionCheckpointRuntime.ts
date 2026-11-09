@@ -228,6 +228,8 @@ export async function resolveQualityRepairNoticeAction(
     payload?: string | null;
     approveAutoExecutionScope?: boolean;
     skipCurrentQualityRepair?: boolean;
+    /** True only for the replan notice the author explicitly chose to skip. */
+    skipCurrentReplan?: boolean;
     qualityIssueChapter?: DirectorAutoExecutionChapterRef | null;
   },
 ): Promise<{
@@ -263,7 +265,10 @@ export async function resolveQualityRepairNoticeAction(
   const canSkipCurrentQualityRepair = Boolean(
     input.skipCurrentQualityRepair
     && isAiDriverExecution
-    && checkpointType === "chapter_batch_ready",
+    && (
+      checkpointType === "chapter_batch_ready"
+      || (checkpointType === "replan_required" && input.skipCurrentReplan)
+    ),
   );
   const canContinueAfterExplicitApproval = Boolean(
     input.approveAutoExecutionScope

@@ -201,6 +201,10 @@ function createContextPackage() {
         powerLevel: "普通人",
         currentState: "被压制",
         currentGoal: "抢回主动权",
+        appearance: "眼尾狭长，额前总有被火燎卷的碎发",
+        physique: "偏瘦，肩背却很稳",
+        signatureDetail: "思考时会用拇指摩挲旧铜戒",
+        voiceTexture: "声音偏低，越危险越慢",
         attireStyle: "洗旧的深灰工装外套，袖口留有维修区油渍。",
         presenceImpression: "沉默克制，但进入现场后会让周围人自然等待他的判断。",
         prohibitions: ["不得突然拥有超自然能力"],
@@ -724,6 +728,10 @@ test("chapter layered contexts carry volume mission, character duties and repair
   assert.ok(writeContext.characterBehaviorGuides.some((item) => item.absenceRisk === "high"));
   assert.ok(writeContext.characterBehaviorGuides.some((item) => item.visibleProfileSummary?.includes("常见穿着=洗旧的深灰工装外套")));
   assert.ok(writeContext.characterBehaviorGuides.some((item) => item.visibleProfileSummary?.includes("登场印象=沉默克制")));
+  const heroVisibleProfile = writeContext.characterBehaviorGuides.find((item) => item.name === "主角")?.visibleProfileSummary ?? "";
+  assert.match(heroVisibleProfile, /样貌\/体态=眼尾狭长.*偏瘦，肩背却很稳/);
+  assert.match(heroVisibleProfile, /标志=思考时会用拇指摩挲旧铜戒/);
+  assert.match(heroVisibleProfile, /声音=声音偏低/);
   assert.ok(writeContext.obligationContract.requiredCharacterAppearances.includes("女二（已缺席 3 章，宜自然带出）"));
   assert.match(writeContext.narrativeProgressHint, /第 5 章 \/ 预计共 20 章/);
   assert.ok(writeContext.pendingCandidateGuards.some((item) => item.proposedName === "林策"));

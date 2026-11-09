@@ -305,10 +305,9 @@ test("runDirectorStructuredOutlinePhase persists chapter detail after each compl
       endOrder: 2,
     },
   ]);
-  assert.deepEqual(rebuildCalls, [{
-    novelId: "novel-demo",
-    options: { sourceType: "rebuild_projection" },
-  }]);
+  // Chapter-contract refinement does not change volume role assignments, so
+  // character dynamics are not rebuilt here (see registerNovelEventHandlers).
+  assert.deepEqual(rebuildCalls, []);
   assert.deepEqual(resetFindManyCalls[0].where.order, { gte: 1, lte: 2 });
   assert.ok(resetDeletions.some(([table]) => table === "stateChangeProposal"));
   assert.ok(resetDeletions.some(([table]) => table === "openConflict"));
@@ -511,8 +510,7 @@ test("runDirectorStructuredOutlinePhase resumes from the next incomplete chapter
     },
   ]);
   assert.deepEqual(resetFindManyCalls[0].where.order, { gte: 1, lte: 2 });
-  assert.deepEqual(rebuildCalls, [{
-    novelId: "novel-demo",
-    options: { sourceType: "rebuild_projection" },
-  }]);
+  // Chapter-contract refinement does not change volume role assignments, so
+  // character dynamics are not rebuilt here (see registerNovelEventHandlers).
+  assert.deepEqual(rebuildCalls, []);
 });

@@ -104,13 +104,25 @@ test("completed knowledge delete job leaves archived document index status idle"
   const service = new RagIndexService({}, {});
   const originalFindUnique = prisma.ragIndexJob.findUnique;
   const originalUpdate = prisma.ragIndexJob.update;
+  const originalJobUpdateMany = prisma.ragIndexJob.updateMany;
   const originalUpdateMany = prisma.knowledgeDocument.updateMany;
   let updateManyArgs = null;
 
-  prisma.ragIndexJob.findUnique = async () => ({
+  const job = {
+    id: "rag-job-delete",
     status: "running",
     payloadJson: null,
-  });
+    ownerType: "knowledge_document",
+    ownerId: "knowledge-doc-1",
+    jobType: "delete",
+  };
+  prisma.ragIndexJob.findUnique = async () => ({ ...job });
+  // Status transitions are compare-and-swap on the previously read status.
+  prisma.ragIndexJob.updateMany = async ({ where, data }) => {
+    if (where.status !== job.status) return { count: 0 };
+    job.status = data.status;
+    return { count: 1 };
+  };
   prisma.ragIndexJob.update = async (args) => {
     if (args.data.status) {
       return {
@@ -141,6 +153,7 @@ test("completed knowledge delete job leaves archived document index status idle"
   } finally {
     prisma.ragIndexJob.findUnique = originalFindUnique;
     prisma.ragIndexJob.update = originalUpdate;
+    prisma.ragIndexJob.updateMany = originalJobUpdateMany;
     prisma.knowledgeDocument.updateMany = originalUpdateMany;
   }
 });

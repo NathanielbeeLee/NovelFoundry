@@ -1372,6 +1372,138 @@ test("runFromReady can skip a replan notice and continue the remaining auto-exec
   assert.equal(calls.some((call) => call[0] === "recordCheckpoint" && call[2] === "replan_required"), false);
   assert.ok(calls.some((call) => call[0] === "recordCheckpoint" && call[2] === "workflow_completed"));
 });
+test("runFromReady skips only the current replan notice and still stops at a later replan", async () => {
+  const calls = [];
+  const completedOrders = new Set();
+  const runtime = new NovelDirectorAutoExecutionRuntime({
+    tokenBudgetService: { evaluateBoundary: async () => ({ status: "unlimited" }) },
+    novelContextService: {
+      async listChapters() {
+        return [1, 2, 3].map((order) => (
+          completedOrders.has(order)
+            ? { id: `chapter-${order}`, order, generationState: "approved", chapterStatus: "completed", content: `正文${order}` }
+            : withExecutionDetail({ id: `chapter-${order}`, order, generationState: "planned", chapterStatus: "unplanned", content: "" })
+        ));
+      },
+    },
+    novelService: {
+      async startPipelineJob(_novelId, options) {
+        calls.push(["startPipelineJob", options.startOrder, options.endOrder]);
+        return calls.filter((call) => call[0] === "startPipelineJob").length === 1
+          ? { id: "job-replan", status: "queued" }
+          : { id: `job-after-skip-${options.startOrder}`, status: "queued" };
+      },
+      async findActivePipelineJobForRange() {
+        return null;
+      },
+      async getPipelineJobById(jobId) {
+        calls.push(["getPipelineJobById", jobId]);
+        if (jobId === "job-after-skip-2") {
+          completedOrders.add(2);
+          return {
+            id: jobId,
+            status: "succeeded",
+            progress: 1,
+            startOrder: 2,
+            endOrder: 2,
+            currentStage: null,
+            currentItemLabel: null,
+            payload: JSON.stringify({ replanAlertDetails: ["第 2 章需要重规划"] }),
+            noticeCode: "PIPELINE_REPLAN_REQUIRED",
+            noticeSummary: "State-driven replan is required before continuing: 第 2 章需要重规划",
+            error: null,
+          };
+        }
+        if (jobId.startsWith("job-after-skip-")) {
+          const order = Number(jobId.replace("job-after-skip-", ""));
+          completedOrders.add(order);
+          return {
+            id: jobId,
+            status: "succeeded",
+            progress: 1,
+            startOrder: order,
+            endOrder: order,
+            currentStage: null,
+            currentItemLabel: null,
+            noticeSummary: null,
+            error: null,
+          };
+        }
+        completedOrders.add(1);
+        return {
+          id: "job-replan",
+          status: "succeeded",
+          progress: 1,
+          startOrder: 1,
+          endOrder: 1,
+          currentStage: null,
+          currentItemLabel: null,
+          payload: JSON.stringify({
+            repairMode: "heavy_repair",
+            replanAlertDetails: ["第 1 章需要重规划"],
+          }),
+          noticeCode: "PIPELINE_REPLAN_REQUIRED",
+          noticeSummary: "State-driven replan is required before continuing: 第 1 章需要重规划",
+          error: null,
+        };
+      },
+      async cancelPipelineJob() {
+        calls.push(["cancelPipelineJob"]);
+      },
+    },
+    workflowService: {
+      async bootstrapTask(input) {
+        calls.push([
+          "bootstrapTask",
+          input.seedPayload.autoExecution?.qualityDebtChapterOrders ?? [],
+        ]);
+      },
+      async getTaskById() {
+        return { status: "running" };
+      },
+      async markTaskRunning() {
+        calls.push(["markTaskRunning"]);
+      },
+      async recordCheckpoint(taskId, input) {
+        calls.push(["recordCheckpoint", taskId, input.checkpointType, input.seedPayload.autoExecution.qualityDebtChapterOrders ?? []]);
+      },
+      async markTaskFailed() {
+        calls.push(["markTaskFailed"]);
+      },
+    },
+    buildDirectorSeedPayload(_request, _novelId, extra) {
+      return extra ?? {};
+    },
+    async recordAutoApproval(input) {
+      calls.push(["recordAutoApproval", input.checkpointType, input.qualityRepairRisk.riskLevel]);
+    },
+  });
+
+  await runtime.runFromReady({
+    taskId: "task-auto-exec",
+    novelId: "novel-1",
+    request: buildRequest(),
+    existingState: {
+      enabled: true,
+      mode: "chapter_range",
+      firstChapterId: "chapter-1",
+      startOrder: 1,
+      endOrder: 3,
+      totalChapterCount: 3,
+      pipelineJobId: null,
+      pipelineStatus: null,
+    },
+    skipCurrentQualityRepair: true,
+  });
+
+  assert.deepEqual(calls.filter((call) => call[0] === "startPipelineJob").map((call) => call.slice(1)), [
+    [1, 1],
+    [2, 2],
+  ]);
+  assert.ok(calls.some((call) => call[0] === "recordCheckpoint" && call[2] === "replan_required"));
+  assert.equal(calls.some((call) => call[0] === "recordCheckpoint" && call[2] === "workflow_completed"), false);
+});
+
 
 test("auto-execution state drops blank chapters from skipped quality debt", () => {
   const state = buildDirectorAutoExecutionState({

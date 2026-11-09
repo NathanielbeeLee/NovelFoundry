@@ -29,6 +29,12 @@ time; a stub that no longer matches the module fails that file, not others.
 
 ## Disposable SQLite setup
 
+`run-tests.cjs` builds an empty schema-only SQLite file under
+`.tmp/server-tests/` from `schema.sqlite.prisma` for every run and passes it as
+`DATABASE_URL`. Suites that reach Prisma never open the developer `dev.db` and
+do not depend on its migration state or data. A test that needs data seeds it
+itself; one that relies on a setting being enabled sets it explicitly.
+
 Initialize a new temporary SQLite file before applying a Prisma schema. The
 schema engine can fail without a useful diagnostic when the target file does
 not exist. An empty SQLite file with `user_version = 0` provides a stable

@@ -32,6 +32,13 @@ requires `replan_required` even if the notice is absent or still describes a
 local review issue. Automatic continuation, scope approval, and skipping local
 repair cannot bypass that boundary.
 
+The only exception is the author's explicit continue from a `replan_required`
+checkpoint. That run treats the replan notice that produced the checkpoint as
+handled: the chapter is recorded as deferred quality debt and the range
+continues. The exception is consumed by the first replan notice in the run; a
+later replan in the same run pauses again. Without this, continuing from the
+checkpoint re-read the same notice and paused immediately.
+
 Automatic continuation pauses for provider failure, quota exhaustion, an
 explicit replan decision, unusable output, or data and runtime safety failure.
 A local chapter quality issue is repair work or quality debt and remains

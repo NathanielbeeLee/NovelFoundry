@@ -44,6 +44,7 @@ async function main() {
   const { StyleBindingService } = require(path.join(repoRoot, "server", "dist", "services", "styleEngine", "StyleBindingService.js"));
   const { ragServices } = require(path.join(repoRoot, "server", "dist", "services", "rag", "index.js"));
   const { auditService } = require(path.join(repoRoot, "server", "dist", "services", "audit", "AuditService.js"));
+  const { buildChapterExecutionContractHash } = require(path.join(repoRoot, "server", "dist", "services", "planner", "plannerPersistence.js"));
 
   const original = {
     ensureStoryWorldSlice: NovelWorldSliceService.prototype.ensureStoryWorldSlice,
@@ -275,10 +276,14 @@ async function main() {
       },
     });
 
+    // A saved chapter plan is reused only when it is bound to the chapter's
+    // current execution contract; otherwise context assembly replans with AI.
+    const contractChapter = await prisma.chapter.findUnique({ where: { id: chapter.id } });
     await prisma.storyPlan.create({
       data: {
         novelId: novel.id,
         chapterId: chapter.id,
+        rawPlanJson: JSON.stringify({ executionContractHash: buildChapterExecutionContractHash(contractChapter) }),
         level: "chapter",
         status: "active",
         planRole: "pressure",

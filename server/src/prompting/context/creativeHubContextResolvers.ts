@@ -1,5 +1,14 @@
-import { novelProductionStatusService } from "../../services/novel/NovelProductionStatusService";
-import { novelSetupStatusService } from "../../services/novel/NovelSetupStatusService";
+// Product status services load on first use. Importing them eagerly made the
+// prompt runner pull in the whole novel application at module load, creating
+// circular imports for any service that both uses the prompt runner and is
+// imported by the application (for example continuation and RAG services).
+async function loadNovelSetupStatusService() {
+  return (await import("../../services/novel/NovelSetupStatusService")).novelSetupStatusService;
+}
+
+async function loadNovelProductionStatusService() {
+  return (await import("../../services/novel/NovelProductionStatusService")).novelProductionStatusService;
+}
 import type { PromptContextBlock } from "../core/promptTypes";
 import { estimateContextTokens } from "./ContextBroker";
 import type { PromptContextResolver, PromptExecutionContext } from "./types";
@@ -103,7 +112,7 @@ const creativeHubNovelSetupStatusResolver: PromptContextResolver = {
     if (!novelId) {
       return null;
     }
-    const setup = await novelSetupStatusService.getNovelSetupStatus(novelId);
+    const setup = await (await loadNovelSetupStatusService()).getNovelSetupStatus(novelId);
     if (!setup) {
       return null;
     }
@@ -126,7 +135,7 @@ const creativeHubProductionStatusResolver: PromptContextResolver = {
     if (!novelId) {
       return null;
     }
-    const status = await novelProductionStatusService.getNovelProductionStatus({ novelId });
+    const status = await (await loadNovelProductionStatusService()).getNovelProductionStatus({ novelId });
     return createContextBlock({
       id: `creative_hub.production_status:${novelId}`,
       group: "creative_hub.production_status",

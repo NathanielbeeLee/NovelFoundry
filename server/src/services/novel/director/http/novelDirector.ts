@@ -41,7 +41,7 @@ import { DirectorBookAutomationProjectionService } from "../projections/Director
 import { DirectorCommandService } from "../commands/DirectorCommandService";
 import { DirectorTaskSnapshotService } from "../projections/DirectorTaskSnapshotService";
 import { NovelDirectorService } from "../NovelDirectorService";
-import { novelDirectorIdeaInspirationService } from "../NovelDirectorIdeaInspirationService";
+import { novelDirectorIdeaInspirationService } from "../phases/NovelDirectorIdeaInspirationService";
 import { directorPersistedCandidateSchema } from "../runtime/novelDirectorSchemas";
 import { directorBookTokenBudgetService } from "../runtime/usage";
 

@@ -10,6 +10,8 @@ eventsStub.loaded = true;
 eventsStub.exports = {
   novelEventBus: {
     async emit() {},
+    // Modules such as BatchContextCache subscribe at load time.
+    on() {},
   },
 };
 require.cache[eventsEntry] = eventsStub;

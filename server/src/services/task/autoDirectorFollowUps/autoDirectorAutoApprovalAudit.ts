@@ -236,6 +236,8 @@ async function pruneOlderAutoDirectorAutoApprovalRecords(novelId: string): Promi
   });
 }
 
+const RECENT_AUTO_APPROVAL_RECORDS_PER_NOVEL = 10;
+
 export async function loadRecentAutoDirectorAutoApprovalRecords(
   novelIds: string[],
 ): Promise<AutoDirectorAutoApprovalRecordRow[]> {
@@ -244,23 +246,16 @@ export async function loadRecentAutoDirectorAutoApprovalRecords(
     return [];
   }
   try {
-    const rows = await prisma.autoDirectorAutoApprovalRecord.findMany({
-      where: {
-        novelId: {
-          in: uniqueNovelIds,
-        },
-      },
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    });
-    const countByNovelId = new Map<string, number>();
-    return rows.filter((row) => {
-      const count = countByNovelId.get(row.novelId) ?? 0;
-      if (count >= 10) {
-        return false;
-      }
-      countByNovelId.set(row.novelId, count + 1);
-      return true;
-    }).sort((left, right) => {
+    // Bounded per-novel reads: a long book accumulates approvals at every
+    // chapter batch, and only the latest few are shown.
+    const perNovelRows = await Promise.all(uniqueNovelIds.map((novelId) => (
+      prisma.autoDirectorAutoApprovalRecord.findMany({
+        where: { novelId },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: RECENT_AUTO_APPROVAL_RECORDS_PER_NOVEL,
+      })
+    )));
+    return perNovelRows.flat().sort((left, right) => {
       const createdAtDiff = right.createdAt.getTime() - left.createdAt.getTime();
       if (createdAtDiff !== 0) {
         return createdAtDiff;

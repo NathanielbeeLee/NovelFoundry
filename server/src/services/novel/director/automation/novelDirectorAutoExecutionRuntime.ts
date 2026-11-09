@@ -171,6 +171,9 @@ export class NovelDirectorAutoExecutionRuntime {
         });
       }
 
+      // An explicit "skip and continue" from a replan checkpoint applies to the
+      // replan the author saw, not to later replans raised in this run.
+      let currentReplanSkipAvailable = Boolean(input.skipCurrentQualityRepair);
       autoExecutionLoop:
       while (true) {
       if (!pipelineJobId) {
@@ -359,8 +362,12 @@ export class NovelDirectorAutoExecutionRuntime {
             payload: job.payload,
             approveAutoExecutionScope: input.approveAutoExecutionScope,
             skipCurrentQualityRepair: input.skipCurrentQualityRepair,
+            skipCurrentReplan: currentReplanSkipAvailable,
             qualityIssueChapter,
           });
+          if (noticeAction.checkpointType === "replan_required") {
+            currentReplanSkipAvailable = false;
+          }
           if (noticeAction.action === "auto_continue") {
             pipelineJobId = "";
             ({ range, autoExecution } = await resolveAutoExecutionRuntimeRangeAndState(this.deps, {

@@ -15,6 +15,10 @@ below; their source evidence is retained in local maintainer archives.
 - The AI book-opening wizard restores your idea, settings and current step after a refresh. When direction generation cannot start, the reasons appear next to the button.
 - AI generation keeps the output length set for a task or model route, reducing truncated planning results on gateways with conservative defaults.
 - Automatic world preparation for a chapter uses the model you selected for that work.
+- Choosing to continue after a "replan needed" pause in automatic writing now carries on with the remaining chapters, recording that chapter as a quality follow-up item. A new replan need later in the same run still pauses for your decision.
+- Book analysis counts AI usage accurately when several sections or character profiles are generated at once, so the analysis budget limit applies as set.
+- Converting an older project to volume planning also updates its foreshadowing ledger.
+- Auto-director task lists load only the most recent automatic approvals for each book, keeping long-running books responsive.
 
 ### 2026-10-29
 

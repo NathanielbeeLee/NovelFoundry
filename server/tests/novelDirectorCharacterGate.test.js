@@ -291,6 +291,8 @@ test("director character phase applies an existing draft cast option without reg
   assert.equal(autoGenerateCalls, 0);
   assert.equal(applyCalls, 1);
   assert.deepEqual(applyArgs[0]?.[2], {
+    // Without startup background enrichment, visible profiles are generated synchronously.
+    postApplyMode: "sync",
     visibleProfileGeneration: {
       provider: "deepseek",
       model: "deepseek-chat",

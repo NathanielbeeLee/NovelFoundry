@@ -16,6 +16,9 @@ const { ragServices } = require("../dist/services/rag/index.js");
 const { providerBalanceService } = require("../dist/services/settings/ProviderBalanceService.js");
 const { STYLE_EXTRACTION_TIMEOUT_MS_KEY } = require("../dist/services/settings/StyleEngineRuntimeSettingsService.js");
 const { prisma } = require("../dist/db/prisma.js");
+const {
+  novelCreateResourceRecommendationService,
+} = require("../dist/services/novel/NovelCreateResourceRecommendationService.js");
 
 function listen(server) {
   return new Promise((resolve) => {
@@ -144,7 +147,10 @@ test("PUT /api/settings/rag saves extended settings and auto-enqueues reindex", 
         embeddingTimeoutMs: current.embeddingTimeoutMs,
         embeddingMaxRetries: current.embeddingMaxRetries,
         embeddingRetryBaseMs: current.embeddingRetryBaseMs,
-        enabled: current.enabled,
+        embeddingConcurrency: current.embeddingConcurrency,
+        qdrantUpsertConcurrency: current.qdrantUpsertConcurrency,
+        // Auto-reindex only runs while retrieval is enabled.
+        enabled: true,
         qdrantUrl: current.qdrantUrl,
         qdrantTimeoutMs: current.qdrantTimeoutMs,
         qdrantUpsertMaxBytes: current.qdrantUpsertMaxBytes,
@@ -182,6 +188,8 @@ test("PUT /api/settings/rag saves extended settings and auto-enqueues reindex", 
         embeddingTimeoutMs: current.embeddingTimeoutMs,
         embeddingMaxRetries: current.embeddingMaxRetries,
         embeddingRetryBaseMs: current.embeddingRetryBaseMs,
+        embeddingConcurrency: current.embeddingConcurrency,
+        qdrantUpsertConcurrency: current.qdrantUpsertConcurrency,
         enabled: current.enabled,
         qdrantUrl: current.qdrantUrl,
         qdrantTimeoutMs: current.qdrantTimeoutMs,
@@ -829,19 +837,18 @@ test("POST /api/settings/custom-providers creates a custom provider entry", asyn
   const originalCreate = prisma.aPIKey.create;
   const originalFetch = global.fetch;
   const httpFetch = originalFetch.bind(global);
-  prisma.aPIKey.findUnique = async () => null;
-  prisma.aPIKey.create = async ({ data }) => ({
-    id: "api-key-custom-created",
-    provider: data.provider,
-    displayName: data.displayName,
-    key: data.key,
-    model: data.model,
-    baseURL: data.baseURL,
-    requestProtocol: data.requestProtocol,
-    isActive: data.isActive,
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  });
+  // Discovery re-reads the provider after creation to detect concurrent edits.
+  let createdProvider = null;
+  prisma.aPIKey.findUnique = async () => createdProvider;
+  prisma.aPIKey.create = async ({ data }) => {
+    createdProvider = {
+      ...data,
+      id: "api-key-custom-created",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    return createdProvider;
+  };
   global.fetch = async () => new Response(JSON.stringify({
     data: [{ id: "story-model" }, { id: "story-model-pro" }],
   }), {
@@ -1129,7 +1136,14 @@ test("creative hub thread create and state routes return success payloads", asyn
   }
 });
 
-test("novel routes preserve book framing fields through create-get-update cycle", async () => {
+test("novel routes preserve book framing fields through create-get-update cycle", async (t) => {
+  // Genre and story-mode recommendation is an AI step with its own tests.
+  t.mock.method(novelCreateResourceRecommendationService, "resolveRequired", async () => ({
+    genreId: undefined,
+    primaryStoryModeId: undefined,
+    recommendation: null,
+    promptBlock: "",
+  }));
   const app = createApp();
   const server = http.createServer(app);
   const port = await listen(server);

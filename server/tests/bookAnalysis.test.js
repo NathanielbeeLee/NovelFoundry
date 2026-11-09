@@ -66,8 +66,10 @@ test("BookAnalysisBudgetGuard increments used tokens and throws budget_exceeded"
   const original = {
     findUnique: prisma.bookAnalysis.findUnique,
     update: prisma.bookAnalysis.update,
+    updateMany: prisma.bookAnalysis.updateMany,
   };
   let usedTokens = 900;
+  prisma.bookAnalysis.updateMany = async () => ({ count: 0 });
   prisma.bookAnalysis.update = async ({ data }) => {
     usedTokens = typeof data.usedTokens === "number" ? data.usedTokens : usedTokens + data.usedTokens.increment;
     return { budgetTokens: 1000, usedTokens };
@@ -92,6 +94,33 @@ test("BookAnalysisBudgetGuard increments used tokens and throws budget_exceeded"
   } finally {
     prisma.bookAnalysis.findUnique = original.findUnique;
     prisma.bookAnalysis.update = original.update;
+    prisma.bookAnalysis.updateMany = original.updateMany;
+  }
+});
+
+test("BookAnalysisBudgetGuard counts concurrent sections without losing tokens", async () => {
+  const original = { update: prisma.bookAnalysis.update, updateMany: prisma.bookAnalysis.updateMany };
+  let usedTokens = null;
+  prisma.bookAnalysis.updateMany = async ({ where, data }) => {
+    if (where.usedTokens === null && usedTokens === null) {
+      usedTokens = data.usedTokens;
+      return { count: 1 };
+    }
+    return { count: 0 };
+  };
+  prisma.bookAnalysis.update = async ({ data }) => {
+    assert.equal(typeof data.usedTokens.increment, "number", "token usage must be an atomic increment");
+    await delay(1);
+    usedTokens += data.usedTokens.increment;
+    return { budgetTokens: null, usedTokens };
+  };
+  try {
+    const guard = new BookAnalysisBudgetGuard("analysis-1");
+    await Promise.all([10, 20, 30].map((totalTokens) => guard.onSectionFinished({ promptTokens: 0, completionTokens: 0, totalTokens })));
+    assert.equal(usedTokens, 60);
+  } finally {
+    prisma.bookAnalysis.update = original.update;
+    prisma.bookAnalysis.updateMany = original.updateMany;
   }
 });
 
@@ -1197,6 +1226,8 @@ test("NovelExportService exports generated chapters as a knowledge document for 
     return {
       title: "雪夜旧案",
       description: "刑侦悬疑",
+      narrativeForm: "long_novel",
+      shortStorySegments: [],
       chapters: [
         { order: 1, title: "雨夜来客", content: "主角在雨夜接到旧案线索。" },
         { order: 2, title: "反向试探", content: "同伴隐瞒关键证词，矛盾升级。" },
@@ -2546,10 +2577,10 @@ test("buildBookAnalysisRagPreChunks turns structured fields into facet chunks", 
 test("HybridRetrievalService retrieveByFacet applies facet filters", async () => {
   const originalFindMany = prisma.knowledgeChunk.findMany;
   const originalDocumentFindMany = prisma.knowledgeDocument.findMany;
-  let capturedWhere = null;
+  const capturedWheres = [];
   prisma.knowledgeDocument.findMany = async () => [{ id: "doc-1" }];
   prisma.knowledgeChunk.findMany = async ({ where }) => {
-    capturedWhere = where;
+    capturedWheres.push(where);
     return [{
       id: "chunk-1",
       ownerType: "knowledge_document",
@@ -2585,7 +2616,9 @@ test("HybridRetrievalService retrieveByFacet applies facet filters", async () =>
 
     assert.equal(rows.length, 1);
     assert.equal(rows[0].id, "chunk-1");
-    assert.deepEqual(capturedWhere.AND, [{
+    // The keyword search carries the facet filter; the later current-chunk check reads by id.
+    const keywordWhere = capturedWheres.find((where) => Array.isArray(where.OR));
+    assert.deepEqual(keywordWhere?.AND, [{
       OR: [{ facetKeys: { contains: "|sellingPointTags=身份反转|" } }],
     }]);
   } finally {
@@ -2807,7 +2840,7 @@ test("NovelReferenceService formats structured timeline nodes by phase", async (
 
   try {
     const service = new NovelReferenceService();
-    const reference = await service.buildReferenceForStage("novel-1", "chapter");
+    const reference = await service.buildReferenceForStage("novel-1", "structured_outline");
 
     assert.match(reference, /\[analysis\.reference\] 测试拆书/);
     assert.match(reference, /### 潜入/);

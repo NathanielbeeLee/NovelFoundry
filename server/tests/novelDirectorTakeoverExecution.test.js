@@ -438,7 +438,7 @@ test("continue_existing from chapter records the production handoff without auto
   assert.equal(checkpointInput.seedPayload.directorSession.runMode, "auto_to_ready");
 });
 
-test("continue_existing chapter takeover does not reuse the requested auto execution range", async () => {
+test("continue_existing chapter takeover clamps the requested auto execution range to the next actionable chapter", async () => {
   let preparedInput = null;
   let bootstrapInput = null;
   let checkpointInput = null;
@@ -493,7 +493,13 @@ test("continue_existing chapter takeover does not reuse the requested auto execu
   });
 
   assert.equal(preparedInput, null);
-  assert.equal(bootstrapInput.seedPayload.autoExecutionPlan, undefined);
+  // The requested range is kept but clamped to the next actionable chapter, so
+  // continuing never re-runs chapters 1-2 that already have prose.
+  assert.deepEqual(bootstrapInput.seedPayload.autoExecutionPlan, {
+    mode: "chapter_range",
+    startOrder: 3,
+    endOrder: 10,
+  });
   assert.equal(checkpointInput.checkpointType, "production_experience_required");
 });
 

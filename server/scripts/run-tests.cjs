@@ -60,6 +60,39 @@ if (files.length === 0) {
   process.exit(1);
 }
 
+// Tests never open the developer database. Build an empty schema-only SQLite
+// file in project scratch space from the current Prisma schema, so suites that
+// reach Prisma neither write into dev.db nor fail on its migration state.
+function createScratchDatabase() {
+  const scratchRoot = path.join(path.dirname(serverRoot), ".tmp", "server-tests");
+  fs.mkdirSync(scratchRoot, { recursive: true });
+  const outputRoot = fs.mkdtempSync(path.join(scratchRoot, "run-"));
+  const databasePath = path.join(outputRoot, "schema.db");
+  const sqlPath = path.join(outputRoot, "schema.sql");
+  // Diff two datamodels, never a configured datasource.
+  const schema = spawnSync(process.platform === "win32" ? "pnpm.cmd" : "pnpm", [
+    "exec", "prisma", "migrate", "diff", "--from-empty", "--to-schema",
+    path.join(serverRoot, "src/prisma/schema.sqlite.prisma"), "--script", "--output", sqlPath,
+  ], {
+    cwd: serverRoot,
+    env: { ...process.env, DATABASE_URL: "file:" + databasePath, PRISMA_HIDE_UPDATE_MESSAGE: "1" },
+    encoding: "utf8",
+  });
+  if (schema.error || schema.status !== 0) {
+    throw schema.error ?? new Error(schema.stderr || schema.stdout || "Could not generate the test database schema.");
+  }
+  const Database = require("better-sqlite3");
+  const database = new Database(databasePath);
+  try {
+    database.exec(fs.readFileSync(sqlPath, "utf8"));
+  } finally {
+    database.close();
+  }
+  return { outputRoot, databasePath };
+}
+
+const scratch = createScratchDatabase();
+
 // Every mode runs each test file in its own process. Several suites replace
 // modules in require.cache (Prisma, prompt runner, services) for offline
 // fixtures; loading all files into one process let those replacements leak
@@ -67,6 +100,11 @@ if (files.length === 0) {
 const result = spawnSync(process.execPath, ["--test", ...files], {
   cwd: serverRoot,
   stdio: "inherit",
+  env: {
+    ...process.env,
+    DATABASE_URL: "file:" + scratch.databasePath,
+    PRISMA_HIDE_UPDATE_MESSAGE: "1",
+  },
 });
 
 process.exit(result.status ?? 1);

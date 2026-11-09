@@ -1,3 +1,4 @@
+const { ChapterRouteWindowService } = require("../dist/services/novel/planning/ChapterRouteWindowService.js");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
@@ -46,8 +47,12 @@ test("pipeline does not regenerate a chapter when正文 persistence is uncertain
     chapterFindMany: prisma.chapter.findMany,
     chapterCount: prisma.chapter.count,
     emit: novelEventBus.emit,
+    ensureRouteWindow: ChapterRouteWindowService.prototype.ensureRouteWindow,
   };
   const updates = [];
+  // Full-book autopilot prepares the chapter route window first; this test
+  // covers what happens after the saved route already exists.
+  ChapterRouteWindowService.prototype.ensureRouteWindow = async () => undefined;
   let generationCalls = 0;
 
   prisma.generationJob.findUnique = async (input) => {
@@ -129,5 +134,6 @@ test("pipeline does not regenerate a chapter when正文 persistence is uncertain
     prisma.chapter.findMany = originals.chapterFindMany;
     prisma.chapter.count = originals.chapterCount;
     novelEventBus.emit = originals.emit;
+    ChapterRouteWindowService.prototype.ensureRouteWindow = originals.ensureRouteWindow;
   }
 });

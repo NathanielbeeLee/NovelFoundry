@@ -149,10 +149,10 @@ test("auto director follow-up service lists recent auto-approved records in auto
       updatedAt: new Date("2026-04-21T09:00:00.000Z"),
     }),
   ]);
-  prisma.autoDirectorAutoApprovalRecord.findMany = async ({ where, orderBy }) => {
-    assert.deepEqual(where, {
-      novelId: { in: ["novel_a"] },
-    });
+  prisma.autoDirectorAutoApprovalRecord.findMany = async ({ where, orderBy, take }) => {
+    // Recent records are read per novel with a bound.
+    assert.deepEqual(where, { novelId: "novel_a" });
+    assert.equal(take, 10);
     assert.deepEqual(orderBy, [{ createdAt: "desc" }, { id: "desc" }]);
     return [
       {

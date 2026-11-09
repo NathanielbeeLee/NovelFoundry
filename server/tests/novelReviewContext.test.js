@@ -243,6 +243,7 @@ test("manual review and manual audit pass assembled chapter review context into 
     id: "chapter-1",
     title: "第1章",
     content: "章节正文",
+    updatedAt: new Date("2026-11-09T00:00:00.000Z"),
     novel: { title: "测试小说" },
   });
   prisma.chapter.update = async (payload) => {
@@ -280,13 +281,13 @@ test("manual review and manual audit pass assembled chapter review context into 
       ["full", "shared-review-context"],
       ["plot", "shared-review-context"],
     ]);
-    assert.deepEqual(chapterUpdateCalls[0], {
-      where: { id: "chapter-1" },
-      data: {
-        generationState: "reviewed",
-        chapterStatus: "completed",
-      },
-    });
+    // Manual review records its result through the shared chapter quality loop.
+    assert.equal(chapterUpdateCalls[0].where.id, "chapter-1");
+    assert.equal(chapterUpdateCalls[0].data.chapterStatus, "completed");
+    assert.equal(chapterUpdateCalls[0].data.generationState, "approved");
+    const qualityLoop = JSON.parse(chapterUpdateCalls[0].data.riskFlags).qualityLoop;
+    assert.equal(qualityLoop.source, "manual_review");
+    assert.equal(qualityLoop.recommendedAction, "continue");
   } finally {
     prisma.chapter.findFirst = originalChapterFindFirst;
     prisma.chapter.update = originalChapterUpdate;
@@ -369,6 +370,7 @@ test("manual review and manual audit fail loudly when chapter context assembly b
     id: "chapter-1",
     title: "第1章",
     content: "章节正文",
+    updatedAt: new Date("2026-11-09T00:00:00.000Z"),
     novel: { title: "测试小说" },
   });
   GenerationContextAssembler.prototype.assemble = async () => {
@@ -419,6 +421,7 @@ test("repair stream fails loudly when chapter context assembly breaks", async ()
     id: "chapter-1",
     title: "第1章",
     content: "章节正文",
+    updatedAt: new Date("2026-11-09T00:00:00.000Z"),
     novel: { title: "测试小说" },
   });
   prisma.novelBible.findUnique = async () => ({ rawContent: "作品圣经" });

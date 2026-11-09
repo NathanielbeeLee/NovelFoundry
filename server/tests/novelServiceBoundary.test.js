@@ -71,6 +71,8 @@ test("shared novel application services returns one process-level instance", () 
 test("production code gets application capabilities through the shared singleton", () => {
   const allowedDirectFactoryFiles = new Set([
     path.join("services", "novel", "application", "NovelApplicationServices.ts"),
+    // Factory definition; callers still go through sharedNovelServices.
+    path.join("services", "novel", "application", "capabilities", "DefaultNovelApplicationServices.ts"),
     path.join("services", "novel", "application", "sharedNovelServices.ts"),
     path.join("services", "novel", "NovelService.ts"),
     path.join("services", "novel", "NovelArtifactService.ts"),
@@ -109,7 +111,8 @@ test("event handlers do not import heavy side-effect executors directly", () => 
 test("global replan callers require an explicit stop_for_replan action", () => {
   const plannerSource = readSource("services", "planner", "PlannerService.ts");
   const reviewSource = readSource("services", "novel", "novelCoreReviewService.ts");
-  const pipelineSource = readSource("services", "novel", "novelCorePipelineService.ts");
+  // Full-book pipeline chapter loop owns the stop decision.
+  const pipelineSource = readSource("services", "novel", "production", "NovelPipelineExecutor.ts");
 
   assert.equal(plannerSource.includes(').action === "stop_for_replan"'), true);
   assert.equal(reviewSource.includes('replanRecommendation.action === "stop_for_replan"'), true);
@@ -133,7 +136,7 @@ test("core chapter generation delegates to production capabilities instead of ru
 });
 
 test("application chapter generation stays on the unified production orchestrator path", () => {
-  const source = readSource("services", "novel", "application", "NovelApplicationServices.ts");
+  const source = readSource("services", "novel", "application", "capabilities", "NovelProductionApplication.ts");
 
   assert.equal(source.includes("novelProductionOrchestrator.runStage"), true);
   assert.equal(source.includes("stage: \"chapter_execution\""), true);

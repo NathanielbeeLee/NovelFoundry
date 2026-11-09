@@ -34,23 +34,32 @@ export class BookAnalysisBudgetGuard {
 
   async onSectionFinished(usage: LlmTokenUsageSnapshot | null | undefined): Promise<void> {
     const tokenCount = readUsageTokens(usage);
-    // Prisma increment on NULL yields NULL — read first and compute manually as fallback.
-    const current = await prisma.bookAnalysis.findUnique({
-      where: { id: this.analysisId },
-      select: { budgetTokens: true, usedTokens: true },
+    const select = { budgetTokens: true, usedTokens: true } as const;
+    if (tokenCount <= 0) {
+      const current = await prisma.bookAnalysis.findUnique({ where: { id: this.analysisId }, select });
+      return this.assertWithinBudget(current);
+    }
+    // Sections and character profiles finish concurrently, so the count must be
+    // an atomic increment rather than read-then-write. Prisma's increment
+    // leaves NULL as NULL, so a NULL count is first normalized to zero.
+    await prisma.bookAnalysis.updateMany({
+      where: { id: this.analysisId, usedTokens: null },
+      data: { usedTokens: 0 },
     });
-    const updated = tokenCount > 0
-      ? await prisma.bookAnalysis.update({
-          where: { id: this.analysisId },
-          data: { usedTokens: (current?.usedTokens ?? 0) + tokenCount },
-          select: { budgetTokens: true, usedTokens: true },
-        })
-      : current;
+    const updated = await prisma.bookAnalysis.update({
+      where: { id: this.analysisId },
+      data: { usedTokens: { increment: tokenCount } },
+      select,
+    });
+    this.assertWithinBudget(updated);
+  }
 
+  private assertWithinBudget(
+    updated: { budgetTokens: number | null; usedTokens: number | null } | null,
+  ): void {
     if (!updated?.budgetTokens) {
       return;
     }
-
     const usedTokens = updated.usedTokens ?? 0;
     if (usedTokens > updated.budgetTokens) {
       throw new BookAnalysisBudgetExceededError(this.analysisId, usedTokens, updated.budgetTokens);
