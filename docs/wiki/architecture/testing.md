@@ -16,6 +16,17 @@ Use focused tests for runtime, prompt, schema, recovery, and cross-module change
 
 Tests should use deterministic fixtures and must not depend on real model calls or private novels. Destructive database checks require the same backup and restore safeguards as development operations.
 
+## Process isolation
+
+`server/scripts/run-tests.cjs` runs every test file in its own process in all
+modes, including the fast group. Many suites install offline fixtures by
+replacing modules in `require.cache` (Prisma, the prompt runner, services);
+in a shared process those replacements leak into later files, so a broken
+fixture in one file appears as failures elsewhere and real regressions get lost
+among them. Do not reintroduce in-process loading of the whole suite. A suite
+that replaces modules must stub every export the code under test uses at load
+time; a stub that no longer matches the module fails that file, not others.
+
 ## Disposable SQLite setup
 
 Initialize a new temporary SQLite file before applying a Prisma schema. The

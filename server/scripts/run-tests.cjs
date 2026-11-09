@@ -60,13 +60,10 @@ if (files.length === 0) {
   process.exit(1);
 }
 
-if (mode === "fast") {
-  for (const file of files) {
-    require(file);
-  }
-  return;
-}
-
+// Every mode runs each test file in its own process. Several suites replace
+// modules in require.cache (Prisma, prompt runner, services) for offline
+// fixtures; loading all files into one process let those replacements leak
+// into unrelated suites and hid real regressions behind hundreds of failures.
 const result = spawnSync(process.execPath, ["--test", ...files], {
   cwd: serverRoot,
   stdio: "inherit",
