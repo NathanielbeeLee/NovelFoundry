@@ -332,18 +332,8 @@ are retained in [NOTICE](NOTICE).
 
 ## Latest update
 
-### 2026-11-09
+### 2026-11-26
 
-- Automatic chapter splitting accepts a volume whose chapter titles are only slightly repetitive and shows a reminder to vary them, so planning continues to the next step. Duplicate titles and heavily repetitive title lists still ask for a new attempt.
-- Chapter synchronization continues when AI returns a foreshadowing record without supporting text, saving that foreshadowing with the evidence that is available.
-- Character names fit the story's era, region and each character's background. Names you choose or confirm stay unchanged.
-- Chapter summaries record what each chapter leaves behind, including misunderstandings, unspoken intentions, unresolved conflicts and unfinished promises, helping later chapters continue consistently.
-- The AI book-opening wizard restores your idea, settings and current step after a refresh. When direction generation cannot start, the reasons appear next to the button.
-- AI generation keeps the output length set for a task or model route, reducing truncated planning results on gateways with conservative defaults.
-- Automatic world preparation for a chapter uses the model you selected for that work.
-- Choosing to continue after a "replan needed" pause in automatic writing now carries on with the remaining chapters, recording that chapter as a quality follow-up item. A new replan need later in the same run still pauses for your decision.
-- Book analysis counts AI usage accurately when several sections or character profiles are generated at once, so the analysis budget limit applies as set.
-- Converting an older project to volume planning also updates its foreshadowing ledger.
-- Auto-director task lists load only the most recent automatic approvals for each book, keeping long-running books responsive.
+- Long chapter summaries keep both the opening and the ending in view, so final results and closing hooks continue to inform later chapters even when the manuscript is larger than the summary input budget.
 
 [Full update history](docs/releases/release-notes.md).

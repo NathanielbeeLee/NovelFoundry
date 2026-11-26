@@ -6,6 +6,10 @@ below; their source evidence is retained in local maintainer archives.
 
 ## History
 
+### 2026-11-26
+
+- Long chapter summaries keep both the opening and the ending in view, so final results and closing hooks continue to inform later chapters even when the manuscript is larger than the summary input budget.
+
 ### 2026-11-09
 
 - Automatic chapter splitting accepts a volume whose chapter titles are only slightly repetitive and shows a reminder to vary them, so planning continues to the next step. Duplicate titles and heavily repetitive title lists still ask for a new attempt.

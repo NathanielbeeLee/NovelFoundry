@@ -33,6 +33,12 @@ relationship damage) and unfulfilled promises, costs or questions. It keeps
 the 80-180 character limit and only states facts established in the prose.
 Structured knowledge boundaries and mind deltas remain separate fields.
 
+Summary preparation is bounded without discarding the chapter ending. For a
+long chapter, the summary input keeps the opening and the ending with an
+explicit omission marker in between, so the result and closing hook remain
+available to the continuation record. Local fallback fact extraction samples
+both ends of the chapter for the same reason.
+
 Character cast, cast repair, automatic members and supplemental character
 prompts share one naming policy in `characterPreparation.contextBlocks.ts`.
 Names follow the story's era, region, age and family background. Names the

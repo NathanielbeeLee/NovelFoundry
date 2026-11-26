@@ -17,6 +17,24 @@ interface LLMGenerateOptions {
   contentOverride?: string;
 }
 
+const CHAPTER_SUMMARY_INPUT_LIMIT = 7_000;
+
+/** Keep both the setup and the ending visible when a chapter is longer than the summary budget. */
+export function buildChapterSummaryInput(content: string, limit = CHAPTER_SUMMARY_INPUT_LIMIT): string {
+  const normalized = content.trim();
+  if (normalized.length <= limit) {
+    return normalized;
+  }
+
+  const headLength = Math.ceil(limit * 0.6);
+  const tailLength = Math.max(1, limit - headLength);
+  return [
+    normalized.slice(0, headLength),
+    "[中间正文省略，以下为本章结尾]",
+    normalized.slice(-tailLength),
+  ].join("\n\n");
+}
+
 type FactCategory = "plot" | "character" | "world";
 
 function normalizeSummary(text: string): string {
@@ -24,11 +42,13 @@ function normalizeSummary(text: string): string {
 }
 
 function extractFacts(content: string): Array<{ category: FactCategory; content: string; }> {
-  const lines = content
+  const allLines = content
     .split(/[\n。！？]/)
     .map((item) => item.trim())
     .filter((item) => item.length >= 8)
-    .slice(0, 8);
+  const lines = allLines.length <= 8
+    ? allLines
+    : [...allLines.slice(0, 4), ...allLines.slice(-4)];
 
   return lines.map((line) => {
     if (/世界|地理|宗门|王朝|大陆|规则/.test(line)) {
@@ -49,11 +69,38 @@ function fallbackSummary(content: string): string {
   if (sentences.length === 0) {
     return content.slice(0, 180);
   }
-  return sentences.slice(0, 3).join("");
+  return sentences.length <= 3
+    ? sentences.join("")
+    : [...sentences.slice(0, 2), sentences[sentences.length - 1]].join("");
 }
 
 function joinFacts(items: string[], max = 3): string {
   return Array.from(new Set(items)).slice(0, max).join("；");
+}
+
+export function buildChapterSummaryFields(
+  concreteFacts: NovelFactWriteItem[],
+  content: string,
+): { keyEvents: string; characterStates: string } {
+  const aiKeyEvents = concreteFacts
+    .filter((fact) => fact.category === "completed" || fact.category === "revealed")
+    .map((fact) => fact.text);
+  const aiCharacterStates = concreteFacts
+    .filter((fact) => fact.category === "state_changed")
+    .map((fact) => fact.text);
+
+  if (aiKeyEvents.length > 0 || aiCharacterStates.length > 0) {
+    return {
+      keyEvents: joinFacts(aiKeyEvents),
+      characterStates: joinFacts(aiCharacterStates),
+    };
+  }
+
+  const facts = extractFacts(content);
+  return {
+    keyEvents: joinFacts(facts.filter((item) => item.category === "plot").map((item) => item.content), 3),
+    characterStates: joinFacts(facts.filter((item) => item.category === "character").map((item) => item.content), 3),
+  };
 }
 
 export class NovelChapterSummaryService {
@@ -79,7 +126,7 @@ export class NovelChapterSummaryService {
             novelTitle: chapter.novel.title,
             chapterOrder: chapter.order,
             chapterTitle: chapter.title,
-            content: content.slice(0, 7000),
+            content: buildChapterSummaryInput(content),
           },
           options: {
             provider: options.provider,
@@ -112,9 +159,7 @@ export class NovelChapterSummaryService {
       }
     }
 
-    const facts = extractFacts(content || summary);
-    const keyEvents = joinFacts(facts.filter((item) => item.category === "plot").map((item) => item.content), 3);
-    const characterStates = joinFacts(facts.filter((item) => item.category === "character").map((item) => item.content), 3);
+    const { keyEvents, characterStates } = buildChapterSummaryFields(concreteFacts, content || summary);
 
     const contentHash = buildContentHash(content);
     await runWithChapterSource({ novelId, chapterId, contentHash }, async () => {
