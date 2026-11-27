@@ -332,8 +332,9 @@ are retained in [NOTICE](NOTICE).
 
 ## Latest update
 
-### 2026-11-26
+### 2026-11-27
 
-- Long chapter summaries keep both the opening and the ending in view, so final results and closing hooks continue to inform later chapters even when the manuscript is larger than the summary input budget.
+- Character conversations remember the model you choose for that conversation and keep older turns available as the discussion grows.
+- Long context summaries retain both the opening and ending, so continuity and closing hooks remain available when the manuscript is larger than the summary input budget.
 
 [Full update history](docs/releases/release-notes.md).

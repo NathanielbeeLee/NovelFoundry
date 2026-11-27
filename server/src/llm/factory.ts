@@ -10,6 +10,7 @@ import { attachLLMRequestLimiter } from "./requestLimiter";
 import { attachLLMRequestGuard } from "./requestGuard";
 import { consumeLlmRequestBudget } from "./requestBudget";
 import { resolveProviderReasoningBehavior } from "./reasoning";
+import { capOutputTokens, resolveModelCapacity, type ModelCapacity } from "./modelCapacity";
 import {
   createOpenAIProtocolClient,
   normalizeModelRequestProtocol,
@@ -94,6 +95,7 @@ export interface ResolvedLLMClientOptions {
   promptMeta?: PromptInvocationMeta;
   modelRoute?: string;
   routeDegraded?: boolean;
+  modelCapacity: ModelCapacity;
 }
 
 const providerSecrets = new Map<LLMProvider, ProviderSecret>();
@@ -334,6 +336,8 @@ export async function resolveLLMClientOptions(
   );
   const reasoningEnabled = shouldForceDisableReasoning ? false : requestedReasoningEnabled;
   let effectiveMaxTokens = resolvedMaxTokens;
+  const modelCapacity = resolveModelCapacity(resolvedProvider, model);
+  effectiveMaxTokens = capOutputTokens(effectiveMaxTokens, modelCapacity);
   if (structuredProfile && usesNativeStructured && structuredProfile.omitMaxTokensForNativeStructured) {
     effectiveMaxTokens = undefined;
   } else if (
@@ -391,6 +395,7 @@ export async function resolveLLMClientOptions(
     promptMeta: options.promptMeta,
     modelRoute: resolvedModelRoute,
     routeDegraded: resolvedRouteDegraded,
+    modelCapacity,
   };
 }
 

@@ -6,6 +6,12 @@ below; their source evidence is retained in local maintainer archives.
 
 ## History
 
+### 2026-11-27
+
+- Character conversations remember the model you choose for that conversation and let you continue with the same model across turns.
+- Long character conversations can load older turns in pages and tell you when a known model is nearing its context limit, while keeping the earlier history available.
+- Model output allowances respect verified model capacity, and long context summaries retain both the opening and ending so continuity and closing hooks remain available.
+
 ### 2026-11-26
 
 - Long chapter summaries keep both the opening and the ending in view, so final results and closing hooks continue to inform later chapters even when the manuscript is larger than the summary input budget.

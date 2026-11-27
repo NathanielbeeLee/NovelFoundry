@@ -13,7 +13,17 @@ const subjectSchema = z.object({
   chapterAnchor: z.coerce.number().int().positive().optional(),
 });
 const sessionSchema = subjectSchema.extend({ sessionId: z.string().trim().min(1) });
+const sessionParamsSchema = z.object({ sessionId: z.string().trim().min(1) });
 const turnSchema = sessionSchema.extend({ message: z.string().trim().min(1).max(800) });
+const modelSelectionSchema = z.object({
+  provider: z.string().trim().min(1).max(80).nullable().optional(),
+  model: z.string().trim().min(1).max(200).nullable().optional(),
+});
+const startSessionSchema = subjectSchema.extend(modelSelectionSchema.shape);
+const turnsPageQuerySchema = subjectSchema.extend({
+  cursor: z.string().trim().min(1).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+});
 
 export function parseCharacterConversationSubjectQuery(query: unknown) {
   return subjectSchema.parse(query);
@@ -34,10 +44,20 @@ router.get("/sessions/active", validate({ query: subjectSchema }), async (req, r
     res.json({ success: true, data } satisfies ApiResponse<typeof data>);
   } catch (error) { next(error); }
 });
-router.post("/sessions", validate({ body: subjectSchema }), async (req, res, next) => {
+router.post("/sessions", validate({ body: startSessionSchema }), async (req, res, next) => {
   try {
-    const data = await characterConversationService.startSession(req.body as z.infer<typeof subjectSchema>);
+    const body = req.body as z.infer<typeof startSessionSchema>;
+    const data = await characterConversationService.startSession(body, { provider: body.provider, model: body.model });
     res.status(201).json({ success: true, data } satisfies ApiResponse<typeof data>);
+  } catch (error) { next(error); }
+});
+router.get("/sessions/:sessionId/turns", validate({ params: sessionParamsSchema, query: turnsPageQuerySchema }), async (req, res, next) => {
+  try {
+    const query = turnsPageQuerySchema.parse(req.query);
+    const { cursor, limit, ...subject } = query;
+    const sessionId = String(req.params.sessionId);
+    const data = await characterConversationService.getTurnsPage(subject, sessionId, { cursor, limit });
+    res.json({ success: true, data } satisfies ApiResponse<typeof data>);
   } catch (error) { next(error); }
 });
 router.post("/sessions/:sessionId/turns", validate({ params: z.object({ sessionId: z.string().trim().min(1) }), body: subjectSchema.extend({ message: z.string().trim().min(1).max(800) }) }), async (req, res, next) => {

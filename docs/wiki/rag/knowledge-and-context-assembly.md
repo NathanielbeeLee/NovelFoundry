@@ -44,6 +44,11 @@ their trailing lines would change the writing contract, even when the block
 remains present in a trace. Required presence and permission to summarize are
 separate properties; a required constraint block must declare both.
 
+When an optional long context block must be summarized, retain both its opening
+and ending with an explicit middle-omitted marker. Openings carry identity and
+setup; endings carry the latest state, result, or hook. Do not summarize only the
+prefix, because that silently removes continuity signals from later generation.
+
 The context-selection budget is soft for required blocks. If they exceed that
 budget, retain the constraints and omit lower-priority optional references;
 do not add a chapter quality failure or director pause solely for this soft

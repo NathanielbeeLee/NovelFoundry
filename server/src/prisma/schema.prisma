@@ -886,6 +886,8 @@ model CharacterDialogueSession {
   characterId          String
   sourceMindSnapshotId String?
   status               String   @default("active")
+  modelProvider        String?
+  model                String?
   novel                Novel    @relation(fields: [novelId], references: [id], onDelete: Cascade)
   character            Character @relation(fields: [characterId], references: [id], onDelete: Cascade)
   sourceMindSnapshot   CharacterMindSnapshot? @relation("CharacterDialogueSourceMind", fields: [sourceMindSnapshotId], references: [id], onDelete: SetNull)
@@ -952,6 +954,8 @@ model CharacterConversationSession {
   scopeId                 String?
   interactionPolicy       String
   chapterAnchor           Int?
+  modelProvider           String?
+  model                   String?
   sourceSnapshotJson      String   @default("{}")
   evidenceBoundaryJson    String   @default("[]")
   legacyDialogueSessionId String?  @unique

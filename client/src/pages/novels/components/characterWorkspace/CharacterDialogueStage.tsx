@@ -7,6 +7,7 @@ import AiButton from "@/components/common/AiButton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import LLMSelector, { type LLMSelectorValue } from "@/components/common/LLMSelector";
 
 interface CharacterDialogueStageProps {
   className?: string;
@@ -21,6 +22,8 @@ interface CharacterDialogueStageProps {
   error: unknown;
   message: string;
   onMessageChange: (value: string) => void;
+  modelSelection?: LLMSelectorValue;
+  onModelSelectionChange: (value: LLMSelectorValue) => void;
   onCreate: () => void;
   onSend: (sessionId: string) => void;
   onActivate: (sessionId: string) => void;
@@ -61,6 +64,7 @@ export default function CharacterDialogueStage(props: CharacterDialogueStageProp
           <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-primary/10 text-primary"><MessageCircle className="h-5 w-5" /></div>
           <div className="mt-4 text-base font-semibold">从一句话开始</div>
           <p className="mt-2 max-w-sm text-sm leading-6 text-muted-foreground">可以询问 {props.characterName} 的顾虑、质疑他的选择，或聊聊他眼前的局面。</p>
+          <div className="mt-5 w-full max-w-sm rounded-lg border border-border/70 bg-muted/[0.2] p-3 text-left"><div className="mb-2 text-xs font-medium text-muted-foreground">本次谈话使用的模型</div><LLMSelector value={props.modelSelection} onChange={props.onModelSelectionChange} compact showParameters={false} showHelperText={false} /></div>
           <AiButton className="mt-5" onClick={props.onCreate} disabled={props.isCreating}>
             <Sparkles className="mr-1.5 h-4 w-4" />{props.isCreating ? "准备谈话中..." : `开启与${props.characterName}的谈话`}
           </AiButton>

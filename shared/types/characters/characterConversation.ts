@@ -22,6 +22,11 @@ export const characterConversationScopeKindSchema = z.enum([
 
 export const characterConversationStatusSchema = z.enum(["active", "archived"]);
 
+export const characterConversationModelSelectionSchema = z.object({
+  provider: z.string().trim().min(1).max(80).nullable().optional(),
+  model: z.string().trim().min(1).max(200).nullable().optional(),
+});
+
 export const characterConversationEvidenceSchema = z.object({
   label: z.string().trim().min(1).max(160),
   detail: z.string().trim().min(1).max(360),
@@ -68,6 +73,8 @@ export const characterConversationSessionSchema = z.object({
   interactionPolicy: characterConversationPolicySchema,
   chapterAnchor: z.number().int().positive().nullable().optional(),
   status: characterConversationStatusSchema,
+  modelProvider: z.string().trim().min(1).nullable().optional(),
+  model: z.string().trim().min(1).nullable().optional(),
   turns: z.array(characterConversationTurnSchema),
   legacyDialogueSessionId: z.string().nullable().optional(),
   createdAt: z.string(),

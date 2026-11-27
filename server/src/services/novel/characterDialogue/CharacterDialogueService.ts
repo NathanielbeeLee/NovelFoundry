@@ -7,6 +7,7 @@ import type {
 } from "@novelfoundry/shared/types/characterDialogue";
 import { polishPrisma as prisma } from "../../../modules/novel/quality/polishPersistence";
 import { runStructuredPrompt } from "../../../prompting/core/promptRunner";
+import { resolveModelCapacity } from "../../../llm/modelCapacity";
 import {
   buildCharacterConversationContextBlocks,
   characterConversationTurnPrompt,
@@ -25,6 +26,8 @@ type DialogueSessionRow = {
   characterId: string;
   sourceMindSnapshotId: string | null;
   status: string;
+  modelProvider: string | null;
+  model: string | null;
   turns: Array<{ id: string; role: string; content: string; createdAt: Date }>;
   influences: Array<DialogueInfluenceRow>;
   createdAt: Date;
@@ -115,6 +118,8 @@ function serializeSession(row: DialogueSessionRow): CharacterDialogueSession {
     characterId: row.characterId,
     sourceMindSnapshotId: row.sourceMindSnapshotId,
     status: row.status as CharacterDialogueSession["status"],
+    modelProvider: row.modelProvider,
+    model: row.model,
     turns: row.turns.map(serializeTurn),
     latestInfluence: row.influences[0] ? serializeInfluence(row.influences[0]) : null,
     createdAt: row.createdAt.toISOString(),
@@ -147,7 +152,7 @@ export class CharacterDialogueService {
     return row ? serializeSession(row as DialogueSessionRow) : null;
   }
 
-  async startSession(novelId: string, characterId: string): Promise<CharacterDialogueSession> {
+  async startSession(novelId: string, characterId: string, options: DialogueOptions = {}): Promise<CharacterDialogueSession> {
     const mind = await this.requireCurrentMind(novelId, characterId);
     const row = await prisma.$transaction(async (tx) => {
       await tx.characterDialogueSession.updateMany({
@@ -155,7 +160,14 @@ export class CharacterDialogueService {
         data: { status: "archived" },
       });
       return tx.characterDialogueSession.create({
-        data: { novelId, characterId, sourceMindSnapshotId: mind.id, status: "active" },
+        data: {
+          novelId,
+          characterId,
+          sourceMindSnapshotId: mind.id,
+          modelProvider: options.provider ?? null,
+          model: options.model ?? null,
+          status: "active",
+        },
         include: this.sessionInclude(),
       });
     });
@@ -182,6 +194,11 @@ export class CharacterDialogueService {
       throw new Error("没有找到可继续的角色对话，请重新开始一段谈话。");
     }
     const context = await this.loadPromptContext(novelId, characterId, session.turns);
+    const selectedProvider = session.modelProvider ?? undefined;
+    const selectedModel = session.model ?? undefined;
+    if (this.isNearContextLimit(context, session.turns, authorMessage, selectedProvider, selectedModel)) {
+      throw new Error("这段角色对话已经接近模型上下文上限，请开始新的对话以继续。历史记录仍会保留。" );
+    }
     const result = await runStructuredPrompt({
       asset: characterConversationTurnPrompt,
       promptInput: { interactionPolicy: "novel_influence" },
@@ -194,7 +211,7 @@ export class CharacterDialogueService {
       }),
       options: {
         provider: options.provider,
-        model: options.model,
+        model: options.model ?? selectedModel,
         temperature: options.temperature ?? 0.55,
         novelId,
         stage: "character_dialogue",
@@ -239,6 +256,48 @@ export class CharacterDialogueService {
       throw new Error("角色回应没有成功保存，请稍后重试。");
     }
     return { session: serialized, characterTurn, influence: serialized.latestInfluence };
+  }
+
+  async getTurnsPage(novelId: string, characterId: string, sessionId: string, input: { cursor?: string; limit?: number } = {}) {
+    const limit = Math.min(100, Math.max(1, Math.floor(input.limit ?? 30)));
+    const [cursorValue, cursorId] = input.cursor?.split("|", 2) ?? [];
+    const cursorDate = cursorValue ? new Date(cursorValue) : null;
+    const cursorFilter = cursorDate && !Number.isNaN(cursorDate.getTime())
+      ? { OR: [{ createdAt: { lt: cursorDate } }, ...(cursorId ? [{ createdAt: cursorDate, id: { lt: cursorId } }] : [])] }
+      : {};
+    const rows = await prisma.characterDialogueTurn.findMany({
+      where: {
+        sessionId,
+        session: { novelId, characterId },
+        ...cursorFilter,
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: limit + 1,
+    });
+    const hasMore = rows.length > limit;
+    const page = rows.slice(0, limit).reverse().map(serializeTurn);
+    return {
+      turns: page,
+      nextCursor: hasMore ? `${rows[limit - 1]?.createdAt.toISOString()}|${rows[limit - 1]?.id}` : null,
+    };
+  }
+
+  private isNearContextLimit(
+    context: { target: string; mind: string; facts: string; relations: string; recentEvents: string; history: string },
+    turns: Array<{ role: string; content: string }>,
+    authorMessage: string,
+    provider?: any,
+    model?: string,
+  ): boolean {
+    const inputTokens = Math.ceil([
+      context.target, context.mind, context.facts, context.relations, context.recentEvents,
+      context.history, authorMessage,
+      ...turns.slice(-14).map((turn) => turn.content),
+    ].join("\n").length / 3);
+    if (!provider || !model) return false;
+    const capacity = resolveModelCapacity(provider, model);
+    if (!capacity.contextTokens) return false;
+    return inputTokens >= Math.floor(capacity.contextTokens * 0.9);
   }
 
   async activateLatestDraftInfluence(

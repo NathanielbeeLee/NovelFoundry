@@ -36,33 +36,22 @@ export function summarizeContextBlock(block: PromptContextBlock, maxTokens: numb
     return null;
   }
 
-  const lines = block.content
-    .split(/\r?\n/g)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  if (lines.length === 0) {
-    return null;
-  }
+  const marker = "[context summarized: middle omitted]";
+  const markerTokens = estimateTextTokens(marker);
+  const available = Math.max(2, maxTokens - markerTokens);
+  const headBudget = Math.max(1, Math.floor(available / 2));
+  const tailBudget = Math.max(1, available - headBudget);
+  const source = block.content.trim();
+  const headChars = Math.max(1, headBudget * 4);
+  const tailChars = Math.max(1, tailBudget * 4);
+  const head = source.slice(0, headChars).trimEnd();
+  const tail = source.slice(-tailChars).trimStart();
 
-  const header = lines[0];
-  const body = lines.slice(1);
-  const summaryLines = [header];
-  let usedTokens = estimateTextTokens(header);
-
-  for (const line of body) {
-    const nextTokens = estimateTextTokens(line);
-    if (usedTokens + nextTokens > maxTokens) {
-      break;
-    }
-    summaryLines.push(line);
-    usedTokens += nextTokens;
-  }
-
-  if (summaryLines.length === lines.length && block.estimatedTokens <= maxTokens) {
+  if (block.estimatedTokens <= maxTokens) {
     return block;
   }
 
-  const content = `${summaryLines.join("\n")}\n[context summarized]`;
+  const content = `${head}\n${marker}\n${tail}`;
   return {
     ...block,
     content,

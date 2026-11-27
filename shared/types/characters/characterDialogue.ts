@@ -47,6 +47,8 @@ export const characterDialogueSessionSchema = z.object({
   characterId: z.string(),
   sourceMindSnapshotId: z.string().nullable().optional(),
   status: characterDialogueSessionStatusSchema,
+  modelProvider: z.string().trim().min(1).nullable().optional(),
+  model: z.string().trim().min(1).nullable().optional(),
   turns: z.array(characterDialogueTurnSchema),
   latestInfluence: characterDialogueInfluenceSchema.nullable().optional(),
   createdAt: z.string(),

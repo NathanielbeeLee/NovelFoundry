@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import CharacterDialogueStage from "@/pages/novels/components/characterWorkspace/CharacterDialogueStage";
 import { BookOpenText, MessageCircle, ShieldCheck } from "lucide-react";
+import LLMSelector, { type LLMSelectorValue } from "@/components/common/LLMSelector";
 
 interface CharacterConversationWorkbenchProps {
   subject: CharacterSubjectRef;
@@ -35,6 +36,7 @@ interface CharacterConversationWorkbenchProps {
 export default function CharacterConversationWorkbench(props: CharacterConversationWorkbenchProps) {
   const queryClient = useQueryClient();
   const [message, setMessage] = useState("");
+  const [modelSelection, setModelSelection] = useState<LLMSelectorValue | undefined>(undefined);
   const [isFullscreen, setIsFullscreen] = useState(props.defaultFullscreen ?? false);
   const request = useMemo(() => ({
     ...props.subject,
@@ -60,7 +62,7 @@ export default function CharacterConversationWorkbench(props: CharacterConversat
     ]);
   };
   const createMutation = useMutation({
-    mutationFn: () => createCharacterConversationSession(request),
+    mutationFn: () => createCharacterConversationSession(request, modelSelection),
     onSuccess: invalidateConversation,
   });
   const sendMutation = useMutation({
@@ -125,6 +127,8 @@ export default function CharacterConversationWorkbench(props: CharacterConversat
           isDismissing={dismissMutation.isPending}
           message={message}
           onMessageChange={setMessage}
+          modelSelection={modelSelection}
+          onModelSelectionChange={setModelSelection}
           onCreate={() => createMutation.mutate()}
           onSend={(sessionId) => sendMutation.mutate({ sessionId, content: message.trim() })}
           onActivate={(sessionId) => activateMutation.mutate(sessionId)}

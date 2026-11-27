@@ -54,3 +54,18 @@ a listed model still needs a successful capability/connection check before forma
 use. No model is selected or probed automatically by catalog persistence.
 
 See [provider discovery ownership](../../../server/src/services/settings/providers/README.md).
+
+## Conversation model ownership and capacity
+
+Character conversation sessions persist the provider and model chosen when the
+conversation starts. Every later turn reuses that selection, including legacy
+novel-character dialogue sessions mirrored into the generic conversation model.
+The session model is a routing choice for that conversation; it does not change
+the book's default model or any other task route.
+
+Known model capacities are kept in one shared capability policy. The LLM factory
+caps requested output tokens to a verified model limit. Unknown models keep their
+configured output allowance and do not receive an invented context window. A
+conversation with a known context limit stops before the input reaches the
+reserved safety threshold and asks the beginner to start a new conversation while
+preserving the previous history.

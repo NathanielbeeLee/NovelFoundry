@@ -23,6 +23,7 @@ import {
 } from "./adapters";
 
 type SubjectRequest = CharacterSubjectRef & { chapterAnchor?: number | null };
+type ModelSelection = { provider?: string | null; model?: string | null };
 type GenericTurnRow = { id: string; role: string; content: string; evidenceJson: string; uncertainty: string | null; createdAt: Date };
 type GenericSessionRow = {
   id: string;
@@ -32,6 +33,8 @@ type GenericSessionRow = {
   scopeId: string | null;
   interactionPolicy: string;
   chapterAnchor: number | null;
+  modelProvider: string | null;
+  model: string | null;
   sourceSnapshotJson: string;
   legacyDialogueSessionId: string | null;
   status: string;
@@ -96,6 +99,8 @@ function serializeSession(row: GenericSessionRow): CharacterConversationSession 
     interactionPolicy: row.interactionPolicy as CharacterConversationSession["interactionPolicy"],
     chapterAnchor: row.chapterAnchor,
     status: row.status as CharacterConversationSession["status"],
+    modelProvider: row.modelProvider,
+    model: row.model,
     turns: row.turns.map((turn) => ({
       id: turn.id,
       role: turn.role as CharacterConversationTurn["role"],
@@ -130,10 +135,13 @@ export class CharacterConversationService {
     return row ? serializeSession(row as GenericSessionRow) : null;
   }
 
-  async startSession(request: SubjectRequest) {
+  async startSession(request: SubjectRequest, selection: ModelSelection = {}) {
     const resolved = await this.resolveSubject(request);
     if (resolved.projection.interactionPolicy === "novel_influence") {
-      const legacy = await characterDialogueService.startSession(request.scopeId!, request.id);
+      const legacy = await characterDialogueService.startSession(request.scopeId!, request.id, {
+        provider: selection.provider ?? undefined,
+        model: selection.model ?? undefined,
+      });
       return this.mirrorLegacySession(legacy.id);
     }
     await prisma.characterConversationSession.updateMany({
@@ -148,6 +156,8 @@ export class CharacterConversationService {
         scopeId: request.scopeId ?? null,
         interactionPolicy: resolved.projection.interactionPolicy,
         chapterAnchor: resolved.projection.chapterAnchor ?? null,
+        modelProvider: selection.provider ?? null,
+        model: selection.model ?? null,
         sourceSnapshotJson: JSON.stringify(resolved.projection),
         evidenceBoundaryJson: JSON.stringify(resolved.projection.evidence),
         status: "active",
@@ -168,7 +178,10 @@ export class CharacterConversationService {
     });
     if (!session) throw new Error("没有找到可继续的角色对话，请重新开始一段谈话。");
     if (session.legacyDialogueSessionId) {
-      await characterDialogueService.sendTurn(request.scopeId!, request.id, session.legacyDialogueSessionId, authorMessage);
+      await characterDialogueService.sendTurn(request.scopeId!, request.id, session.legacyDialogueSessionId, authorMessage, {
+        provider: session.modelProvider ?? undefined,
+        model: session.model ?? undefined,
+      });
       const mirrored = await this.mirrorLegacySession(session.legacyDialogueSessionId);
       const characterTurn = mirrored.turns.at(-1);
       if (!characterTurn || characterTurn.role !== "character") throw new Error("角色回应没有成功保存，请稍后重试。");
@@ -187,7 +200,13 @@ export class CharacterConversationService {
         evidence: resolved.projection.evidence.map((item) => `${item.chapterOrder ? `第${item.chapterOrder}章｜` : ""}${item.label}：${item.detail}`).join("\n"),
         history,
       }),
-      options: { temperature: 0.55, stage: "character_conversation", entrypoint: "character_conversation_turn" },
+      options: {
+        provider: session.modelProvider ?? undefined,
+        model: session.model ?? undefined,
+        temperature: 0.55,
+        stage: "character_conversation",
+        entrypoint: "character_conversation_turn",
+      },
     });
     if (resolved.projection.interactionPolicy !== "novel_influence" && result.output.influenceDraft) {
       throw new Error("只读角色访谈不能生成后续创作影响，请重新开始这段谈话。");
@@ -206,6 +225,43 @@ export class CharacterConversationService {
     const characterTurn = serialized.turns.at(-1);
     if (!characterTurn || characterTurn.role !== "character") throw new Error("角色回应没有成功保存，请稍后重试。");
     return { session: serialized, characterTurn, influence: null };
+  }
+
+  async getTurnsPage(request: SubjectRequest, sessionId: string, input: { cursor?: string; limit?: number } = {}) {
+    const session = await prisma.characterConversationSession.findFirst({
+      where: { id: sessionId, ...this.activeWhere(request) },
+      select: { legacyDialogueSessionId: true },
+    });
+    if (!session) throw new Error("没有找到可读取的角色对话。");
+    if (session.legacyDialogueSessionId && request.kind === "novel_character" && request.scopeKind === "novel" && request.scopeId) {
+      return characterDialogueService.getTurnsPage(request.scopeId, request.id, session.legacyDialogueSessionId, input);
+    }
+    const limit = Math.min(100, Math.max(1, Math.floor(input.limit ?? 30)));
+    const [cursorValue, cursorId] = input.cursor?.split("|", 2) ?? [];
+    const cursorDate = cursorValue ? new Date(cursorValue) : null;
+    const cursorFilter = cursorDate && !Number.isNaN(cursorDate.getTime())
+      ? { OR: [{ createdAt: { lt: cursorDate } }, ...(cursorId ? [{ createdAt: cursorDate, id: { lt: cursorId } }] : [])] }
+      : {};
+    const rows = await prisma.characterConversationTurn.findMany({
+      where: {
+        sessionId,
+        ...cursorFilter,
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: limit + 1,
+    });
+    const hasMore = rows.length > limit;
+    return {
+      turns: rows.slice(0, limit).reverse().map((turn) => ({
+        id: turn.id,
+        role: turn.role as CharacterConversationTurn["role"],
+        content: turn.content,
+        evidence: parseEvidence(turn.evidenceJson),
+        uncertainty: turn.uncertainty,
+        createdAt: turn.createdAt.toISOString(),
+      })),
+      nextCursor: hasMore ? `${rows[limit - 1]?.createdAt.toISOString()}|${rows[limit - 1]?.id}` : null,
+    };
   }
 
   async activateInfluence(request: SubjectRequest, sessionId: string) {
@@ -274,10 +330,12 @@ export class CharacterConversationService {
           scopeId: legacy.novelId,
           interactionPolicy: "novel_influence",
           sourceSnapshotJson: JSON.stringify({ sourceMindSnapshotId: legacy.sourceMindSnapshotId }),
+          modelProvider: legacy.modelProvider,
+          model: legacy.model,
           legacyDialogueSessionId,
           status: legacy.status,
         },
-        update: { status: legacy.status, updatedAt: legacy.updatedAt },
+        update: { status: legacy.status, modelProvider: legacy.modelProvider, model: legacy.model, updatedAt: legacy.updatedAt },
       });
       for (const turn of legacy.turns) {
         await tx.characterConversationTurn.upsert({

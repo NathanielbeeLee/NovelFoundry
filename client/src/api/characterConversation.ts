@@ -22,6 +22,11 @@ export interface CharacterConversationRequest extends CharacterSubjectRef {
   chapterAnchor?: number | null;
 }
 
+export interface CharacterConversationModelSelection {
+  provider?: string | null;
+  model?: string | null;
+}
+
 function toRequestParams(request: CharacterConversationRequest) {
   return {
     kind: request.kind,
@@ -48,10 +53,18 @@ export async function getActiveCharacterConversationSession(request: CharacterCo
   return data;
 }
 
-export async function createCharacterConversationSession(request: CharacterConversationRequest) {
+export async function createCharacterConversationSession(request: CharacterConversationRequest, selection: CharacterConversationModelSelection = {}) {
   const { data } = await apiClient.post<ApiResponse<CharacterConversationSessionView>>(
     "/character-conversations/sessions",
-    toRequestParams(request),
+    { ...toRequestParams(request), ...selection },
+  );
+  return data;
+}
+
+export async function listCharacterConversationTurns(request: CharacterConversationRequest & { sessionId: string }, input: { cursor?: string; limit?: number } = {}) {
+  const { data } = await apiClient.get<ApiResponse<{ turns: CharacterConversationTurn[]; nextCursor: string | null }>>(
+    `/character-conversations/sessions/${request.sessionId}/turns`,
+    { params: { ...toRequestParams(request), cursor: input.cursor, limit: input.limit } },
   );
   return data;
 }
