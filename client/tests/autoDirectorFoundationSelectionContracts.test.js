@@ -3,9 +3,28 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { createDefaultNovelBasicFormState, patchNovelBasicForm } from "../src/pages/novels/novelBasicInfo.shared.ts";
+import { buildAutoDirectorRequestPayload } from "../src/pages/novels/components/NovelAutoDirectorDialog.shared.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
+
+test("restoring an opening preserves the current chapter estimate unless the seed supplies a count", () => {
+  const defaults = createDefaultNovelBasicFormState();
+  const edited = { ...defaults, estimatedChapterCount: 120 };
+  for (const [form, seed, expected] of [
+    [defaults, { estimatedChapterCount: null }, defaults.estimatedChapterCount],
+    [edited, {}, 120],
+    [edited, { estimatedChapterCount: null }, 120],
+    [edited, { estimatedChapterCount: 36 }, 36],
+  ]) {
+    const restored = patchNovelBasicForm(form, seed);
+    assert.equal(restored.estimatedChapterCount, expected);
+    assert.equal(buildAutoDirectorRequestPayload(
+      restored, "城市冒险", { provider: "deepseek", model: "test" }, "auto_to_ready", "restored-task",
+    ).estimatedChapterCount, expected);
+  }
+});
 
 test("auto-director idea stage uses shared tree dialogs for optional creation foundations", () => {
   const source = read("src/pages/novels/autoDirector/StageIdea.tsx");

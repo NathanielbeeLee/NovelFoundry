@@ -75,7 +75,7 @@ test("starting a dialogue requires a mind snapshot and archives the prior active
   }
 });
 
-test("a dialogue turn stores both voices and only the structured result becomes the latest draft influence", async () => {
+test("a dialogue turn stores both voices and only the structured result becomes the latest draft influence", async (t) => {
   const service = new CharacterDialogueService();
   const original = {
     transaction: prisma.$transaction,
@@ -89,14 +89,31 @@ test("a dialogue turn stores both voices and only the structured result becomes 
     novel: prisma.novel,
     influence: prisma.characterDialogueInfluence,
   };
+  const requests = [];
   const persistedTurns = [];
   const persistedInfluences = [];
+  const factory = require("../dist/llm/factory.js");
+  for (const provider of ["openai", "anthropic"]) {
+    factory.setProviderSecretCache(provider, { key: "fixture", baseURL: "https://gateway.invalid/v1" });
+    t.after(() => factory.setProviderSecretCache(provider, null));
+  }
+  const router = require("../dist/llm/modelRouter.js");
+  t.mock.method(router, "resolveModel", async (_, options) => ({ ...options, temperature: 0.55 }));
+  const fallback = require("../dist/llm/structuredFallbackSettings.js");
+  t.mock.method(fallback, "getStructuredFallbackSettings", async () => ({ enabled: false }));
   prisma.chapter = {
     findFirst: async (args) => args.where.chapterStatus === "completed" ? { order: 7 } : { order: 8 },
     findMany: async () => [{ order: 7, title: "钥匙", content: "程秩没有交出钥匙。" }],
   };
   prisma.characterDialogueSession = {
-    findFirst: async () => ({ id: "session-1", turns: [{ role: "character", content: "我还不能信他。" }] }),
+    findFirst: async ({ include }) => {
+      assert.deepEqual(include.turns.orderBy, [{ createdAt: "desc" }, { id: "desc" }]);
+      assert.equal(include.turns.take, 12);
+      const turns = Array.from({ length: 18 }, (_, index) => ({
+        role: index % 2 === 0 ? "author" : "character", content: `对话记录[${index}]`,
+      }));
+      return { id: "session-1", modelProvider: "openai", model: "gpt-4o", turns: turns.reverse().slice(0, include.turns.take) };
+    },
   };
   prisma.characterMindSnapshot = {
     findFirst: async () => ({
@@ -115,7 +132,10 @@ test("a dialogue turn stores both voices and only the structured result becomes 
   prisma.characterDialogueInfluence = { updateMany: async () => ({ count: 0 }) };
   prisma.novel = { findUnique: async () => ({ title: "测试小说", bible: null, storyMacroPlan: null, bookContract: null }) };
   prisma.$transaction = async (callback) => callback({
-    characterDialogueTurn: { createMany: async ({ data }) => { persistedTurns.push(...data); return { count: data.length }; } },
+    characterDialogueTurn: { createManyAndReturn: async ({ data }) => {
+      persistedTurns.push(...data);
+      return data.map((turn) => ({ ...turn, id: `turn-${turn.role}`, createdAt: now })).reverse();
+    } },
     characterDialogueInfluence: {
       updateMany: async () => ({ count: 0 }),
       create: async ({ data }) => { persistedInfluences.push(data); return influenceRow(data); },
@@ -125,28 +145,39 @@ test("a dialogue turn stores both voices and only the structured result becomes 
         turns: [
           { id: "turn-author", role: "author", content: "我希望你先给他一次机会。", createdAt: now },
           { id: "turn-character", role: "character", content: "机会可以有，但钥匙不能先交。", createdAt: now },
+          { id: "other-character", role: "character", content: "另一请求的回复", createdAt: now },
         ],
         influences: [influenceRow()],
       }),
     },
   });
-  setPromptRunnerStructuredInvokerForTests(async () => ({
-    data: {
-      characterReply: "机会可以有，但钥匙不能先交。",
-      influenceDraft: {
-        summary: "他愿意先用小事验证盟友。",
-        behaviorGuidance: "先提出一项可撤回的交换。",
-        emotionalGuidance: "戒备略有松动。",
-        relationTension: "信任仍需被证明。",
-        evidence: ["作者希望他给机会，但他仍不交钥匙。"],
-        confidence: 0.8,
+  setPromptRunnerStructuredInvokerForTests(async (request) => {
+    requests.push(request);
+    return {
+      data: {
+        characterReply: "机会可以有，但钥匙不能先交。",
+        influenceDraft: {
+          summary: "他愿意先用小事验证盟友。",
+          behaviorGuidance: "先提出一项可撤回的交换。",
+          emotionalGuidance: "戒备略有松动。",
+          relationTension: "信任仍需被证明。",
+          evidence: ["作者希望他给机会，但他仍不交钥匙。"],
+          confidence: 0.8,
+        },
       },
-    },
-    repairUsed: false,
-    repairAttempts: 0,
-  }));
+      repairUsed: false,
+      repairAttempts: 0,
+    };
+  });
   try {
     const result = await service.sendTurn("novel-1", "character-1", "session-1", "我希望你先给他一次机会。");
+    const prompt = requests[0].messages.map((message) => message.content).join("\n");
+    assert.equal(requests[0].provider, "openai");
+    assert.equal(requests[0].model, "gpt-4o");
+    assert.equal(requests[0].preparedInvocation.primary.target.resolvedOptions.modelCapacity.contextTokens, null);
+    assert.doesNotMatch(prompt, /对话记录\[5\]/);
+    assert.match(prompt, /对话记录\[6\][\s\S]*对话记录\[17\]/);
+    assert.equal(result.characterTurn.id, "turn-character");
     assert.equal(result.characterTurn.content, "机会可以有，但钥匙不能先交。");
     assert.deepEqual(persistedTurns.map((item) => item.role), ["author", "character"]);
     assert.equal(persistedTurns[0].content, "我希望你先给他一次机会。");
@@ -154,6 +185,14 @@ test("a dialogue turn stores both voices and only the structured result becomes 
     assert.equal(persistedInfluences[0].behaviorGuidance, "先提出一项可撤回的交换。");
     assert.equal(persistedInfluences[0].targetStartChapterOrder, 8);
     assert.equal(persistedInfluences[0].targetEndChapterOrder, 10);
+    await service.sendTurn("novel-1", "character-1", "session-1", "换个角度想呢？", { provider: "anthropic" });
+    assert.equal(requests[1].provider, "anthropic");
+    assert.equal(requests[1].model, undefined);
+    factory.setProviderSecretCache("openai", { key: "fixture", baseURL: "https://api.openai.com/v1" });
+    prisma.characterMindSnapshot.findFirst = async () => ({ id: "mind-1", currentInterpretation: "长".repeat(350000) });
+    await assert.rejects(service.sendTurn("novel-1", "character-1", "session-1", "继续"), /接近模型上下文上限/);
+    assert.equal(requests.length, 2);
+    assert.equal(persistedTurns.length, 4);
   } finally {
     prisma.$transaction = original.transaction;
     prisma.chapter = original.chapter;

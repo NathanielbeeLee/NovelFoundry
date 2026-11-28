@@ -1,3 +1,4 @@
+import { currentChapterSummary } from "../artifacts/sourcePolicy";
 import type {
   CanonicalStateSnapshot,
   CanonicalTimelineEventState,
@@ -196,7 +197,7 @@ export class CanonicalStateService {
             take: 6,
           },
         },
-      }).then((rows) => rows.map((row) => ({ ...row, chapterSummary: row.chapterSummary?.sourceContentHash === buildContentHash(row.content ?? "") ? row.chapterSummary : null }))),
+      }).then((rows) => rows.map((row) => ({ ...row, chapterSummary: currentChapterSummary(row.content, row.chapterSummary) }))),
       scope.chapterId
         ? prisma.chapter.findFirst({
             where: { id: scope.chapterId, novelId },

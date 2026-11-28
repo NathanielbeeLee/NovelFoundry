@@ -1,3 +1,4 @@
+import { currentChapterSummary } from "../novel/artifacts/sourcePolicy";
 import { artifactPrisma as prisma, currentChapterSource, runWithChapterSource, buildContentHash } from "../novel/artifacts/persistence";
 import { stringifyStringArray } from "../novel/novelP0Utils";
 import { payoffLedgerSyncService } from "../payoff/PayoffLedgerSyncService";
@@ -213,7 +214,7 @@ export class StateService {
       chapter,
       content,
       characters,
-      summaryRow: summaryRow?.sourceContentHash === buildContentHash(content) ? summaryRow : null,
+      summaryRow: currentChapterSummary(content, summaryRow),
       factRows,
       timelineRows,
       previousSnapshot,

@@ -1,3 +1,4 @@
+import { currentChapterSummary, buildContentHash } from "./artifacts/sourcePolicy";
 import type { LLMProvider } from "@novelfoundry/shared/types/llm";
 import type { BookAnalysisSectionKey } from "@novelfoundry/shared/types/bookAnalysis";
 import { BOOK_ANALYSIS_STRUCTURED_FIELD_LABELS } from "@novelfoundry/shared/types/bookAnalysis";
@@ -441,8 +442,9 @@ export class NovelContinuationService {
       include: {
         characters: { orderBy: { createdAt: "asc" }, take: 12 },
         chapterSummaries: {
-          orderBy: { createdAt: "desc" },
-          include: { chapter: { select: { order: true, title: true } } },
+          where: { sourceContentHash: { not: buildContentHash("") } },
+          orderBy: { chapter: { order: "desc" } },
+          include: { chapter: { select: { order: true, title: true, content: true } } },
           take: 8,
         },
         facts: {
@@ -470,8 +472,9 @@ export class NovelContinuationService {
         .join("\n")
       : "暂无";
 
-    const endingSummaryText = sourceNovel.chapterSummaries.length > 0
-      ? sourceNovel.chapterSummaries
+    const summaries = sourceNovel.chapterSummaries.filter((row) => currentChapterSummary(row.chapter.content, row));
+    const endingSummaryText = summaries.length > 0
+      ? summaries
         .sort((a, b) => b.chapter.order - a.chapter.order)
         .slice(0, 4)
         .map((item) => `- 第${item.chapter.order}章《${item.chapter.title}》: ${item.summary.slice(0, 140)}`)
@@ -505,8 +508,8 @@ ${unresolvedBeatText}`;
 
     const antiCopyCorpus = dedupeNonEmpty([
       sourceNovel.outline?.slice(0, 1000) ?? "",
-      ...sourceNovel.chapterSummaries.map((item) => item.summary.slice(0, 220)),
-      ...sourceNovel.chapterSummaries.map((item) => item.keyEvents?.slice(0, 220) ?? ""),
+      ...summaries.map((item) => item.summary.slice(0, 220)),
+      ...summaries.map((item) => item.keyEvents?.slice(0, 220) ?? ""),
       ...sourceNovel.facts.map((item) => item.content.slice(0, 180)),
       ...sourceNovel.plotBeats.map((item) => `${item.title} ${item.content}`.slice(0, 220)),
     ]);

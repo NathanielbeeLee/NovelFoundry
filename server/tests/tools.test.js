@@ -64,3 +64,19 @@ test("agent tool definitions keep zod declarations in dedicated schema modules",
 
   assert.deepEqual(violations, []);
 });
+
+test("chapter range summaries and excerpts exclude plans stored against empty prose", async (t) => {
+  const { prisma } = require("../dist/db/prisma.js");
+  const { buildContentHash } = require("../dist/services/novel/artifacts/sourcePolicy.js");
+  const { novelReadToolDefinitions } = require("../dist/agents/tools/novelReadTools.js");
+  const original = prisma.chapter;
+  t.after(() => { prisma.chapter = original; });
+  prisma.chapter = { findMany: async () => [
+    { id: "1", order: 1, title: "开篇", content: "已发生。", chapterSummary: { summary: "有效摘要", sourceContentHash: buildContentHash("已发生。") } },
+    { id: "2", order: 2, title: "相逢", content: " ", chapterSummary: { summary: "未发生的计划", sourceContentHash: buildContentHash("") } },
+  ] };
+  const result = await novelReadToolDefinitions.summarize_chapter_range.execute({}, { novelId: "n", startOrder: 1, endOrder: 2 });
+  assert.equal(result.summaryMode, "content_excerpt");
+  assert.equal(result.chapters[0].excerpt, "有效摘要");
+  assert.doesNotMatch(JSON.stringify(result), /未发生的计划/);
+});

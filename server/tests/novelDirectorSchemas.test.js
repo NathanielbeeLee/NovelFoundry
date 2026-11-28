@@ -13,6 +13,25 @@ const {
   toBookSpec,
 } = require("../dist/services/novel/director/runtime/novelDirectorHelpers.js");
 
+test("the candidate task accepts a legacy empty chapter estimate and validates explicit counts", () => {
+  const router = require("../dist/services/novel/director/http/novelDirector.js").default;
+  const { route } = router.stack.find(layer => layer.route?.path === "/tasks" && layer.route.methods.post);
+  const validateBody = route.stack[0].handle;
+  function candidatePayload(fields) {
+    const req = { body: { taskType: "generate_candidates", payload: { idea: "城市冒险", ...fields } } };
+    validateBody(req, {}, error => { if (error) throw error; });
+    return req.body.payload;
+  }
+  assert.equal(candidatePayload({}).estimatedChapterCount, undefined);
+  assert.equal(candidatePayload({ estimatedChapterCount: null }).estimatedChapterCount, undefined);
+  for (const count of [1, 120, 2000]) {
+    assert.equal(candidatePayload({ estimatedChapterCount: count }).estimatedChapterCount, count);
+  }
+  for (const count of [0, 2001, 1.5, "120"]) {
+    assert.throws(() => candidatePayload({ estimatedChapterCount: count }), { name: "ZodError" });
+  }
+});
+
 test("director persisted candidates preserve the AI-resolved production foundation", () => {
   const parsed = directorPersistedCandidateSchema.parse({
     id: "candidate-1",

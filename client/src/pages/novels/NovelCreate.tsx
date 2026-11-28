@@ -18,6 +18,7 @@ import {
   buildNovelCreatePayload,
   createDefaultNovelBasicFormState,
   patchNovelBasicForm,
+  type NovelBasicFormPatch,
 } from "./novelBasicInfo.shared";
 
 export default function NovelCreate() {
@@ -100,7 +101,7 @@ export default function NovelCreate() {
       if (!task) {
         return;
       }
-      const seedPayload = (task.meta.seedPayload ?? null) as { basicForm?: Partial<typeof basicForm> } | null;
+      const seedPayload = task.meta.seedPayload as { basicForm?: NovelBasicFormPatch } | null;
       if (seedPayload?.basicForm) {
         setBasicForm((prev) => patchNovelBasicForm(prev, seedPayload.basicForm ?? {}));
       }

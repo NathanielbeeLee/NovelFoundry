@@ -1,3 +1,4 @@
+import { currentChapterSummary } from "../../../../services/novel/artifacts/sourcePolicy";
 import { createHash, randomUUID } from "node:crypto";
 import type {
   WholeBookReviewReport,
@@ -239,6 +240,7 @@ export class WholeBookReviewService {
           chapterSummaries: {
             select: {
               chapterId: true,
+              sourceContentHash: true,
               summary: true,
               keyEvents: true,
               characterStates: true,
@@ -304,13 +306,20 @@ export class WholeBookReviewService {
           bookContract,
           characters: novel.characters,
           chapters: rangeChapters.map((chapter) => {
-            const summary = summaryByChapterId.get(chapter.id);
+            const summary = currentChapterSummary(chapter.content, summaryByChapterId.get(chapter.id));
             return {
               order: chapter.order,
               title: chapter.title,
               expectation: chapter.expectation,
               status: chapter.chapterStatus,
-              summary,
+              summary: summary ? {
+                chapterId: summary.chapterId,
+                summary: summary.summary,
+                keyEvents: summary.keyEvents,
+                characterStates: summary.characterStates,
+                hook: summary.hook,
+                updatedAt: summary.updatedAt,
+              } : null,
               opening: (chapter.content ?? "").slice(0, 700),
               ending: (chapter.content ?? "").slice(-700),
             };

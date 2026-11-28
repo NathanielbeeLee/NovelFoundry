@@ -1,3 +1,4 @@
+import { AppError } from "../../middleware/errorHandler";
 import type { LLMProvider } from "@novelfoundry/shared/types/llm";
 import { artifactPrisma as prisma, runWithChapterSource, buildContentHash } from "./artifacts/persistence";
 import { ragServices } from "../rag";
@@ -114,52 +115,41 @@ export class NovelChapterSummaryService {
     }
 
     const content = (options.contentOverride ?? chapter.content ?? "").trim();
-    const existingExpectation = (chapter.expectation ?? "").trim();
+    if (!content) throw new AppError("请先写下章节正文，再生成摘要。", 400);
     let summary = "";
     let concreteFacts: NovelFactWriteItem[] = [];
 
-    if (content) {
-      try {
-        const result = await runStructuredPrompt({
-          asset: chapterSummaryPrompt,
-          promptInput: {
-            novelTitle: chapter.novel.title,
-            chapterOrder: chapter.order,
-            chapterTitle: chapter.title,
-            content: buildChapterSummaryInput(content),
-          },
-          options: {
-            provider: options.provider,
-            model: options.model,
-            temperature: options.temperature ?? 0.3,
-          },
-        });
-        const parsed = result.output;
-        summary = normalizeSummary(parsed.summary ?? "");
-        concreteFacts = (parsed.concreteFacts ?? [])
-          .map((fact) => ({
-            text: fact.text.trim(),
-            category: fact.category,
-            source: "auto" as const,
-          }))
-          .filter((fact) => fact.text.length > 0);
-      } catch {
-        summary = "";
-        concreteFacts = [];
-      }
+    try {
+      const result = await runStructuredPrompt({
+        asset: chapterSummaryPrompt,
+        promptInput: {
+          novelTitle: chapter.novel.title,
+          chapterOrder: chapter.order,
+          chapterTitle: chapter.title,
+          content: buildChapterSummaryInput(content),
+        },
+        options: {
+          provider: options.provider,
+          model: options.model,
+          temperature: options.temperature ?? 0.3,
+        },
+      });
+      const parsed = result.output;
+      summary = normalizeSummary(parsed.summary ?? "");
+      concreteFacts = (parsed.concreteFacts ?? [])
+        .map((fact) => ({
+          text: fact.text.trim(),
+          category: fact.category,
+          source: "auto" as const,
+        }))
+        .filter((fact) => fact.text.length > 0);
+    } catch {
+      summary = "";
+      concreteFacts = [];
     }
 
-    if (!summary) {
-      if (content) {
-        summary = normalizeSummary(fallbackSummary(content));
-      } else if (existingExpectation) {
-        summary = existingExpectation;
-      } else {
-        summary = "暂无可总结正文";
-      }
-    }
-
-    const { keyEvents, characterStates } = buildChapterSummaryFields(concreteFacts, content || summary);
+    if (!summary) summary = normalizeSummary(fallbackSummary(content));
+    const { keyEvents, characterStates } = buildChapterSummaryFields(concreteFacts, content);
 
     const contentHash = buildContentHash(content);
     await runWithChapterSource({ novelId, chapterId, contentHash }, async () => {

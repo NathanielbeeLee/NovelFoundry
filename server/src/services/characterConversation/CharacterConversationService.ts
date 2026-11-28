@@ -174,21 +174,21 @@ export class CharacterConversationService {
     }
     const session = await prisma.characterConversationSession.findFirst({
       where: { id: sessionId, ...this.activeWhere(request) },
-      include: this.sessionInclude(),
+      include: { turns: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 12 } },
     });
     if (!session) throw new Error("没有找到可继续的角色对话，请重新开始一段谈话。");
     if (session.legacyDialogueSessionId) {
-      await characterDialogueService.sendTurn(request.scopeId!, request.id, session.legacyDialogueSessionId, authorMessage, {
+      const written = await characterDialogueService.sendTurn(request.scopeId!, request.id, session.legacyDialogueSessionId, authorMessage, {
         provider: session.modelProvider ?? undefined,
         model: session.model ?? undefined,
       });
       const mirrored = await this.mirrorLegacySession(session.legacyDialogueSessionId);
-      const characterTurn = mirrored.turns.at(-1);
+      const characterTurn = mirrored.turns.find((turn) => turn.id === `legacy-${written.characterTurn.id}`);
       if (!characterTurn || characterTurn.role !== "character") throw new Error("角色回应没有成功保存，请稍后重试。");
       return { session: mirrored, characterTurn, influence: mirrored.latestInfluence ?? null };
     }
     const resolved = await this.resolveSubject({ ...request, chapterAnchor: session.chapterAnchor ?? request.chapterAnchor });
-    const history = session.turns.slice(-12).map((turn) => `${turn.role === "author" ? "作者" : resolved.projection.name}：${compact(turn.content)}`).join("\n");
+    const history = session.turns.reverse().map((turn) => `${turn.role === "author" ? "作者" : resolved.projection.name}：${compact(turn.content)}`).join("\n");
     const result = await runStructuredPrompt({
       asset: characterConversationTurnPrompt,
       promptInput: { interactionPolicy: resolved.projection.interactionPolicy },
@@ -211,18 +211,21 @@ export class CharacterConversationService {
     if (resolved.projection.interactionPolicy !== "novel_influence" && result.output.influenceDraft) {
       throw new Error("只读角色访谈不能生成后续创作影响，请重新开始这段谈话。");
     }
-    await prisma.$transaction(async (tx) => {
-      await tx.characterConversationTurn.createMany({
+    const replyId = await prisma.$transaction(async (tx) => {
+      const turns = await tx.characterConversationTurn.createManyAndReturn({
         data: [
           { sessionId, role: "author", content: authorMessage },
           { sessionId, role: "character", content: result.output.characterReply, evidenceJson: JSON.stringify(result.output.evidence), uncertainty: result.output.uncertainty },
         ],
       });
       await tx.characterConversationSession.update({ where: { id: sessionId }, data: { updatedAt: new Date() } });
+      const reply = turns.find((turn) => turn.role === "character");
+      if (!reply) throw new Error("角色回应没有成功保存，请稍后重试。");
+      return reply.id;
     });
     const persisted = await prisma.characterConversationSession.findUniqueOrThrow({ where: { id: sessionId }, include: this.sessionInclude() });
     const serialized = serializeSession(persisted as GenericSessionRow);
-    const characterTurn = serialized.turns.at(-1);
+    const characterTurn = serialized.turns.find((turn) => turn.id === replyId);
     if (!characterTurn || characterTurn.role !== "character") throw new Error("角色回应没有成功保存，请稍后重试。");
     return { session: serialized, characterTurn, influence: null };
   }
@@ -300,7 +303,7 @@ export class CharacterConversationService {
 
   private sessionInclude() {
     return {
-      turns: { orderBy: { createdAt: "asc" as const } },
+      turns: { orderBy: [{ createdAt: "asc" as const }, { id: "asc" as const }] },
       influences: { orderBy: { createdAt: "desc" as const }, take: 1 },
     };
   }

@@ -332,9 +332,11 @@ are retained in [NOTICE](NOTICE).
 
 ## Latest update
 
-### 2026-11-27
+### 2026-11-28
 
-- Character conversations remember the model you choose for that conversation and keep older turns available as the discussion grows.
-- Long context summaries retain both the opening and ending, so continuity and closing hooks remain available when the manuscript is larger than the summary input budget.
+- Restored book-opening tasks keep a usable chapter estimate, so you can generate and refine story directions from older saved tasks.
+- Character conversations follow your recent exchanges, retain short interview history alongside source evidence, and return the reply from each submitted message.
+- Custom model gateways keep the output allowance you set, while official model connections respect their known limits.
+- Chapter summaries require written prose. Later writing and planning use summaries that match the current manuscript, helping prevent unwritten plans and outdated summaries from becoming story facts.
 
 [Full update history](docs/releases/release-notes.md).

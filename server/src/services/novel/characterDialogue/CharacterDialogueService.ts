@@ -6,8 +6,12 @@ import type {
   CharacterDialogueTurnResult,
 } from "@novelfoundry/shared/types/characterDialogue";
 import { polishPrisma as prisma } from "../../../modules/novel/quality/polishPersistence";
-import { runStructuredPrompt } from "../../../prompting/core/promptRunner";
-import { resolveModelCapacity } from "../../../llm/modelCapacity";
+import {
+  estimateRenderedPromptChars,
+  prepareStructuredPromptExecution,
+  runPreparedStructuredPrompt,
+} from "../../../prompting/core/promptRunner";
+import type { LLMProvider } from "@novelfoundry/shared/types/llm";
 import {
   buildCharacterConversationContextBlocks,
   characterConversationTurnPrompt,
@@ -15,7 +19,7 @@ import {
 import type { CharacterConversationInfluenceDraft } from "../../../prompting/prompts/character/characterConversation.promptSchemas";
 
 type DialogueOptions = {
-  provider?: any;
+  provider?: LLMProvider;
   model?: string;
   temperature?: number;
 };
@@ -188,40 +192,44 @@ export class CharacterDialogueService {
     await this.expireEndedInfluences(novelId, characterId);
     const session = await prisma.characterDialogueSession.findFirst({
       where: { id: sessionId, novelId, characterId, status: "active" },
-      include: { turns: { orderBy: { createdAt: "asc" }, take: 14 } },
+      include: { turns: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 12 } },
     });
     if (!session) {
       throw new Error("没有找到可继续的角色对话，请重新开始一段谈话。");
     }
-    const context = await this.loadPromptContext(novelId, characterId, session.turns);
-    const selectedProvider = session.modelProvider ?? undefined;
-    const selectedModel = session.model ?? undefined;
-    if (this.isNearContextLimit(context, session.turns, authorMessage, selectedProvider, selectedModel)) {
-      throw new Error("这段角色对话已经接近模型上下文上限，请开始新的对话以继续。历史记录仍会保留。" );
-    }
-    const result = await runStructuredPrompt({
+    const context = await this.loadPromptContext(novelId, characterId, session.turns.reverse());
+    const selectedProvider = options.provider ?? session.modelProvider ?? undefined;
+    const providerChanged = options.provider !== undefined && options.provider !== session.modelProvider;
+    const selectedModel = options.model ?? (providerChanged ? undefined : session.model ?? undefined);
+    const contextBlocks = buildCharacterConversationContextBlocks({
+      subject: `${context.target}\n${context.mind}`,
+      boundaries: context.facts,
+      authorMessage,
+      situation: [context.relations, context.recentEvents].filter(Boolean).join("\n\n"),
+      history: context.history,
+    });
+    const prepared = await prepareStructuredPromptExecution({
       asset: characterConversationTurnPrompt,
       promptInput: { interactionPolicy: "novel_influence" },
-      contextBlocks: buildCharacterConversationContextBlocks({
-        subject: `${context.target}\n${context.mind}`,
-        boundaries: context.facts,
-        authorMessage,
-        situation: [context.relations, context.recentEvents].filter(Boolean).join("\n\n"),
-        history: context.history,
-      }),
+      contextBlocks,
       options: {
-        provider: options.provider,
-        model: options.model ?? selectedModel,
+        provider: selectedProvider,
+        model: selectedModel,
         temperature: options.temperature ?? 0.55,
         novelId,
         stage: "character_dialogue",
         entrypoint: "dialogue_turn",
       },
     });
+    const { contextTokens } = prepared.preparedInvocation.primary.target.resolvedOptions.modelCapacity;
+    if (contextTokens && Math.ceil(estimateRenderedPromptChars(prepared.messages) / 3) >= Math.floor(contextTokens * 0.9)) {
+      throw new Error("这段角色对话接近模型上下文上限。请新建对话继续，原对话记录仍可查看。");
+    }
+    const result = await runPreparedStructuredPrompt(prepared);
     const window = await this.resolveInfluenceWindow(novelId);
     const influenceData = draftData(result.output.influenceDraft);
     const persisted = await prisma.$transaction(async (tx) => {
-      await tx.characterDialogueTurn.createMany({
+      const writtenTurns = await tx.characterDialogueTurn.createManyAndReturn({
         data: [
           { sessionId, role: "author", content: authorMessage },
           { sessionId, role: "character", content: result.output.characterReply },
@@ -245,17 +253,16 @@ export class CharacterDialogueService {
           },
         });
       }
-      return tx.characterDialogueSession.findUniqueOrThrow({
+      const session = await tx.characterDialogueSession.findUniqueOrThrow({
         where: { id: sessionId },
         include: this.sessionInclude(),
       });
+      const reply = writtenTurns.find((turn) => turn.role === "character");
+      if (!reply) throw new Error("角色回应没有成功保存，请稍后重试。");
+      return { session, reply };
     });
-    const serialized = serializeSession(persisted as DialogueSessionRow);
-    const characterTurn = serialized.turns.at(-1);
-    if (!characterTurn || characterTurn.role !== "character") {
-      throw new Error("角色回应没有成功保存，请稍后重试。");
-    }
-    return { session: serialized, characterTurn, influence: serialized.latestInfluence };
+    const serialized = serializeSession(persisted.session as DialogueSessionRow);
+    return { session: serialized, characterTurn: serializeTurn(persisted.reply), influence: serialized.latestInfluence };
   }
 
   async getTurnsPage(novelId: string, characterId: string, sessionId: string, input: { cursor?: string; limit?: number } = {}) {
@@ -280,24 +287,6 @@ export class CharacterDialogueService {
       turns: page,
       nextCursor: hasMore ? `${rows[limit - 1]?.createdAt.toISOString()}|${rows[limit - 1]?.id}` : null,
     };
-  }
-
-  private isNearContextLimit(
-    context: { target: string; mind: string; facts: string; relations: string; recentEvents: string; history: string },
-    turns: Array<{ role: string; content: string }>,
-    authorMessage: string,
-    provider?: any,
-    model?: string,
-  ): boolean {
-    const inputTokens = Math.ceil([
-      context.target, context.mind, context.facts, context.relations, context.recentEvents,
-      context.history, authorMessage,
-      ...turns.slice(-14).map((turn) => turn.content),
-    ].join("\n").length / 3);
-    if (!provider || !model) return false;
-    const capacity = resolveModelCapacity(provider, model);
-    if (!capacity.contextTokens) return false;
-    return inputTokens >= Math.floor(capacity.contextTokens * 0.9);
   }
 
   async activateLatestDraftInfluence(
@@ -354,7 +343,7 @@ export class CharacterDialogueService {
 
   private sessionInclude() {
     return {
-      turns: { orderBy: { createdAt: "asc" as const } },
+      turns: { orderBy: [{ createdAt: "asc" as const }, { id: "asc" as const }] },
       influences: { orderBy: { createdAt: "desc" as const }, take: 1 },
     };
   }
@@ -507,7 +496,7 @@ export class CharacterDialogueService {
         novel.bookContract?.relationshipMainline ? `书级关系主线：${novel.bookContract.relationshipMainline}` : "",
       ].filter(Boolean).join("\n"),
       recentEvents: recentChapters.map((chapter) => `第${chapter.order}章《${chapter.title}》：${compact(chapter.content).slice(0, 900)}`).join("\n\n"),
-      history: turns.slice(-12).map((turn) => `${turn.role === "author" ? "作者" : character.name}：${compact(turn.content)}`).join("\n"),
+      history: turns.map((turn) => `${turn.role === "author" ? "作者" : character.name}：${compact(turn.content)}`).join("\n"),
     };
   }
 }

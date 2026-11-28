@@ -279,11 +279,19 @@ export function createDefaultNovelBasicFormState(): NovelBasicFormState {
   };
 }
 
+export type NovelBasicFormPatch = Partial<Omit<NovelBasicFormState, "estimatedChapterCount">> & {
+  estimatedChapterCount?: number | null;
+};
+
 export function patchNovelBasicForm(
   previous: NovelBasicFormState,
-  patch: Partial<NovelBasicFormState>,
+  patch: NovelBasicFormPatch,
 ): NovelBasicFormState {
-  const next = { ...previous, ...patch };
+  const next = {
+    ...previous,
+    ...patch,
+    estimatedChapterCount: patch.estimatedChapterCount ?? previous.estimatedChapterCount,
+  };
   if (
     next.primaryStoryModeId
     && next.secondaryStoryModeId

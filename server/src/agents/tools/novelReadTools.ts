@@ -1,3 +1,4 @@
+import { currentChapterSummary } from "../../services/novel/artifacts/sourcePolicy";
 import { prisma } from "../../db/prisma";
 import { ragServices } from "../../services/rag";
 import { AgentToolError, type AgentToolName } from "../types";
@@ -66,7 +67,7 @@ export const novelReadToolDefinitions: Partial<
               content: true,
               chapterSummary: {
                 select: {
-                  summary: true,
+                  summary: true, sourceContentHash: true,
                 },
               },
             },
@@ -108,7 +109,7 @@ export const novelReadToolDefinitions: Partial<
         latestCompletedChapterOrder: completedChapters.at(-1)?.order ?? null,
         chapterSummary: [...novel.chapters]
           .sort((left, right) => left.order - right.order)
-          .map((chapter) => toChapterOverview(chapter)),
+          .map((chapter) => toChapterOverview({ ...chapter, chapterSummary: currentChapterSummary(chapter.content, chapter.chapterSummary) })),
       });
     },
   },
@@ -245,11 +246,11 @@ export const novelReadToolDefinitions: Partial<
           content: true,
           chapterSummary: {
             select: {
-              summary: true,
+              summary: true, sourceContentHash: true,
             },
           },
         },
-      });
+      }).then((rows) => rows.map((chapter) => ({ ...chapter, chapterSummary: currentChapterSummary(chapter.content, chapter.chapterSummary) })));
       const summaryMode = chapters.every((chapter) => chapter.chapterSummary?.summary?.trim()) && input.mode === "summary"
         ? "chapter_summary"
         : "content_excerpt";

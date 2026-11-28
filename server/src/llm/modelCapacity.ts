@@ -1,4 +1,5 @@
 import type { LLMProvider } from "@novelfoundry/shared/types/llm";
+import { getProviderDefaultBaseUrl, normalizeBaseURL } from "./providers";
 
 export interface ModelCapacity {
   provider: LLMProvider;
@@ -20,10 +21,20 @@ function positiveInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
-export function resolveModelCapacity(provider: LLMProvider, model: string): ModelCapacity {
+function matchesOfficialEndpoint(provider: LLMProvider, baseURL: string): boolean {
+  const endpoint = getProviderDefaultBaseUrl(provider);
+  if (!endpoint) return false;
+  try {
+    return normalizeBaseURL(new URL(baseURL).href) === endpoint;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveModelCapacity(provider: LLMProvider, model: string, baseURL: string): ModelCapacity {
   const normalizedModel = model.trim();
   const official = OFFICIAL_CAPACITIES[`${provider}:${normalizedModel}`];
-  if (official) {
+  if (official && matchesOfficialEndpoint(provider, baseURL)) {
     return { provider, model: normalizedModel, ...official, confidence: "official" };
   }
   return {

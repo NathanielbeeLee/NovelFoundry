@@ -120,6 +120,19 @@ that has none rather than copying the parent payoff summary into it. One
 malformed evidence item therefore leaves that payoff with less evidence instead
 of failing the whole chapter's synchronization.
 
+## Summary evidence
+
+A chapter summary describes saved prose. Manual summary generation requires
+nonblank prose before invoking AI or writing derived records. Chapter plans stay
+in the planning inputs.
+
+Consumers of persisted summaries require nonblank current prose and a matching
+source content hash. This also excludes legacy empty-chapter summaries from
+writing, planning, canonical state, continuation, whole-book review and material
+exports. A planning request uses only summaries of earlier chapters. Existing
+summary records can remain stored for inspection while stale evidence is
+excluded from generation.
+
 ## Extension rule
 
 New routes, streams, jobs, or director commands may provide a different

@@ -1,3 +1,4 @@
+import { readRecentChapterSummaries } from "../novel/artifacts/persistence";
 import type { GenerationContextPackage } from "@novelfoundry/shared/types/chapterRuntime";
 import type { LLMProvider } from "@novelfoundry/shared/types/llm";
 import type { AuditReport, ReplanResult } from "@novelfoundry/shared/types/novel";
@@ -266,7 +267,7 @@ export class PlannerService {
   }
 
   async generateChapterPlan(novelId: string, chapterId: string, options: GenerateChapterPlanOptions = {}) {
-    const [novel, chapter, bible, plotBeats, summaries, characters, bookPlan, arcPlans, volumePlans, recentAuditReports, recentDecisions, storyMacroPlanRow, styleEngine, pendingReviewProposalCount] = await Promise.all([
+    const [novel, chapter, bible, plotBeats, characters, bookPlan, arcPlans, volumePlans, recentAuditReports, recentDecisions, storyMacroPlanRow, styleEngine, pendingReviewProposalCount] = await Promise.all([
       prisma.novel.findUnique({
         where: { id: novelId },
         select: {
@@ -314,11 +315,6 @@ export class PlannerService {
         where: { novelId },
         orderBy: { chapterOrder: "asc" },
         take: 8,
-      }),
-      prisma.chapterSummary.findMany({
-        where: { novelId },
-        orderBy: { createdAt: "desc" },
-        take: 4,
       }),
       prisma.character.findMany({
         where: { novelId },
@@ -369,6 +365,7 @@ export class PlannerService {
     if (!novel || !chapter) {
       throw new Error("小说或章节不存在。");
     }
+    const summaries = await readRecentChapterSummaries(novelId, chapter.order, 4);
     const storyModeBlock = buildPlannerStoryModeBlock(novel);
     const storyMacroPlan = storyMacroPlanRow ? mapRowToPlan(storyMacroPlanRow) : null;
     const payoffLedger = await payoffLedgerSyncService.getPayoffLedger(novelId, {

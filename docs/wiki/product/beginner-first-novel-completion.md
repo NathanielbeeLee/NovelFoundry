@@ -79,3 +79,9 @@ The final step lists every unmet condition for starting direction generation
 next to the disabled button, from the same check that disables it. Add a new
 start condition to `domain/generationReadiness.ts` rather than only disabling
 the button.
+
+A recovered task may contain a null chapter estimate from an older seed.
+Form restoration retains the current valid estimate for null or omitted values
+and preserves an explicitly supplied count. The director request boundary treats
+null as an omitted estimate while validating explicit integers against the
+supported range. Form restoration and candidate generation must share this rule.

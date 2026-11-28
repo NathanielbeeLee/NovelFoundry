@@ -13,7 +13,7 @@ import { toast } from "@/components/ui/toast";
 import {
   createDefaultNovelBasicFormState,
   patchNovelBasicForm,
-  type NovelBasicFormState,
+  type NovelBasicFormPatch,
 } from "../novelBasicInfo.shared";
 import StageBasicSetup from "./StageBasicSetup";
 import StageCandidates from "./StageCandidates";
@@ -116,7 +116,7 @@ export default function AutoDirectorCreatePage() {
       if (!task) {
         return;
       }
-      const seedPayload = (task.meta.seedPayload ?? null) as { basicForm?: Partial<NovelBasicFormState> } | null;
+      const seedPayload = task.meta.seedPayload as { basicForm?: NovelBasicFormPatch } | null;
       if (seedPayload?.basicForm) {
         setBasicForm((prev) => patchNovelBasicForm(prev, seedPayload.basicForm ?? {}));
       }

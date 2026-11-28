@@ -6,6 +6,13 @@ below; their source evidence is retained in local maintainer archives.
 
 ## History
 
+### 2026-11-28
+
+- Restored book-opening tasks keep a usable chapter estimate, so you can generate and refine story directions from older saved tasks.
+- Character conversations follow your recent exchanges, retain short interview history alongside source evidence, and return the reply from each submitted message.
+- Custom model gateways keep the output allowance you set, while official model connections respect their known limits.
+- Chapter summaries require written prose. Later writing and planning use summaries that match the current manuscript, helping prevent unwritten plans and outdated summaries from becoming story facts.
+
 ### 2026-11-27
 
 - Character conversations remember the model you choose for that conversation and let you continue with the same model across turns.

@@ -1,6 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
+const { buildContentHash } = require("../dist/services/novel/artifacts/sourcePolicy.js");
+
 const {
   NovelPromptMaterialExporter,
   listNovelMaterialGroupDefinitions,
@@ -66,6 +68,7 @@ function buildDb(overrides = {}) {
     updatedAt: date(),
     chapterSummary: {
       summary: "主角发现旧信号。",
+      sourceContentHash: buildContentHash("主角走进旧仓库，发现信号记录。"),
       keyEvents: "进入旧仓库；发现信号。",
       characterStates: "主角开始怀疑公司。",
     },
@@ -82,7 +85,7 @@ function buildDb(overrides = {}) {
         title: "前一章",
         order: 2,
         content: "上一章内容。",
-        chapterSummary: { summary: "小队抵达仓库。", keyEvents: "抵达仓库。" },
+        chapterSummary: { sourceContentHash: buildContentHash("上一章内容。"), summary: "小队抵达仓库。", keyEvents: "抵达仓库。" },
       }]),
     },
     character: {
@@ -172,6 +175,8 @@ test("novel material exporter returns first-phase core blocks", async () => {
     ],
   });
 
+  assert.ok(result.blocks.some((item) => item.group === "current_chapter" && item.content.includes("主角发现旧信号。")));
+  assert.ok(result.blocks.some((item) => item.group === "recent_chapters" && item.content.includes("小队抵达仓库。")));
   assert.deepEqual(result.missingGroups, []);
   assert.deepEqual(result.missingInputs, []);
   assert.ok(result.blocks.some((item) => item.group === "novel_basics" && item.content.includes("信号轨道")));
@@ -235,4 +240,17 @@ test("novel material group registry has no duplicate public names or aliases", (
     }
   }
   assert.deepEqual(duplicates, []);
+});
+
+test("current and recent materials omit plans stored as summaries of empty chapters", async () => {
+  const db = buildDb();
+  const chapter = await db.chapter.findFirst();
+  const blank = { ...chapter, content: " ", chapterSummary: { summary: "未发生的计划", sourceContentHash: buildContentHash("") } };
+  db.chapter.findFirst = async () => blank;
+  db.chapter.findMany = async () => [blank];
+  const result = await new NovelPromptMaterialExporter(db).export({
+    novelId: "novel-1", chapterId: chapter.id, groups: ["current_chapter", "recent_chapters"],
+  });
+  assert.equal(result.blocks.length, 2);
+  assert.ok(result.blocks.every((block) => !block.content.includes("未发生的计划")));
 });

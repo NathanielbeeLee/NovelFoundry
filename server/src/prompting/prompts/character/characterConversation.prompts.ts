@@ -1,4 +1,5 @@
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
+import { createContextBlock } from "../../core/contextBudget";
 import type { PromptAsset, PromptContextBlock } from "../../core/promptTypes";
 import { renderSelectedContextBlocks } from "../../core/renderContextBlocks";
 import {
@@ -15,7 +16,7 @@ export const characterConversationTurnPrompt: PromptAsset<
   CharacterConversationTurnResponse
 > = {
   id: "character.conversation.turn",
-  version: "v1",
+  version: "v2",
   taskType: "writer",
   mode: "structured",
   language: "zh",
@@ -55,11 +56,11 @@ export function buildCharacterConversationContextBlocks(input: {
   history?: string;
 }): PromptContextBlock[] {
   return [
-    { id: "character_subject", group: "character_subject", priority: 100, required: true, estimatedTokens: 520, content: input.subject },
-    { id: "character_boundaries", group: "character_boundaries", priority: 99, required: true, estimatedTokens: 520, content: input.boundaries },
-    { id: "character_author_message", group: "character_author_message", priority: 100, required: true, estimatedTokens: 180, content: `作者这次对你说：${input.authorMessage}` },
-    ...(input.situation ? [{ id: "character_situation", group: "character_situation", priority: 88, required: false, estimatedTokens: 620, content: input.situation }] : []),
-    ...(input.evidence ? [{ id: "character_evidence", group: "character_evidence", priority: 84, required: false, estimatedTokens: 620, content: input.evidence }] : []),
-    ...(input.history ? [{ id: "character_history", group: "character_history", priority: 80, required: false, estimatedTokens: 560, content: input.history }] : []),
-  ];
+    createContextBlock({ id: "character_subject", group: "character_subject", priority: 100, required: true, allowSummary: false, content: input.subject }),
+    createContextBlock({ id: "character_boundaries", group: "character_boundaries", priority: 99, required: true, allowSummary: false, content: input.boundaries }),
+    createContextBlock({ id: "character_author_message", group: "character_author_message", priority: 100, required: true, allowSummary: false, content: `作者这次对你说：${input.authorMessage}` }),
+    createContextBlock({ id: "character_situation", group: "character_situation", priority: 88, allowSummary: false, content: input.situation ?? "" }),
+    createContextBlock({ id: "character_evidence", group: "character_evidence", priority: 84, allowSummary: false, content: input.evidence ?? "" }),
+    createContextBlock({ id: "character_history", group: "character_history", priority: 80, content: input.history ?? "" }),
+  ].filter((block) => block.content.length > 0);
 }

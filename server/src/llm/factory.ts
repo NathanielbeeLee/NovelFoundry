@@ -336,7 +336,7 @@ export async function resolveLLMClientOptions(
   );
   const reasoningEnabled = shouldForceDisableReasoning ? false : requestedReasoningEnabled;
   let effectiveMaxTokens = resolvedMaxTokens;
-  const modelCapacity = resolveModelCapacity(resolvedProvider, model);
+  const modelCapacity = resolveModelCapacity(resolvedProvider, model, baseURL);
   effectiveMaxTokens = capOutputTokens(effectiveMaxTokens, modelCapacity);
   if (structuredProfile && usesNativeStructured && structuredProfile.omitMaxTokensForNativeStructured) {
     effectiveMaxTokens = undefined;

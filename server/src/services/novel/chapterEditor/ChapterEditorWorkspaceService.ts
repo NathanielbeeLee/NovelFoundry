@@ -1,3 +1,4 @@
+import { currentChapterSummary } from "../artifacts/sourcePolicy";
 import { randomUUID } from "node:crypto";
 import type {
   AuditIssue,
@@ -88,10 +89,9 @@ function buildVolumeChapterBridge(chapter: VolumeChapterPlan | null | undefined,
 
 function buildChapterSummary(chapter: LoadedWorkspaceNovel["chapters"][number], content: string): string {
   const chapterWithSummary = chapter as LoadedWorkspaceNovel["chapters"][number] & {
-    chapterSummary?: { summary?: string | null } | null;
+    chapterSummary?: { summary?: string | null; sourceContentHash?: string | null } | null;
   };
-  return chapterWithSummary.chapterSummary?.summary?.trim()
-    || chapter.expectation?.trim()
+  return currentChapterSummary(chapter.content, chapterWithSummary.chapterSummary)?.summary?.trim()
     || content.slice(0, 180)
     || "暂无章节摘要。";
 }

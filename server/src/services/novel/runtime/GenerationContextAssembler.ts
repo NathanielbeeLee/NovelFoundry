@@ -1,5 +1,5 @@
 import { readResearchAnchors } from "../../knowledge/research";
-import { buildContentHash } from "../artifacts/persistence";
+import { readRecentChapterSummaries } from "../artifacts/persistence";
 import { buildDirectorCompletionProfile } from "@novelfoundry/shared/types/directorCompletion";
 import { mapRuntimePlan } from "./context/planning";
 import type { GenerationContextPackage } from "@novelfoundry/shared/types/chapterRuntime";
@@ -181,15 +181,7 @@ export class GenerationContextAssembler {
         },
         orderBy: [{ createdAt: "desc" }],
       }),
-      prisma.chapterSummary.findMany({
-        where: {
-          novelId,
-          chapter: { order: { lt: chapter.order } },
-        },
-        include: { chapter: true },
-        orderBy: { chapter: { order: "desc" } },
-        take: 3,
-      }).then((rows) => rows.filter((row) => row.sourceContentHash === buildContentHash(row.chapter.content ?? ""))),
+      readRecentChapterSummaries(novelId, chapter.order, 3),
       prisma.chapter.findMany({
         where: {
           novelId,

@@ -1,3 +1,4 @@
+import { currentChapterSummary } from "../../services/novel/artifacts/sourcePolicy";
 import { prisma } from "../../db/prisma";
 import { estimateContextTokens } from "../context/ContextBroker";
 import { listNovelMaterialGroupDefinitions, resolveNovelMaterialGroup } from "./materialGroups";
@@ -297,13 +298,14 @@ export class NovelPromptMaterialExporter {
     if (!chapter) {
       return null;
     }
-    const summary = (chapter as typeof chapter & {
+    const summary = currentChapterSummary(chapter.content, (chapter as typeof chapter & {
       chapterSummary?: {
+        sourceContentHash?: string | null;
         summary?: string | null;
         keyEvents?: string | null;
         characterStates?: string | null;
       } | null;
-    }).chapterSummary;
+    }).chapterSummary);
     return block({
       group,
       title: definition.title,
@@ -346,12 +348,15 @@ export class NovelPromptMaterialExporter {
     if (recent.length === 0) {
       return null;
     }
-    const rows = recent.reverse().map((item) => compactLines([
-      `第 ${item.order} 章《${item.title}》`,
-      item.chapterSummary?.summary ? `摘要：${item.chapterSummary.summary}` : null,
-      item.chapterSummary?.keyEvents ? `关键事件：${item.chapterSummary.keyEvents}` : null,
-      !item.chapterSummary?.summary && item.content ? `正文片段：${truncateText(item.content, 500)}` : null,
-    ]));
+    const rows = recent.reverse().map((item) => {
+      const summary = currentChapterSummary(item.content, item.chapterSummary);
+      return compactLines([
+        `第 ${item.order} 章《${item.title}》`,
+        summary?.summary ? `摘要：${summary.summary}` : null,
+        summary?.keyEvents ? `关键事件：${summary.keyEvents}` : null,
+        !summary?.summary && item.content ? `正文片段：${truncateText(item.content, 500)}` : null,
+      ]);
+    });
     return block({
       group,
       title: definition.title,

@@ -63,9 +63,22 @@ novel-character dialogue sessions mirrored into the generic conversation model.
 The session model is a routing choice for that conversation; it does not change
 the book's default model or any other task route.
 
-Known model capacities are kept in one shared capability policy. The LLM factory
-caps requested output tokens to a verified model limit. Unknown models keep their
-configured output allowance and do not receive an invented context window. A
-conversation with a known context limit stops before the input reaches the
-reserved safety threshold and asks the beginner to start a new conversation while
-preserving the previous history.
+Known model capacities belong to the resolved provider, model and service
+endpoint together. The LLM factory applies verified official limits only to the
+matching official endpoint. Custom gateways and unknown models keep their
+configured output allowance and unknown context capacity. Endpoint comparison
+includes the protocol, host and path.
+
+Novel-character dialogue prepares the registered prompt and model invocation
+once. Its capacity guard estimates tokens from the final rendered messages for
+the prepared primary target, then executes the same prepared invocation. A known capacity
+limit produces guidance to open another conversation while preserving history.
+The guard uses a character estimate and covers the primary target. Fallback
+attempts retain their own model configuration and provider error handling.
+
+Both character conversation entry points select the latest twelve messages
+using creation time and ID, then render them in chronological order. Context
+blocks use content-based estimates so short history can fit alongside character
+evidence. Required identity, knowledge boundaries and the current author message
+remain intact. Conversation reads retain the complete history. Each send returns
+the reply ID saved by that request, including through the legacy dialogue mirror.
