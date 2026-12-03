@@ -1,78 +1,41 @@
+import { buildDirectorCompletionProfile } from "@novelfoundry/shared/types/directorCompletion";
 import type {
-  VolumeCountGuidance,
   VolumeGenerationScope,
   VolumePlanDocument,
 } from "@novelfoundry/shared/types/novel";
 import { prisma } from "../../../db/prisma";
-import { runStructuredPrompt } from "../../../prompting/core/promptRunner";
-import {
-  volumeChapterBoundaryPrompt,
-  volumeChapterPurposePrompt,
-} from "../../../prompting/prompts/novel/volume/chapterDetail.prompts";
-import {
-  buildVolumeChapterDetailContextBlocks,
-  buildVolumeRebalanceContextBlocks,
-  buildVolumeSkeletonContextBlocks,
-  buildVolumeStrategyContextBlocks,
-  buildVolumeStrategyCritiqueContextBlocks,
-} from "../../../prompting/prompts/novel/volume/contextBlocks";
-import { volumeRebalancePrompt } from "../../../prompting/prompts/novel/volume/rebalance.prompts";
-import { createVolumeSkeletonPrompt } from "../../../prompting/prompts/novel/volume/skeleton.prompts";
-import {
-  createVolumeStrategyPrompt,
-  volumeStrategyCritiquePrompt,
-} from "../../../prompting/prompts/novel/volume/strategy.prompts";
-import { resolveVolumeStrategyOutputBudget } from "../../../prompting/prompts/novel/promptBudgetProfiles";
 import { buildStoryModePromptBlock, normalizeStoryModeOutput } from "../../storyMode/storyModeProfile";
 import type { StoryMacroPlanService } from "../storyMacro/StoryMacroPlanService";
-import {
-  inferRequiredChapterCountFromBeatSheet,
-  resolveTargetChapterCount,
-} from "./volumeBeatSheetChapterBudget";
-import { generateBeatChunkedChapterList } from "./volumeChapterListGeneration";
-import { normalizeVolumeDraftContextInput } from "./volumeDraftContext";
-import {
-  allocateChapterBudgets,
-  assertScopeReadiness,
-  deriveChapterBudget,
-  generateChapterTaskSheetDetail,
-  getBeatSheet,
-  getTargetChapter,
-  getTargetVolume,
-  mergeChapterDetail,
-  mergeCritiqueReport,
-  mergeRebalance,
-  mergeSkeleton,
-  mergeStrategyPlan,
-  normalizeScope,
-} from "./volumeGenerationHelpers";
-import type {
-  VolumeGenerateOptions,
-  VolumeGenerationPhase,
-  VolumeGenerationNovel,
-  VolumeWorkspace,
-} from "./volumeModels";
-import { buildVolumeWorkspaceDocument } from "./volumeWorkspaceDocument";
-import { formatChapterDetailModeLabel } from "./chapterDetailModeLabel";
 import {
   generateBeatSheet,
   resolveBeatSheetTargetChapterCount,
 } from "./volumeBeatSheetGeneration";
 import {
-  MAX_VOLUME_COUNT,
-  buildVolumeCountGuidance,
-} from "@novelfoundry/shared/types/volumePlanning";
-import { buildDirectorCompletionProfile } from "@novelfoundry/shared/types/directorCompletion";
+  generateChapterDetail,
+  generateChapterList,
+  generateRebalance,
+} from "./volumeChapterExecutionGeneration";
+import { normalizeVolumeDraftContextInput } from "./volumeDraftContext";
+import {
+  assertScopeReadiness,
+  normalizeScope,
+} from "./volumeGenerationHelpers";
+import type {
+  VolumeGenerateOptions,
+  VolumeGenerationNovel,
+  VolumeGenerationPhase,
+  VolumeWorkspace,
+} from "./volumeModels";
+import {
+  generateSkeleton,
+  generateStrategy,
+  generateStrategyCritique,
+  resolveFixedRecommendedVolumeCount,
+  type VolumeStoryMacroPlanResult,
+} from "./volumeStrategyGeneration";
+import { buildVolumeWorkspaceDocument } from "./volumeWorkspaceDocument";
 
-type StoryMacroPlanResult = Awaited<ReturnType<StoryMacroPlanService["getPlan"]>> | null;
-
-export function resolveFixedRecommendedVolumeCount(
-  guidance: Pick<VolumeCountGuidance, "userPreferredVolumeCount" | "respectedExistingVolumeCount">,
-): number | null {
-  return guidance.userPreferredVolumeCount
-    ?? guidance.respectedExistingVolumeCount
-    ?? null;
-}
+export { resolveBeatSheetTargetChapterCount, resolveFixedRecommendedVolumeCount };
 
 async function notifyVolumeGenerationPhase(input: {
   novelId: string;
@@ -97,7 +60,7 @@ async function loadGenerationContext(params: {
   storyMacroPlanService: Pick<StoryMacroPlanService, "getPlan">;
 }): Promise<{
   novel: VolumeGenerationNovel;
-  storyMacroPlan: StoryMacroPlanResult;
+  storyMacroPlan: VolumeStoryMacroPlanResult;
 }> {
   const { novelId, storyMacroPlanService } = params;
   const [rawNovel, storyMacroPlan] = await Promise.all([
@@ -175,404 +138,21 @@ async function loadGenerationContext(params: {
   };
 }
 
-async function generateStrategy(params: {
-  document: VolumePlanDocument;
-  novel: VolumeGenerationNovel;
-  workspace: VolumeWorkspace;
-  storyMacroPlan: StoryMacroPlanResult;
-  options: VolumeGenerateOptions;
-}): Promise<VolumePlanDocument> {
-  const { document, novel, workspace, storyMacroPlan, options } = params;
-  const chapterBudget = deriveChapterBudget({ novel, workspace, options });
-  const volumeCountGuidance = buildVolumeCountGuidance({
-    chapterBudget,
-    existingVolumeCount: workspace.volumes.length,
-    respectExistingVolumeCount: options.respectExistingVolumeCount,
-    userPreferredVolumeCount: options.userPreferredVolumeCount,
-    maxVolumeCount: MAX_VOLUME_COUNT,
-  });
-  const fixedRecommendedVolumeCount = resolveFixedRecommendedVolumeCount(volumeCountGuidance);
-  const expectedVolumeCount = fixedRecommendedVolumeCount ?? volumeCountGuidance.decisionVolumeCountRange.max;
-  await notifyVolumeGenerationPhase({
-    novelId: document.novelId,
-    scope: "strategy",
-    phase: "prompt",
-    label: "正在生成卷战略",
-    options,
-  });
-  const generated = await runStructuredPrompt({
-    asset: createVolumeStrategyPrompt({
-      maxVolumeCount: MAX_VOLUME_COUNT,
-      allowedVolumeCountRange: volumeCountGuidance.allowedVolumeCountRange,
-      decisionVolumeCountRange: volumeCountGuidance.decisionVolumeCountRange,
-      fixedRecommendedVolumeCount,
-      hardPlannedVolumeRange: volumeCountGuidance.hardPlannedVolumeRange,
-    }),
-    promptInput: {
-      novel,
-      workspace,
-      storyMacroPlan,
-      guidance: options.guidance,
-      volumeCountGuidance,
-    },
-    contextBlocks: buildVolumeStrategyContextBlocks({
-      novel,
-      workspace,
-      storyMacroPlan,
-      guidance: options.guidance,
-      volumeCountGuidance,
-    }),
-    options: {
-      provider: options.provider,
-      model: options.model,
-      temperature: options.temperature ?? 0.3,
-      maxTokens: resolveVolumeStrategyOutputBudget(expectedVolumeCount),
-      novelId: document.novelId,
-      taskId: options.taskId,
-      stage: "volume_strategy",
-      itemKey: "volume_strategy",
-      scope: "strategy",
-      entrypoint: options.entrypoint,
-      signal: options.signal,
-    },
-  });
-  return mergeStrategyPlan(document, generated.output);
-}
-
-async function generateStrategyCritique(params: {
-  document: VolumePlanDocument;
-  novel: VolumeGenerationNovel;
-  workspace: VolumeWorkspace;
-  storyMacroPlan: StoryMacroPlanResult;
-  options: VolumeGenerateOptions;
-}): Promise<VolumePlanDocument> {
-  const { document, novel, workspace, storyMacroPlan, options } = params;
-  if (!document.strategyPlan) {
-    throw new Error("请先生成卷战略建议。");
+function getLoadContextPhaseLabel(scope: VolumeGenerationScope): string {
+  switch (scope) {
+    case "chapter_list":
+      return "正在整理拆章上下文";
+    case "beat_sheet":
+      return "正在整理节奏板上下文";
+    case "skeleton":
+      return "正在整理卷骨架上下文";
+    case "strategy":
+      return "正在整理卷战略上下文";
+    case "rebalance":
+      return "正在整理相邻卷衔接上下文";
+    default:
+      return "正在整理卷规划上下文";
   }
-  await notifyVolumeGenerationPhase({
-    novelId: document.novelId,
-    scope: "strategy_critique",
-    phase: "prompt",
-    label: "正在评估卷战略",
-    options,
-  });
-  const generated = await runStructuredPrompt({
-    asset: volumeStrategyCritiquePrompt,
-    promptInput: {
-      novel,
-      workspace,
-      storyMacroPlan,
-      strategyPlan: document.strategyPlan,
-      guidance: options.guidance,
-    },
-    contextBlocks: buildVolumeStrategyCritiqueContextBlocks({
-      novel,
-      workspace,
-      storyMacroPlan,
-      strategyPlan: document.strategyPlan,
-      guidance: options.guidance,
-    }),
-    options: {
-      provider: options.provider,
-      model: options.model,
-      temperature: options.temperature ?? 0.2,
-      novelId: document.novelId,
-      taskId: options.taskId,
-      stage: "volume_strategy",
-      itemKey: "volume_strategy",
-      scope: "strategy_critique",
-      entrypoint: options.entrypoint,
-      signal: options.signal,
-    },
-  });
-  return mergeCritiqueReport(document, generated.output);
-}
-
-async function generateSkeleton(params: {
-  document: VolumePlanDocument;
-  novel: VolumeGenerationNovel;
-  workspace: VolumeWorkspace;
-  storyMacroPlan: StoryMacroPlanResult;
-  options: VolumeGenerateOptions;
-}): Promise<VolumePlanDocument> {
-  const { document, novel, workspace, storyMacroPlan, options } = params;
-  if (!document.strategyPlan) {
-    throw new Error("请先生成卷战略建议。");
-  }
-  if (document.critiqueReport?.overallRisk === "high") {
-    throw new Error("当前卷战略审查为高风险，请先重新生成或修订卷战略，再生成卷骨架。");
-  }
-  const chapterBudget = deriveChapterBudget({ novel, workspace, options });
-  const volumeCountGuidance = buildVolumeCountGuidance({
-    chapterBudget,
-    existingVolumeCount: workspace.volumes.length,
-    respectExistingVolumeCount: options.respectExistingVolumeCount,
-    userPreferredVolumeCount: options.userPreferredVolumeCount,
-    maxVolumeCount: MAX_VOLUME_COUNT,
-  });
-  const targetVolumeCount = Math.max(1, Math.round(
-    options.skeletonVolumeCount ?? document.strategyPlan.recommendedVolumeCount,
-  ));
-  await notifyVolumeGenerationPhase({
-    novelId: document.novelId,
-    scope: "skeleton",
-    phase: "prompt",
-    label: "正在生成卷骨架",
-    options,
-  });
-  const generated = await runStructuredPrompt({
-    asset: createVolumeSkeletonPrompt(targetVolumeCount),
-    promptInput: {
-      novel,
-      workspace,
-      storyMacroPlan,
-      strategyPlan: document.strategyPlan,
-      guidance: options.guidance,
-      volumeCountGuidance,
-      chapterBudget,
-    },
-    contextBlocks: buildVolumeSkeletonContextBlocks({
-      novel,
-      workspace,
-      storyMacroPlan,
-      strategyPlan: document.strategyPlan,
-      guidance: options.guidance,
-      volumeCountGuidance,
-      chapterBudget,
-    }),
-    options: {
-      provider: options.provider,
-      model: options.model,
-      temperature: options.temperature ?? 0.35,
-      maxTokens: Math.min(6_000, 800 + targetVolumeCount * 520),
-      novelId: document.novelId,
-      taskId: options.taskId,
-      stage: "volume_strategy",
-      itemKey: "volume_skeleton",
-      scope: "skeleton",
-      entrypoint: options.entrypoint,
-      signal: options.signal,
-    },
-  });
-  return mergeSkeleton(document, generated.output.volumes);
-}
-
-export { resolveBeatSheetTargetChapterCount };
-
-async function generateRebalance(params: {
-  document: VolumePlanDocument;
-  novel: VolumeGenerationNovel;
-  workspace: VolumeWorkspace;
-  storyMacroPlan: StoryMacroPlanResult;
-  options: VolumeGenerateOptions;
-}): Promise<VolumePlanDocument> {
-  const { document, novel, workspace, storyMacroPlan, options } = params;
-  const anchorVolume = getTargetVolume(document, options.targetVolumeId);
-  const anchorIndex = document.volumes.findIndex((volume) => volume.id === anchorVolume.id);
-  const previousVolume = anchorIndex > 0 ? document.volumes[anchorIndex - 1] : undefined;
-  const nextVolume = anchorIndex >= 0 && anchorIndex < document.volumes.length - 1 ? document.volumes[anchorIndex + 1] : undefined;
-  await notifyVolumeGenerationPhase({
-    novelId: document.novelId,
-    scope: "rebalance",
-    phase: "prompt",
-    label: `正在校准第 ${anchorVolume.sortOrder} 卷与相邻卷衔接`,
-    options,
-  });
-  const generated = await runStructuredPrompt({
-    asset: volumeRebalancePrompt,
-    promptInput: {
-      novel,
-      workspace,
-      storyMacroPlan,
-      strategyPlan: document.strategyPlan,
-      anchorVolume,
-      previousVolume,
-      nextVolume,
-      guidance: options.guidance,
-    },
-    contextBlocks: buildVolumeRebalanceContextBlocks({
-      novel,
-      workspace,
-      storyMacroPlan,
-      strategyPlan: document.strategyPlan,
-      anchorVolume,
-      previousVolume,
-      nextVolume,
-      guidance: options.guidance,
-    }),
-    options: {
-      provider: options.provider,
-      model: options.model,
-      temperature: options.temperature ?? 0.25,
-      novelId: document.novelId,
-      volumeId: anchorVolume.id,
-      taskId: options.taskId,
-      stage: "structured_outline",
-      itemKey: "chapter_list",
-      scope: "rebalance",
-      entrypoint: options.entrypoint,
-      signal: options.signal,
-    },
-  });
-  return mergeRebalance(document, anchorVolume.id, generated.output.decisions);
-}
-
-async function generateChapterList(params: {
-  document: VolumePlanDocument;
-  novel: VolumeGenerationNovel;
-  workspace: VolumeWorkspace;
-  storyMacroPlan: StoryMacroPlanResult;
-  options: VolumeGenerateOptions;
-}): Promise<VolumePlanDocument> {
-  const { document, novel, workspace, storyMacroPlan, options } = params;
-  const targetVolume = getTargetVolume(document, options.targetVolumeId);
-  const { mergedDocument, mergedWorkspace } = await generateBeatChunkedChapterList({
-    document,
-    novel,
-    workspace,
-    storyMacroPlan,
-    options,
-    notifyPhase: async (label) => notifyVolumeGenerationPhase({
-      novelId: document.novelId,
-      scope: "chapter_list",
-      phase: "prompt",
-      label,
-      options,
-    }),
-    notifyIntermediateDocument: options.persistIntermediateDocuments === true && options.onIntermediateDocument
-      ? async (event) => {
-        if (event.isFinal === false) {
-          await options.onIntermediateDocument?.(event);
-        }
-      }
-      : undefined,
-  });
-  if ((options.generationMode ?? "full_volume") === "single_beat") {
-    await options.onIntermediateDocument?.({
-      scope: "chapter_list",
-      document: mergedDocument,
-      isFinal: true,
-      targetVolumeId: targetVolume.id,
-      targetBeatKey: options.targetBeatKey,
-      generationMode: options.generationMode,
-    });
-    return mergedDocument;
-  }
-  const rebalancedDocument = await generateRebalance({
-    document: mergedDocument,
-    novel,
-    workspace: mergedWorkspace,
-    storyMacroPlan,
-    options: {
-      ...options,
-      scope: "rebalance",
-      targetVolumeId: targetVolume.id,
-    },
-  });
-  await options.onIntermediateDocument?.({
-    scope: "chapter_list",
-    document: rebalancedDocument,
-    isFinal: true,
-    targetVolumeId: targetVolume.id,
-    targetBeatKey: options.targetBeatKey,
-    generationMode: options.generationMode,
-  });
-  return rebalancedDocument;
-}
-
-async function generateChapterDetail(params: {
-  document: VolumePlanDocument;
-  novel: VolumeGenerationNovel;
-  workspace: VolumeWorkspace;
-  storyMacroPlan: StoryMacroPlanResult;
-  options: VolumeGenerateOptions;
-}): Promise<VolumePlanDocument> {
-  const { document, novel, workspace, storyMacroPlan, options } = params;
-  const targetVolume = getTargetVolume(document, options.targetVolumeId);
-  const targetChapter = getTargetChapter(targetVolume, options.targetChapterId);
-  const detailMode = options.detailMode;
-  if (!detailMode) {
-    throw new Error("生成章节细化时必须指定 detailMode。");
-  }
-
-  const promptInput = {
-    novel,
-    workspace,
-    storyMacroPlan,
-    strategyPlan: document.strategyPlan,
-    targetVolume,
-    targetBeatSheet: getBeatSheet(document, targetVolume.id),
-    targetChapter,
-    guidance: options.guidance,
-    detailMode,
-  };
-  await notifyVolumeGenerationPhase({
-    novelId: document.novelId,
-    scope: "chapter_detail",
-    phase: "prompt",
-    label: `正在细化第 ${targetVolume.sortOrder} 卷第 ${targetChapter.chapterOrder} 章 ${formatChapterDetailModeLabel(detailMode)}`,
-    options,
-  });
-  const generated = detailMode === "purpose"
-    ? await runStructuredPrompt({
-      asset: volumeChapterPurposePrompt,
-      promptInput,
-      contextBlocks: buildVolumeChapterDetailContextBlocks(promptInput),
-      options: {
-        provider: options.provider,
-        model: options.model,
-        temperature: options.temperature ?? 0.35,
-        taskId: options.taskId,
-        entrypoint: options.entrypoint,
-        novelId: document.novelId,
-        volumeId: targetVolume.id,
-        chapterId: targetChapter.id,
-        stage: "chapter_detail_purpose",
-        itemKey: "chapter_detail_bundle",
-        scope: "chapter_detail",
-        triggerReason: "chapter_detail_generation",
-        signal: options.signal,
-      },
-    })
-    : detailMode === "boundary"
-      ? await runStructuredPrompt({
-        asset: volumeChapterBoundaryPrompt,
-        promptInput,
-        contextBlocks: buildVolumeChapterDetailContextBlocks(promptInput),
-        options: {
-          provider: options.provider,
-          model: options.model,
-          temperature: options.temperature ?? 0.35,
-          taskId: options.taskId,
-          entrypoint: options.entrypoint,
-          novelId: document.novelId,
-          volumeId: targetVolume.id,
-          chapterId: targetChapter.id,
-          stage: "chapter_detail_boundary",
-          itemKey: "chapter_detail_bundle",
-          scope: "chapter_detail",
-          triggerReason: "chapter_detail_generation",
-          signal: options.signal,
-        },
-      })
-      : {
-        output: await generateChapterTaskSheetDetail({
-          promptInput: {
-            ...promptInput,
-            detailMode: "task_sheet",
-          },
-          options,
-        }),
-      };
-
-  return mergeChapterDetail({
-    document,
-    targetVolumeId: targetVolume.id,
-    targetChapterId: targetChapter.id,
-    detailMode,
-    generatedDetail: generated.output as Record<string, unknown>,
-  });
 }
 
 export async function generateVolumePlanDocument(params: {
@@ -600,17 +180,7 @@ export async function generateVolumePlanDocument(params: {
     novelId,
     scope,
     phase: "load_context",
-    label: scope === "chapter_list"
-      ? "正在整理拆章上下文"
-      : scope === "beat_sheet"
-        ? "正在整理节奏板上下文"
-        : scope === "skeleton"
-          ? "正在整理卷骨架上下文"
-          : scope === "strategy"
-            ? "正在整理卷战略上下文"
-            : scope === "rebalance"
-              ? "正在整理相邻卷衔接上下文"
-              : "正在整理卷规划上下文",
+    label: getLoadContextPhaseLabel(scope),
     options,
   });
   const { novel, storyMacroPlan } = await loadGenerationContext({
@@ -618,71 +188,23 @@ export async function generateVolumePlanDocument(params: {
     workspace,
     storyMacroPlanService,
   });
-  const currentWorkspace: VolumeWorkspace = {
-    ...workspace,
-    ...baseDocument,
-  };
-
-  if (scope === "strategy") {
-    return generateStrategy({
-      document: baseDocument,
-      novel,
-      workspace: currentWorkspace,
-      storyMacroPlan,
-      options,
-    });
-  }
-  if (scope === "strategy_critique") {
-    return generateStrategyCritique({
-      document: baseDocument,
-      novel,
-      workspace: currentWorkspace,
-      storyMacroPlan,
-      options,
-    });
-  }
-  if (scope === "skeleton") {
-    return generateSkeleton({
-      document: baseDocument,
-      novel,
-      workspace: currentWorkspace,
-      storyMacroPlan,
-      options,
-    });
-  }
-  if (scope === "beat_sheet") {
-    return generateBeatSheet({
-      document: baseDocument,
-      novel,
-      workspace: currentWorkspace,
-      storyMacroPlan,
-      options,
-      notifyVolumeGenerationPhase,
-    });
-  }
-  if (scope === "chapter_list") {
-    return generateChapterList({
-      document: baseDocument,
-      novel,
-      workspace: currentWorkspace,
-      storyMacroPlan,
-      options,
-    });
-  }
-  if (scope === "rebalance") {
-    return generateRebalance({
-      document: baseDocument,
-      novel,
-      workspace: currentWorkspace,
-      storyMacroPlan,
-      options,
-    });
-  }
-  return generateChapterDetail({
+  const scopeParams = {
     document: baseDocument,
     novel,
-    workspace: currentWorkspace,
+    workspace: {
+      ...workspace,
+      ...baseDocument,
+    },
     storyMacroPlan,
     options,
-  });
+    notifyVolumeGenerationPhase,
+  };
+
+  if (scope === "strategy") return generateStrategy(scopeParams);
+  if (scope === "strategy_critique") return generateStrategyCritique(scopeParams);
+  if (scope === "skeleton") return generateSkeleton(scopeParams);
+  if (scope === "beat_sheet") return generateBeatSheet(scopeParams);
+  if (scope === "chapter_list") return generateChapterList(scopeParams);
+  if (scope === "rebalance") return generateRebalance(scopeParams);
+  return generateChapterDetail(scopeParams);
 }

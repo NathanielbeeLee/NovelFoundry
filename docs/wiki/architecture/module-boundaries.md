@@ -113,7 +113,8 @@ does not prove that the initial dependency closure is smaller.
 | Novel CRUD | `services/novel/coreCrud/` | `novelCoreCrudService.ts` |
 | World structure, workspace, visualization | `services/world/{structure,workspace,visualization}/` | existing world service facades |
 | Novel world instance and theme generation | `services/novel/worldContext/{domain,infrastructure,application}/` | `NovelWorldInstanceService.ts` |
-| Volume workspace and comparison | `services/novel/volume/{workspace,changeDetection}/` | existing volume service facades |
+| Volume workspace and comparison | `services/novel/volume/{workspace,changeDetection,pageContract}/` and `volume{Strategy,ChapterExecution}Generation.ts` | existing volume service facades and `volumeGenerationOrchestrator.ts` |
+| Story and chapter planning | `services/planner/{book,chapter,query,replan}/` | `PlannerService.ts` |
 | Cast, dynamics, library synchronization | owned `cast/`, `mutations/`, and `librarySync/` folders | existing character service facades |
 | Style profiles and extraction scheduling | `services/styleEngine/{profiles,extractionTasks}/` | existing style service facades |
 | Prompt assets and inspection | stage-owned assets and `prompting/workbench/` | registry and workbench service |
