@@ -1,6 +1,7 @@
 import type { Response } from "express";
 import type { BaseMessageChunk } from "@langchain/core/messages";
 import type { SSEFrame } from "@novelfoundry/shared/types/api";
+import { formatProviderErrorMessage } from "./providerErrorDiagnostics";
 
 export type WritableSSEFrame = Extract<
   SSEFrame,
@@ -144,7 +145,7 @@ export async function streamToSSE(
   } catch (error) {
     if (!disconnected) writeSSEFrame(res, {
       type: "error",
-      error: error instanceof Error ? error.message : "流式输出失败。",
+      error: formatProviderErrorMessage(error, "流式输出失败。"),
     });
   } finally {
     res.removeListener("close", onClose);

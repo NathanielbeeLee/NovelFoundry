@@ -8,6 +8,7 @@ import { AppError } from "../../middleware/errorHandler";
 import { bookAnalysisService } from "../bookAnalysis/BookAnalysisService";
 import { imageGenerationService } from "../image/ImageGenerationService";
 import { NovelPipelineRuntimeService } from "../novel/NovelPipelineRuntimeService";
+import { findOrphanCancelledPipelineJobIds } from "../novel/production/orphanPipelineGuard";
 import type { NovelApplicationServices } from "../novel/application/NovelApplicationContracts";
 import { getSharedNovelServices } from "../novel/application/sharedNovelServices";
 import { DirectorCommandService } from "../novel/director/commands/DirectorCommandService";
@@ -139,6 +140,7 @@ export class RecoveryTaskService {
           currentStage: true,
           currentItemLabel: true,
           error: true,
+          payload: true,
           updatedAt: true,
           novel: { select: { title: true } },
         },
@@ -200,6 +202,27 @@ export class RecoveryTaskService {
       }),
     ]);
 
+    const orphanPipelineIds = await findOrphanCancelledPipelineJobIds(pipelineRows);
+    if (orphanPipelineIds.size > 0) {
+      await prisma.generationJob.updateMany({
+        where: {
+          id: { in: Array.from(orphanPipelineIds) },
+          status: { in: ["queued", "running"] },
+        },
+        data: {
+          status: "cancelled",
+          cancelRequestedAt: new Date(),
+          finishedAt: new Date(),
+          heartbeatAt: null,
+          pendingManualRecovery: false,
+          currentStage: "已取消",
+          currentItemLabel: "所属自动导演任务已取消，已清理残留作业",
+          error: "所属自动导演任务已取消。",
+        },
+      }).catch(() => {});
+    }
+    const activePipelineRows = pipelineRows.filter((row) => !orphanPipelineIds.has(row.id));
+
     const rawItems: Array<RecoverableTaskSummary & { updatedAt: Date }> = [
       ...workflowRows.map((row) => ({
         id: row.id,
@@ -214,7 +237,7 @@ export class RecoveryTaskService {
         recoveryHint: row.lastError?.trim() || row.checkpointSummary?.trim() || "服务重启后任务已暂停，等待恢复。",
         updatedAt: row.updatedAt,
       })),
-      ...pipelineRows.map((row) => ({
+      ...activePipelineRows.map((row) => ({
         id: row.id,
         kind: "novel_pipeline" as const,
         title: `${row.novel.title} (${row.startOrder}-${row.endOrder}章)`,
@@ -288,6 +311,29 @@ export class RecoveryTaskService {
       return this.resumeAutoDirectorWorkflow(id);
     }
     if (kind === "novel_pipeline") {
+      const targetJob = await prisma.generationJob.findUnique({
+        where: { id },
+        select: { id: true, novelId: true, payload: true },
+      });
+      if (targetJob) {
+        const orphanIds = await findOrphanCancelledPipelineJobIds([targetJob]);
+        if (orphanIds.has(targetJob.id)) {
+          await prisma.generationJob.updateMany({
+            where: { id: targetJob.id, status: { in: ["queued", "running"] } },
+            data: {
+              status: "cancelled",
+              cancelRequestedAt: new Date(),
+              finishedAt: new Date(),
+              heartbeatAt: null,
+              pendingManualRecovery: false,
+              currentStage: "已取消",
+              currentItemLabel: "所属自动导演任务已取消，已清理残留作业",
+              error: "所属自动导演任务已取消。",
+            },
+          });
+          throw new AppError("所属自动导演任务已取消，已清理该残留章节流水线任务。", 409);
+        }
+      }
       await this.novelService.resumePipelineJob(id);
       return null;
     }

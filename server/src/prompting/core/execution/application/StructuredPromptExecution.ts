@@ -18,6 +18,29 @@ import { promptRunnerLLMFactory, promptRunnerStructuredInvoker } from "../infras
 import { logPromptEvent, recordPromptFailure, buildPromptRunResult } from "../infrastructure/PromptExecutionTelemetry";
 import { captureStreamOutput } from "../infrastructure/PromptStreamCapture";
 
+type TokenUsageSnapshot = {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+} | null | undefined;
+
+function mergeTokenUsage(
+  left: TokenUsageSnapshot,
+  right: TokenUsageSnapshot,
+): { promptTokens: number; completionTokens: number; totalTokens: number } | null {
+  if (!left && !right) {
+    return null;
+  }
+  const promptTokens = (left?.promptTokens ?? 0) + (right?.promptTokens ?? 0);
+  const completionTokens = (left?.completionTokens ?? 0) + (right?.completionTokens ?? 0);
+  const totalTokens = (left?.totalTokens ?? 0) + (right?.totalTokens ?? 0);
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens: totalTokens > 0 ? totalTokens : promptTokens + completionTokens,
+  };
+}
+
 export async function resolveStructuredOutput<I, O, R = O>(input: {
   asset: PromptAsset<I, O, R>;
   promptInput: I;
@@ -31,12 +54,14 @@ export async function resolveStructuredOutput<I, O, R = O>(input: {
   output: O;
   invocation: PromptInvocationMeta;
   postValidateFailureRecovered: boolean;
+  tokenUsage: { promptTokens: number; completionTokens: number; totalTokens: number } | null;
 }> {
   const asset = input.asset as PromptAsset<unknown, unknown, unknown>;
   let currentMessages = input.baseMessages;
   let currentResult = input.initialResult;
   let totalRepairAttempts = currentResult.repairAttempts;
   let repairUsed = currentResult.repairUsed;
+  let totalTokenUsage = mergeTokenUsage(null, currentResult.tokenUsage);
   let semanticRetryAttempts = 0;
   const maxSemanticRetryAttempts = resolveStructuredSemanticRetryAttempts(asset);
 
@@ -60,6 +85,7 @@ export async function resolveStructuredOutput<I, O, R = O>(input: {
           input.options,
         ),
         postValidateFailureRecovered: false,
+        tokenUsage: totalTokenUsage,
       };
     } catch (error) {
       if (isLlmRequestBudgetExhausted(error)) throw error;
@@ -107,6 +133,7 @@ export async function resolveStructuredOutput<I, O, R = O>(input: {
               input.options,
             ),
             postValidateFailureRecovered: true,
+            tokenUsage: totalTokenUsage,
           };
         }
         throw markPromptQualityFailure(error, "post_validate_failed");
@@ -198,6 +225,7 @@ export async function resolveStructuredOutput<I, O, R = O>(input: {
       });
       totalRepairAttempts += currentResult.repairAttempts;
       repairUsed = repairUsed || currentResult.repairUsed;
+      totalTokenUsage = mergeTokenUsage(totalTokenUsage, currentResult.tokenUsage);
     }
   }
 }
@@ -288,7 +316,7 @@ async function executeRenderedStructuredPrompt<I, O, R = O>(
       latencyMs: Date.now() - startedAt,
       invocation: resolved.invocation,
       renderedPromptChars,
-      tokenUsage: result.tokenUsage,
+      tokenUsage: resolved.tokenUsage,
       postValidateFailureRecovered: resolved.postValidateFailureRecovered,
     });
   } catch (error) {

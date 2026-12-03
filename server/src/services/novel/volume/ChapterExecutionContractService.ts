@@ -4,8 +4,9 @@ import {
   assessChapterExecutionContractShape,
   formatChapterTaskSheetQualityFailure,
 } from "@novelfoundry/shared/types/chapterTaskSheetQuality";
-import type { VolumePlanDocument } from "@novelfoundry/shared/types/novel";
+import type { VolumeChapterPlan, VolumePlanDocument } from "@novelfoundry/shared/types/novel";
 import { prisma } from "../../../db/prisma";
+import { AppError } from "../../../middleware/errorHandler";
 import type { StyleBindingService } from "../../styleEngine/StyleBindingService";
 import { buildWriterStyleContractText } from "../../styleEngine/styleContractText";
 import { resolveStyleGenerationProfile } from "../../styleEngine/styleGenerationSanitizer";
@@ -13,10 +14,14 @@ import type { StoryMacroPlanService } from "../storyMacro/StoryMacroPlanService"
 import type { VolumeGenerateOptions } from "./volumeModels";
 import { generateVolumePlanDocument } from "./volumeGenerationOrchestrator";
 import {
+  getActiveVersionRow,
   persistActiveVolumeWorkspace,
   runVolumeWorkspaceTransaction,
 } from "./volumeWorkspacePersistence";
-import { serializeVolumeWorkspaceDocument } from "./volumeWorkspaceDocument";
+import {
+  normalizeVolumeWorkspaceDocument,
+  serializeVolumeWorkspaceDocument,
+} from "./volumeWorkspaceDocument";
 
 export interface ChapterExecutionContractServiceDeps {
   storyMacroPlanService: Pick<StoryMacroPlanService, "getPlan">;
@@ -61,6 +66,75 @@ export function runChapterExecutionContractSingleflight<T>(
   });
   chapterExecutionContractFlights.set(key, pending);
   return pending;
+}
+
+function buildTargetChapterContractFingerprint(chapter: VolumeChapterPlan | undefined): string {
+  if (!chapter) {
+    return "";
+  }
+  return JSON.stringify([
+    chapter.title,
+    chapter.summary ?? "",
+    chapter.purpose ?? "",
+    chapter.exclusiveEvent ?? "",
+    chapter.endingState ?? "",
+    chapter.nextChapterEntryState ?? "",
+    chapter.targetWordCount ?? null,
+    chapter.conflictLevel ?? null,
+    chapter.revealLevel ?? null,
+    chapter.mustAvoid ?? null,
+    chapter.taskSheet ?? null,
+    chapter.sceneCards ?? null,
+  ]);
+}
+
+function mergeTargetChapterExecutionContract(
+  baseDocument: VolumePlanDocument,
+  matched: { volumeId: string; volumeChapterId: string },
+  patch: {
+    targetWordCount: number | null;
+    conflictLevel: number | null;
+    revealLevel: number | null;
+    mustAvoid: string | null;
+    taskSheet: string;
+    sceneCards: string;
+    styleContract: VolumeChapterPlan["styleContract"];
+  },
+  expectedFingerprint: string,
+): VolumePlanDocument {
+  let updated = false;
+  const volumes = baseDocument.volumes.map((volume) => {
+    if (volume.id !== matched.volumeId) {
+      return volume;
+    }
+    const chapters = volume.chapters.map((item) => {
+      if (item.id !== matched.volumeChapterId) {
+        return item;
+      }
+      if (expectedFingerprint && buildTargetChapterContractFingerprint(item) !== expectedFingerprint) {
+        throw new AppError("当前章节规划在生成执行合同期间已被修改，请重新生成当前章节的执行合同。", 409);
+      }
+      updated = true;
+      return {
+        ...item,
+        targetWordCount: patch.targetWordCount,
+        conflictLevel: patch.conflictLevel,
+        revealLevel: patch.revealLevel,
+        mustAvoid: patch.mustAvoid,
+        taskSheet: patch.taskSheet,
+        sceneCards: patch.sceneCards,
+        styleContract: patch.styleContract,
+      };
+    });
+    return { ...volume, chapters };
+  });
+  if (!updated) {
+    throw new AppError("当前章节规划在生成执行合同期间已变化，请刷新卷规划后重试。", 409);
+  }
+  return {
+    ...baseDocument,
+    volumes,
+  };
 }
 
 export class ChapterExecutionContractService {
@@ -136,6 +210,11 @@ export class ChapterExecutionContractService {
       order: chapter.order,
       title: chapter.title,
     });
+    const expectedActiveVersionId = workspace.activeVersionId ?? null;
+    const expectedTargetChapter = workspace.volumes
+      .find((volume) => volume.id === matched.volumeId)
+      ?.chapters.find((item) => item.id === matched.volumeChapterId);
+    const expectedTargetFingerprint = buildTargetChapterContractFingerprint(expectedTargetChapter);
     const generatedDocument = await generateVolumePlanDocument({
       novelId,
       workspace,
@@ -187,36 +266,77 @@ export class ChapterExecutionContractService {
     }
 
     const styleContract = await this.resolveStyleContract(novelId, chapterId, options.taskStyleProfileId);
-    targetChapter.styleContract = styleContract;
+    const serializedSceneCards = serializeChapterScenePlan(scenePlan);
+    const mergedTargetPatch = {
+      targetWordCount: targetChapter.targetWordCount ?? chapter.targetWordCount ?? null,
+      conflictLevel: targetChapter.conflictLevel ?? chapter.conflictLevel ?? null,
+      revealLevel: targetChapter.revealLevel ?? chapter.revealLevel ?? null,
+      mustAvoid: targetChapter.mustAvoid ?? chapter.mustAvoid ?? null,
+      taskSheet,
+      sceneCards: serializedSceneCards,
+      styleContract,
+    };
 
     const persistedChapter = await runVolumeWorkspaceTransaction(async (tx) => {
+      const currentActiveVersion = await getActiveVersionRow(novelId, tx);
+      if (
+        expectedActiveVersionId
+        && currentActiveVersion
+        && currentActiveVersion.id !== expectedActiveVersionId
+      ) {
+        throw new AppError("卷规划活动版本在生成执行合同期间已切换，请重新生成当前章节的执行合同。", 409);
+      }
+
+      const freshBaseDocument = currentActiveVersion
+        ? normalizeVolumeWorkspaceDocument(novelId, currentActiveVersion.contentJson, {
+            source: "volume",
+            activeVersionId: currentActiveVersion.id,
+          })
+        : generatedDocument;
+      const mergedDocument = currentActiveVersion
+        ? mergeTargetChapterExecutionContract(
+            freshBaseDocument,
+            matched,
+            mergedTargetPatch,
+            expectedTargetFingerprint,
+          )
+        : {
+            ...generatedDocument,
+            volumes: generatedDocument.volumes.map((volume) => (
+              volume.id !== matched.volumeId
+                ? volume
+                : {
+                    ...volume,
+                    chapters: volume.chapters.map((item) => (
+                      item.id === matched.volumeChapterId
+                        ? { ...item, ...mergedTargetPatch }
+                        : item
+                    )),
+                  }
+            )),
+          };
+
       const { versionId } = await this.deps.ensureActiveVersionRecord(
         tx,
         novelId,
-        generatedDocument,
+        mergedDocument,
         `刷新第${chapter.order}章执行合同。`,
       );
       const persistedDocument = {
-        ...generatedDocument,
+        ...mergedDocument,
         activeVersionId: versionId,
         source: "volume" as const,
       };
-      await tx.volumePlanVersion.update({
-        where: { id: versionId },
-        data: {
-          contentJson: serializeVolumeWorkspaceDocument(persistedDocument),
-        },
-      });
       await persistActiveVolumeWorkspace(tx, novelId, persistedDocument, versionId);
       const updatedChapter = await tx.chapter.update({
         where: { id: chapterId },
         data: {
-          targetWordCount: targetChapter.targetWordCount ?? chapter.targetWordCount ?? null,
-          conflictLevel: targetChapter.conflictLevel ?? chapter.conflictLevel ?? null,
-          revealLevel: targetChapter.revealLevel ?? chapter.revealLevel ?? null,
-          mustAvoid: targetChapter.mustAvoid ?? chapter.mustAvoid ?? null,
+          targetWordCount: mergedTargetPatch.targetWordCount,
+          conflictLevel: mergedTargetPatch.conflictLevel,
+          revealLevel: mergedTargetPatch.revealLevel,
+          mustAvoid: mergedTargetPatch.mustAvoid,
           taskSheet,
-          sceneCards: serializeChapterScenePlan(scenePlan),
+          sceneCards: serializedSceneCards,
         },
       });
       return {

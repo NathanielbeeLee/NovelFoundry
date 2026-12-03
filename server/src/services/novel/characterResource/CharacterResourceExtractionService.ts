@@ -35,12 +35,11 @@ function resolveCharacterId(
   if (!normalized) {
     return null;
   }
-  const exact = characters.find((item) => item.name === normalized);
-  if (exact) {
-    return exact.id;
+  const exactMatches = characters.filter((item) => compactText(item.name) === normalized);
+  if (exactMatches.length === 1) {
+    return exactMatches[0].id;
   }
-  const fuzzy = characters.find((item) => normalized.includes(item.name) || item.name.includes(normalized));
-  return fuzzy?.id ?? null;
+  return null;
 }
 
 export class CharacterResourceExtractionService {

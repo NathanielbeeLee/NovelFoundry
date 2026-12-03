@@ -111,8 +111,8 @@ export const chapterWriterPrompt: PromptAsset<ChapterWriterPromptInput, string, 
       kind: "replace",
       key: "writer.endingHookPreference",
       label: "章末钩子偏好",
-      description: "调整章末悬念、决策点、突发变化或压力升级的表达偏好。",
-      default: "结尾必须形成新的钩子（悬念、决策点、突发变化或压力升级），推动读者进入下一章。",
+      description: "调整章末悬念、决策点、突发变化或压力升级的表达偏好；终章与收束章优先服从本章结局计划。",
+      default: "按本章计划处理结尾：常规推进章在结尾形成自然钩子（悬念、决策点、突发变化或压力升级），推动读者进入下一章；若本章计划为卷末收束或全书终章，则优先完成结局收束，不强行制造必须续写的新主线钩子。",
       maxLength: 500,
     },
     // choice：叙事视角
@@ -181,7 +181,7 @@ export const chapterWriterPrompt: PromptAsset<ChapterWriterPromptInput, string, 
     const antiAiRules = slots?.text("writer.antiAiRules")
       ?? "控制无效修饰，避免长段空洞描写或「AI感」八股表达。";
     const endingHook = slots?.text("writer.endingHookPreference")
-      ?? "结尾必须形成新的钩子（悬念、决策点、突发变化或压力升级），推动读者进入下一章。";
+      ?? "按本章计划处理结尾：常规推进章在结尾形成自然钩子（悬念、决策点、突发变化或压力升级），推动读者进入下一章；若本章计划为卷末收束或全书终章，则优先完成结局收束，不强行制造必须续写的新主线钩子。";
     const povCopy = slots?.choiceCopy("writer.pov")
       ?? "使用第三人称有限视角叙述，聚焦主角感知，不跳出其认知边界。";
     const antiClicherEnabled = slots?.enabled("writer.antiCliché") ?? false;

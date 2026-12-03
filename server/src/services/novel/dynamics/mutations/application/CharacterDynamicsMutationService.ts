@@ -1,6 +1,9 @@
 import type { CharacterRelationStage, DynamicCharacterOverview } from "@novelfoundry/shared/types/characterDynamics";
 
 import { prisma } from "../../../../../db/prisma";
+import { AppError } from "../../../../../middleware/errorHandler";
+import { inferCharacterImportanceTier } from "../../../characters/characterImportance";
+import { queueRagUpsert } from "../../../novelCoreSupport";
 
 import type { ConfirmCandidateInput, MergeCandidateInput, UpdateCharacterDynamicStateInput, UpdateRelationStageInput } from "../../characterDynamicsSchemas";
 
@@ -12,29 +15,65 @@ import { CharacterDynamicsStateService } from "./CharacterDynamicsStateService";
 
 export class CharacterDynamicsMutationService extends CharacterDynamicsStateService {
   async confirmCandidate(novelId: string, candidateId: string, input: ConfirmCandidateInput) {
-    const candidate = await prisma.characterCandidate.findFirst({
-      where: { id: candidateId, novelId },
-      include: {
-        sourceChapter: {
-          select: { id: true, order: true },
+    const outcome = await prisma.$transaction(async (tx) => {
+      const candidate = await tx.characterCandidate.findFirst({
+        where: { id: candidateId, novelId },
+        include: {
+          sourceChapter: {
+            select: { id: true, order: true },
+          },
         },
-      },
-    });
-    if (!candidate) {
-      throw new Error("角色候选不存在。");
-    }
+      });
+      if (!candidate) {
+        throw new AppError("角色候选不存在或已因正文变更失效，请刷新列表后重试。", 404);
+      }
+      if (candidate.status === "confirmed" && candidate.matchedCharacterId) {
+        return {
+          candidateId: candidate.id,
+          characterId: candidate.matchedCharacterId,
+          characterName: candidate.proposedName,
+          sourceChapter: candidate.sourceChapter,
+          alreadyProcessed: true,
+        };
+      }
+      if (candidate.status !== "pending") {
+        throw new AppError("该角色候选已处理或已失效，请刷新列表后重试。", 409);
+      }
 
-    const createdCharacter = await this.novelContextServiceFactory().createCharacter(novelId, {
-      name: candidate.proposedName,
-      role: input.role?.trim() || candidate.proposedRole?.trim() || "新角色",
-      castRole: input.castRole,
-      relationToProtagonist: input.relationToProtagonist?.trim() || undefined,
-      currentState: input.currentState?.trim() || undefined,
-      currentGoal: input.currentGoal?.trim() || undefined,
-      background: input.summary?.trim() || candidate.summary?.trim() || undefined,
-    });
+      const claimed = await tx.characterCandidate.updateMany({
+        where: { id: candidate.id, novelId, status: "pending" },
+        data: { status: "confirmed" },
+      });
+      if (claimed.count === 0) {
+        const latest = await tx.characterCandidate.findFirst({
+          where: { id: candidate.id, novelId },
+          select: { id: true, status: true, matchedCharacterId: true },
+        });
+        if (latest?.status === "confirmed" && latest.matchedCharacterId) {
+          return {
+            candidateId: latest.id,
+            characterId: latest.matchedCharacterId,
+            characterName: candidate.proposedName,
+            sourceChapter: candidate.sourceChapter,
+            alreadyProcessed: true,
+          };
+        }
+        throw new AppError("该角色候选已被其他操作处理或失效，请刷新列表后重试。", 409);
+      }
 
-    await prisma.$transaction(async (tx) => {
+      const createdCharacter = await tx.character.create({
+        data: {
+          novelId,
+          name: candidate.proposedName,
+          role: input.role?.trim() || candidate.proposedRole?.trim() || "新角色",
+          castRole: input.castRole,
+          importanceTier: inferCharacterImportanceTier(undefined, input.castRole),
+          relationToProtagonist: input.relationToProtagonist?.trim() || undefined,
+          currentState: input.currentState?.trim() || undefined,
+          currentGoal: input.currentGoal?.trim() || undefined,
+          background: input.summary?.trim() || candidate.summary?.trim() || undefined,
+        },
+      });
       await tx.characterCandidate.update({
         where: { id: candidate.id },
         data: {
@@ -54,53 +93,90 @@ export class CharacterDynamicsMutationService extends CharacterDynamicsStateServ
           expiresAt: candidate.sourceChapter?.order ? candidate.sourceChapter.order + 6 : null,
         },
       });
+
+      return {
+        candidateId: candidate.id,
+        characterId: createdCharacter.id,
+        characterName: createdCharacter.name,
+        sourceChapter: candidate.sourceChapter,
+        alreadyProcessed: false,
+      };
     });
 
-    await this.rebuildDynamics(novelId, { sourceType: "rebuild_projection" });
-    await this.recordCharacterInjectionBeatImpact({
-      novelId,
-      characterName: createdCharacter.name,
-      sourceChapterId: candidate.sourceChapter?.id ?? null,
-      sourceChapterOrder: candidate.sourceChapter?.order ?? null,
-      sourceType: "character_candidate",
-      sourceRefId: candidate.id,
-    });
+    if (!outcome.alreadyProcessed) {
+      queueRagUpsert("character", outcome.characterId);
+      await this.rebuildDynamics(novelId, { sourceType: "rebuild_projection" });
+      await this.recordCharacterInjectionBeatImpact({
+        novelId,
+        characterName: outcome.characterName,
+        sourceChapterId: outcome.sourceChapter?.id ?? null,
+        sourceChapterOrder: outcome.sourceChapter?.order ?? null,
+        sourceType: "character_candidate",
+        sourceRefId: outcome.candidateId,
+      });
+    }
     return {
-      candidateId: candidate.id,
-      characterId: createdCharacter.id,
+      candidateId: outcome.candidateId,
+      characterId: outcome.characterId,
     };
   }
 
   async mergeCandidate(novelId: string, candidateId: string, input: MergeCandidateInput) {
-    const [candidate, character] = await Promise.all([
-      prisma.characterCandidate.findFirst({
+    const character = await prisma.character.findFirst({
+      where: { id: input.characterId, novelId },
+      select: { id: true, name: true },
+    });
+    if (!character) {
+      throw new AppError("要合并到的角色不存在。", 404);
+    }
+
+    const outcome = await prisma.$transaction(async (tx) => {
+      const candidate = await tx.characterCandidate.findFirst({
         where: { id: candidateId, novelId },
         include: {
           sourceChapter: {
             select: { id: true, order: true },
           },
         },
-      }),
-      prisma.character.findFirst({
-        where: { id: input.characterId, novelId },
-        select: { id: true, name: true },
-      }),
-    ]);
-    if (!candidate) {
-      throw new Error("角色候选不存在。");
-    }
-    if (!character) {
-      throw new Error("要合并到的角色不存在。");
-    }
+      });
+      if (!candidate) {
+        throw new AppError("角色候选不存在或已因正文变更失效，请刷新列表后重试。", 404);
+      }
+      if (candidate.status === "merged" && candidate.matchedCharacterId === character.id) {
+        return {
+          candidateId: candidate.id,
+          characterId: character.id,
+          sourceChapter: candidate.sourceChapter,
+          alreadyProcessed: true,
+        };
+      }
+      if (candidate.status !== "pending") {
+        throw new AppError("该角色候选已处理或已失效，请刷新列表后重试。", 409);
+      }
 
-    await prisma.$transaction(async (tx) => {
-      await tx.characterCandidate.update({
-        where: { id: candidate.id },
+      const claimed = await tx.characterCandidate.updateMany({
+        where: { id: candidate.id, novelId, status: "pending" },
         data: {
           matchedCharacterId: character.id,
           status: "merged",
         },
       });
+      if (claimed.count === 0) {
+        const latest = await tx.characterCandidate.findFirst({
+          where: { id: candidate.id, novelId },
+          select: { id: true, status: true, matchedCharacterId: true },
+        });
+        if (latest?.status === "merged" && latest.matchedCharacterId === character.id) {
+          return {
+            candidateId: latest.id,
+            characterId: character.id,
+            sourceChapter: candidate.sourceChapter,
+            alreadyProcessed: true,
+          };
+        }
+        throw new AppError("该角色候选已被其他操作处理或失效，请刷新列表后重试。", 409);
+      }
+
       await tx.creativeDecision.create({
         data: {
           novelId,
@@ -113,20 +189,28 @@ export class CharacterDynamicsMutationService extends CharacterDynamicsStateServ
           expiresAt: candidate.sourceChapter?.order ? candidate.sourceChapter.order + 4 : null,
         },
       });
+      return {
+        candidateId: candidate.id,
+        characterId: character.id,
+        sourceChapter: candidate.sourceChapter,
+        alreadyProcessed: false,
+      };
     });
 
-    await this.rebuildDynamics(novelId, { sourceType: "rebuild_projection" });
-    await this.recordCharacterInjectionBeatImpact({
-      novelId,
-      characterName: character.name,
-      sourceChapterId: candidate.sourceChapter?.id ?? null,
-      sourceChapterOrder: candidate.sourceChapter?.order ?? null,
-      sourceType: "character_candidate",
-      sourceRefId: candidate.id,
-    });
+    if (!outcome.alreadyProcessed) {
+      await this.rebuildDynamics(novelId, { sourceType: "rebuild_projection" });
+      await this.recordCharacterInjectionBeatImpact({
+        novelId,
+        characterName: character.name,
+        sourceChapterId: outcome.sourceChapter?.id ?? null,
+        sourceChapterOrder: outcome.sourceChapter?.order ?? null,
+        sourceType: "character_candidate",
+        sourceRefId: outcome.candidateId,
+      });
+    }
     return {
-      candidateId: candidate.id,
-      characterId: character.id,
+      candidateId: outcome.candidateId,
+      characterId: outcome.characterId,
     };
   }
 
@@ -334,14 +418,30 @@ export class CharacterDynamicsMutationService extends CharacterDynamicsStateServ
     if (candidates.length === 0) {
       return;
     }
-    const novelContextService = this.novelContextServiceFactory();
+    const confirmedItems: Array<{
+      candidateId: string;
+      characterId: string;
+      characterName: string;
+      sourceChapter: { id: string; order: number } | null;
+    }> = [];
     for (const candidate of candidates) {
-      const createdCharacter = await novelContextService.createCharacter(novelId, {
-        name: candidate.proposedName,
-        role: candidate.proposedRole?.trim() || "新角色",
-        background: candidate.summary?.trim() || undefined,
-      });
-      await prisma.$transaction(async (tx) => {
+      const created = await prisma.$transaction(async (tx) => {
+        const claimed = await tx.characterCandidate.updateMany({
+          where: { id: candidate.id, novelId, status: "pending" },
+          data: { status: "confirmed" },
+        });
+        if (claimed.count === 0) {
+          return null;
+        }
+        const createdCharacter = await tx.character.create({
+          data: {
+            novelId,
+            name: candidate.proposedName,
+            role: candidate.proposedRole?.trim() || "新角色",
+            importanceTier: inferCharacterImportanceTier(undefined, undefined),
+            background: candidate.summary?.trim() || undefined,
+          },
+        });
         await tx.characterCandidate.update({
           where: { id: candidate.id },
           data: { matchedCharacterId: createdCharacter.id, status: "confirmed" },
@@ -358,17 +458,30 @@ export class CharacterDynamicsMutationService extends CharacterDynamicsStateServ
             expiresAt: candidate.sourceChapter?.order ? candidate.sourceChapter.order + 6 : null,
           },
         });
+        return {
+          candidateId: candidate.id,
+          characterId: createdCharacter.id,
+          characterName: createdCharacter.name,
+          sourceChapter: candidate.sourceChapter,
+        };
       });
+      if (created) {
+        queueRagUpsert("character", created.characterId);
+        confirmedItems.push(created);
+      }
+    }
+    if (confirmedItems.length === 0) {
+      return;
     }
     await this.rebuildDynamics(novelId, { sourceType: "rebuild_projection" });
-    for (const candidate of candidates) {
+    for (const item of confirmedItems) {
       await this.recordCharacterInjectionBeatImpact({
         novelId,
-        characterName: candidate.proposedName,
-        sourceChapterId: candidate.sourceChapter?.id ?? null,
-        sourceChapterOrder: candidate.sourceChapter?.order ?? null,
+        characterName: item.characterName,
+        sourceChapterId: item.sourceChapter?.id ?? null,
+        sourceChapterOrder: item.sourceChapter?.order ?? null,
         sourceType: "character_candidate",
-        sourceRefId: candidate.id,
+        sourceRefId: item.candidateId,
       });
     }
   }

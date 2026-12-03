@@ -35,9 +35,11 @@ async function fixture(run, { legacyTimestamp = false } = {}) {
     CREATE TABLE ChapterSummary (id TEXT PRIMARY KEY, novelId TEXT, chapterId TEXT, sourceContentHash TEXT, updatedAt DATETIME);
     CREATE TABLE ConsistencyFact (id TEXT PRIMARY KEY, novelId TEXT, chapterId TEXT, source TEXT);
     CREATE TABLE CharacterTimeline (id TEXT PRIMARY KEY, novelId TEXT, chapterId TEXT, source TEXT);
+    CREATE TABLE CharacterCandidate (id TEXT PRIMARY KEY, novelId TEXT, sourceChapterId TEXT, status TEXT);
     CREATE TABLE KnowledgeChunk (id TEXT PRIMARY KEY, novelId TEXT, ownerType TEXT, ownerId TEXT);
     INSERT INTO ConsistencyFact VALUES ('fact-auto','n1','c1','chapter_auto_extract'), ('fact-manual','n1','c1','manual');
     INSERT INTO CharacterTimeline VALUES ('timeline-auto','n1','c1','chapter_extract'), ('timeline-manual','n1','c1','manual');
+    INSERT INTO CharacterCandidate VALUES ('cand-pending','n1','c1','pending'), ('cand-confirmed','n1','c1','confirmed');
     INSERT INTO KnowledgeChunk VALUES ('chunk-auto','n1','consistency_fact','fact-auto'), ('chunk-manual','n1','consistency_fact','fact-manual');
   `);
   sqlite.close();
@@ -74,6 +76,7 @@ test("real SQLite: source-locked invalidation preserves authored rows and their 
   await scope.runWithChapterSource(identity, () => invalidateManualChapterProjections(scope.artifactPrisma, "n1", "c1"));
   assert.deepEqual(await factIds(raw), ["fact-manual"]);
   assert.deepEqual(await raw.characterTimeline.findMany({ select: { id: true } }), [{ id: "timeline-manual" }]);
+  assert.deepEqual(await raw.characterCandidate.findMany({ select: { id: true } }), [{ id: "cand-confirmed" }]);
   assert.deepEqual(await raw.knowledgeChunk.findMany({ select: { id: true } }), [{ id: "chunk-manual" }]);
   assert.equal(await summaryHash(raw), null);
 }));

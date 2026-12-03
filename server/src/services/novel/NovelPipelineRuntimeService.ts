@@ -1,4 +1,5 @@
 import type { NovelCorePipelineService } from "./novelCorePipelineService";
+import { findOrphanCancelledPipelineJobIdsByIds } from "./production/orphanPipelineGuard";
 
 const SERVER_RESTART_RECOVERY_MESSAGE = "章节流水线任务因服务重启中断，正在尝试恢复。";
 const STALE_PIPELINE_RECOVERY_MESSAGE = "章节流水线任务心跳超时，正在尝试恢复。";
@@ -34,14 +35,25 @@ export class NovelPipelineRuntimeService {
     const pendingCancellationRows = await this.pipelineService.listPendingCancellationPipelineJobs();
     await this.finalizeCancelledJobs(pendingCancellationRows);
     const rows = await this.pipelineService.listRecoverablePipelineJobs();
-    await this.recoverJobs(rows, SERVER_RESTART_RECOVERY_MESSAGE);
+    const orphanIds = await this.resolveOrphanCancelledJobIds(rows);
+    const orphanRows = rows.filter((row) => orphanIds.has(row.id));
+    if (orphanRows.length > 0) {
+      await this.finalizeCancelledJobs(orphanRows);
+    }
+    const recoverableRows = rows.filter((row) => !orphanIds.has(row.id));
+    await this.recoverJobs(recoverableRows, SERVER_RESTART_RECOVERY_MESSAGE);
   }
 
   async markPendingPipelineJobsForManualRecovery(): Promise<void> {
     const pendingCancellationRows = await this.pipelineService.listPendingCancellationPipelineJobs();
     await this.finalizeCancelledJobs(pendingCancellationRows);
     const rows = await this.pipelineService.listRecoverablePipelineJobs();
+    const orphanIds = await this.resolveOrphanCancelledJobIds(rows);
     for (const row of rows) {
+      if (orphanIds.has(row.id)) {
+        await this.finalizeCancelledJobs([row]);
+        continue;
+      }
       await this.pipelineService.markPipelineJobPendingManualRecovery(row.id, "服务重启后任务已暂停，等待手动恢复。");
     }
   }
@@ -88,6 +100,17 @@ export class NovelPipelineRuntimeService {
         const message = error instanceof Error ? error.message : "章节流水线任务恢复失败。";
         await this.pipelineService.markPipelineJobFailed(row.id, `${recoveryMessage} 恢复失败：${message}`);
       }
+    }
+  }
+
+  private async resolveOrphanCancelledJobIds(rows: Array<{ id: string; status: string }>): Promise<Set<string>> {
+    if (rows.length === 0) {
+      return new Set();
+    }
+    try {
+      return await findOrphanCancelledPipelineJobIdsByIds(rows.map((row) => row.id));
+    } catch {
+      return new Set();
     }
   }
 

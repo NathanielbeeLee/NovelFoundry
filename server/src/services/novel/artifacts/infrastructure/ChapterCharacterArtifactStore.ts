@@ -14,6 +14,7 @@ import {
   normalizeName,
   uniqueTextItems,
   resolveCharacter,
+  resolveCharacterByIdAndName,
 } from "../domain/ChapterArtifactMapping";
 
 export class ChapterCharacterArtifactStore {
@@ -23,8 +24,11 @@ export class ChapterCharacterArtifactStore {
     characters: CharacterLookupItem[]; output: ChapterArtifactDeltaOutput;
   }): Promise<void> {
     const events = input.output.stateDeltas.characterStates.flatMap((state) => {
-      const character = input.characters.find((item) => item.id === state.characterId)
-        ?? resolveCharacter(input.characters, state.characterName);
+      const character = resolveCharacterByIdAndName(
+        input.characters,
+        state.characterId,
+        state.characterName,
+      );
       const summary = state.summary?.trim();
       return character && summary ? [{
         novelId: input.novelId, chapterId: input.chapterId, chapterOrder: input.chapterOrder,

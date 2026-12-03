@@ -18,5 +18,6 @@ export async function invalidateManualChapterProjections(
   if (owners.length) await tx.knowledgeChunk.deleteMany({ where: { novelId, OR: owners } });
   await tx.consistencyFact.deleteMany({ where: { novelId, chapterId, source: "chapter_auto_extract" } });
   await tx.characterTimeline.deleteMany({ where: { novelId, chapterId, source: "chapter_extract" } });
+  await tx.characterCandidate.deleteMany({ where: { novelId, sourceChapterId: chapterId, status: "pending" } });
   await tx.chapterSummary.updateMany({ where: { novelId, chapterId }, data: { sourceContentHash: null } });
 }

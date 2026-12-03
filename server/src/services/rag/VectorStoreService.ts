@@ -65,7 +65,7 @@ function estimateJsonBytes(value: unknown): number {
 }
 
 export class VectorStoreService {
-  private ensuredDimension = 0;
+  private ensuredCollectionKeys = new Set<string>();
   private readonly upsertWrapperBytes = estimateJsonBytes({ points: [] });
   private static readonly timeoutPattern = /Qdrant 请求超时/;
   private static readonly logPrefix = "[RAG][Qdrant]";
@@ -219,10 +219,10 @@ export class VectorStoreService {
     "characterRole", "chapterAnchor", "genreTags", "sellingPointTags",
   ] as const;
 
-  private async ensurePayloadIndexes(): Promise<void> {
+  private async ensurePayloadIndexes(collectionBaseUrl: string): Promise<void> {
     for (const field of this.PAYLOAD_INDEX_FIELDS) {
       try {
-        await this.request(toCollectionUrl("/index"), {
+        await this.request(`${collectionBaseUrl}/index`, {
           method: "PUT",
           body: JSON.stringify({ field_name: field, field_schema: "keyword" }),
         });
@@ -237,17 +237,21 @@ export class VectorStoreService {
     if (dimension <= 0) {
       throw new Error("向量维度无效。");
     }
-    if (this.ensuredDimension === dimension) {
+    const qdrantUrl = ragConfig.qdrantUrl;
+    const collectionName = ragConfig.qdrantCollection;
+    const collectionBaseUrl = `${qdrantUrl}/collections/${collectionName}`;
+    const cacheKey = `${qdrantUrl}::${collectionName}::${dimension}`;
+    if (this.ensuredCollectionKeys.has(cacheKey)) {
       return;
     }
 
-    const getResponse = await this.fetchWithTimeout(toCollectionUrl(""), { headers: buildHeaders() });
+    const getResponse = await this.fetchWithTimeout(collectionBaseUrl, { headers: buildHeaders() });
     if (getResponse.status === 404) {
       this.logInfo("Collection not found; creating collection.", {
-        collection: ragConfig.qdrantCollection,
+        collection: collectionName,
         dimension,
       });
-      await this.request(toCollectionUrl(""), {
+      await this.request(collectionBaseUrl, {
         method: "PUT",
         body: JSON.stringify({
           vectors: {
@@ -256,8 +260,8 @@ export class VectorStoreService {
           },
         }),
       });
-      await this.ensurePayloadIndexes();
-      this.ensuredDimension = dimension;
+      await this.ensurePayloadIndexes(collectionBaseUrl);
+      this.ensuredCollectionKeys.add(cacheKey);
       return;
     }
     if (!getResponse.ok) {
@@ -278,13 +282,13 @@ export class VectorStoreService {
       throw new Error(`Qdrant 集合维度不匹配：existing=${existingDimension}, expected=${dimension}`);
     }
     this.logInfo("Collection ready.", {
-      collection: ragConfig.qdrantCollection,
+      collection: collectionName,
       expectedDimension: dimension,
       existingDimension: existingDimension ?? dimension,
     });
     // 已有集合也确保 payload index 存在（幂等操作）
-    await this.ensurePayloadIndexes();
-    this.ensuredDimension = dimension;
+    await this.ensurePayloadIndexes(collectionBaseUrl);
+    this.ensuredCollectionKeys.add(cacheKey);
   }
 
   async upsertPoints(points: QdrantPoint[]): Promise<void> {

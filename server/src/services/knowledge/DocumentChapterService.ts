@@ -133,7 +133,20 @@ function validateLlmChapters(content: string, rawChapters: unknown): ChapterDraf
     });
     previousEnd = endOffset;
   }
-  return chapters.length >= MIN_CHAPTER_DETECTION_COUNT ? chapters : [];
+  if (chapters.length < MIN_CHAPTER_DETECTION_COUNT) {
+    return [];
+  }
+  const trailingStart = chapters[chapters.length - 1].endOffset;
+  if (trailingStart < normalized.length && normalized.slice(trailingStart).trim().length > 0) {
+    chapters.push({
+      chapterIndex: chapters.length,
+      title: "后续正文",
+      startOffset: trailingStart,
+      endOffset: normalized.length,
+      splitter: "llm",
+    });
+  }
+  return chapters;
 }
 
 function buildSingleChapter(content: string): ChapterDraft[] {

@@ -367,11 +367,12 @@ export class CharacterDynamicsStateService {
     if (!chapter?.content?.trim() || !novel) {
       return;
     }
+    const sourceContentHash = buildContentHash(chapter.content);
     const artifactDeltaCheckpoint = await prisma.chapterArtifactSyncCheckpoint.findFirst({
       where: {
         novelId,
         chapterId,
-        contentHash: buildContentHash(chapter.content),
+        contentHash: sourceContentHash,
         artifactType: "artifact_delta",
         status: "succeeded",
       },
@@ -407,6 +408,13 @@ export class CharacterDynamicsStateService {
     ));
 
     await prisma.$transaction(async (tx) => {
+      const latestChapter = await tx.chapter.findFirst({
+        where: { id: chapterId, novelId },
+        select: { content: true },
+      });
+      if (!latestChapter?.content?.trim() || buildContentHash(latestChapter.content) !== sourceContentHash) {
+        return;
+      }
       await tx.characterCandidate.deleteMany({
         where: {
           novelId,

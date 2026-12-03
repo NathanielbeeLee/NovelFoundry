@@ -22,6 +22,7 @@ import {
   upsertModelRouteConfig,
 } from "./modelRouter";
 import { invokeStructuredLlmDetailed, summarizeStructuredOutputFailure } from "./structuredInvoke";
+import { formatProviderErrorMessage } from "./providerErrorDiagnostics";
 import {
   resolveStructuredOutputProfile,
   selectStructuredOutputStrategy,
@@ -64,10 +65,7 @@ export interface ModelRouteConnectivityStatus extends LLMConnectivityStatus {
 }
 
 function toErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.trim()) {
-    return error.message.trim();
-  }
-  return "连接测试失败。";
+  return formatProviderErrorMessage(error, "连接测试失败。");
 }
 
 async function getProtocolCandidates(input: {

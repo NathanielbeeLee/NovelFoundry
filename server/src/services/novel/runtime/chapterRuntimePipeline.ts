@@ -270,9 +270,6 @@ export async function runPipelineChapterWithRuntime(
       ...toReviewIssues(latestResult.runtimePackage),
       ...toAcceptanceDirectiveIssues(latestResult.runtimePackage),
       ...styleLeakageIssues,
-      ...(batchPolishInstructionPending
-        ? [createBatchPolishInstructionIssue(normalizedBatchPolishInstruction)]
-        : []),
     ];
     content = latestResult.finalContent;
     await deps.markChapterGenerationState(chapterId, "reviewed");
@@ -289,7 +286,6 @@ export async function runPipelineChapterWithRuntime(
       && styleLeakageIssues.length === 0
       && !batchPolishInstructionPending;
     if (pass) {
-      await deps.markChapterGenerationState(chapterId, "approved");
       break;
     }
 
@@ -317,6 +313,7 @@ export async function runPipelineChapterWithRuntime(
       chapterTitle: assembled.chapter.title,
       content,
       issues: latestIssues,
+      authorRevisionInstruction: batchPolishInstructionPending ? normalizedBatchPolishInstruction : undefined,
       runtimePackage: repairRuntimePackage,
       options: {
         provider: request.provider,
@@ -354,6 +351,9 @@ export async function runPipelineChapterWithRuntime(
     artifactSyncMode,
     contentProvenance,
   );
+  if (pass) {
+    await deps.markChapterGenerationState(chapterId, "approved");
+  }
 
   // 章节未通过时构建归因对象
   const qualityDebtAttribution: QualityDebtAttribution | null = !pass
@@ -378,15 +378,6 @@ export async function runPipelineChapterWithRuntime(
     retryCountUsed,
     recoverableRepairFailure,
     qualityDebtAttribution,
-  };
-}
-
-function createBatchPolishInstructionIssue(instruction: string): ReviewIssue {
-  return {
-    severity: "high",
-    category: "voice",
-    evidence: `本次批量润色要求：${instruction}`,
-    fixSuggestion: `在不改变章节核心事件与既定事实的前提下落实这条要求：${instruction}`,
   };
 }
 
@@ -517,7 +508,7 @@ function detectStyleReferenceLeakageIssues(
   return [{
     severity: "critical",
     category: "voice",
-    evidence: "Generated chapter contains source-reference entities from the bound style profile.",
+    evidence: `Generated chapter contains source-reference entities from the bound style profile: ${leakedEntities.join("、")}`,
     fixSuggestion: "Rewrite the chapter with transferable style guidance only; remove source-work names, places, titles, catchphrases, and iconic plot references.",
   }];
 }
@@ -527,6 +518,7 @@ async function repairDraftContent(input: {
   chapterTitle: string;
   content: string;
   issues: ReviewIssue[];
+  authorRevisionInstruction?: string;
   runtimePackage: ChapterRuntimePackage;
   options: {
     provider?: LLMProvider;
@@ -538,7 +530,7 @@ async function repairDraftContent(input: {
   content: string;
   recoverableFailure?: PipelineRecoverableRepairFailure | null;
 }> {
-  if (shouldDeferNonPatchableReviewRisk(input.runtimePackage, input.issues)) {
+  if (!input.authorRevisionInstruction?.trim() && shouldDeferNonPatchableReviewRisk(input.runtimePackage, input.issues)) {
     return {
       content: input.content,
       recoverableFailure: {
@@ -559,6 +551,7 @@ async function repairDraftContent(input: {
       chapterTitle: input.chapterTitle,
       content: input.content,
       issues: input.issues,
+      authorRevisionInstruction: input.authorRevisionInstruction,
       runtimePackage: input.runtimePackage,
       options: {
         provider: input.options.provider,

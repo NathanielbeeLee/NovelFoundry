@@ -36,7 +36,12 @@ apiClient.interceptors.response.use(
     let description = backendMessage && backendMessage !== backendError ? backendMessage : undefined;
 
     if (!status) {
-      title = "网络连接失败，请检查网络后重试。";
+      const isTimeout = error.code === "ECONNABORTED"
+        || error.code === "ETIMEDOUT"
+        || /timeout/i.test(error.message ?? "");
+      title = isTimeout
+        ? "请求超时，服务器或模型响应较慢，请稍后重试。"
+        : "网络连接失败，请检查网络后重试。";
       description = undefined;
     } else if (status >= 500) {
       title = backendError ?? "服务器错误，请稍后重试。";

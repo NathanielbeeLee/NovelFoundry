@@ -24,6 +24,7 @@ export interface PrepareChapterRepairExecutionInput {
   chapterTitle: string;
   content: string;
   issues: ReviewIssue[];
+  authorRevisionInstruction?: string | null;
   runtimePackage?: ChapterRuntimePackage | null;
   repairContext?: ChapterRepairContext | null;
   bibleContent?: string | null;
@@ -74,15 +75,22 @@ export interface ExecutedChapterRepair {
   finalRepairMode: PatchRepairMode;
 }
 
-function normalizeRepairIssues(issues: ReviewIssue[]): ReviewIssue[] {
-  return issues.length > 0
-    ? issues
-    : [{
-        severity: "medium",
-        category: "coherence",
-        evidence: "Pipeline quality threshold not met.",
-        fixSuggestion: "Tighten continuity, sharpen conflict progression, and improve readability.",
-      }];
+function normalizeRepairIssues(
+  issues: ReviewIssue[],
+  authorRevisionInstruction?: string | null,
+): ReviewIssue[] {
+  if (issues.length > 0) {
+    return issues;
+  }
+  if (authorRevisionInstruction?.trim()) {
+    return [];
+  }
+  return [{
+    severity: "medium",
+    category: "coherence",
+    evidence: "Pipeline quality threshold not met.",
+    fixSuggestion: "Tighten continuity, sharpen conflict progression, and improve readability.",
+  }];
 }
 
 function resolveIssueCodes(runtimePackage: ChapterRuntimePackage | null | undefined): string[] {
@@ -99,27 +107,42 @@ function resolveIssueCodes(runtimePackage: ChapterRuntimePackage | null | undefi
  *  - missingObligations：本章未兑现的义务（kind/summary/evidence），修复器可据此定向补写
  *  - blockingIssueCodes：审计层给出的精确 code（如 OBLIGATION_UNMET / LENGTH_OVER_HARD_MAX），
  *    避免修复器只看压扁文本猜问题类型
+ *  - authorRevisionInstruction：作者显式润色指令，与正文审校证据严格隔离
  */
 function buildRepairIssuesPayload(
   issues: ReviewIssue[],
   runtimePackage: ChapterRuntimePackage | null | undefined,
+  authorRevisionInstruction?: string | null,
 ): string {
   const missingObligations = runtimePackage?.obligationCoverage?.missing ?? [];
   const blockingIssueCodes = resolveIssueCodes(runtimePackage);
+  const normalizedInstruction = authorRevisionInstruction?.trim() || "";
 
-  if (missingObligations.length === 0 && blockingIssueCodes.length === 0) {
+  if (missingObligations.length === 0 && blockingIssueCodes.length === 0 && !normalizedInstruction) {
     return JSON.stringify(issues, null, 2);
   }
 
   return JSON.stringify(
     {
       issues,
-      missingObligations: missingObligations.map((o) => ({
-        kind: o.kind,
-        summary: o.summary,
-        ...(o.evidence ? { evidence: o.evidence } : {}),
-      })),
-      blockingIssueCodes,
+      ...(normalizedInstruction
+        ? {
+            authorRevisionInstruction: {
+              instruction: normalizedInstruction,
+              note: "这是作者显式给出的批量润色要求（非审校事实缺陷）。请在不改变核心事件与既定事实的前提下落实。",
+            },
+          }
+        : {}),
+      ...(missingObligations.length > 0
+        ? {
+            missingObligations: missingObligations.map((o) => ({
+              kind: o.kind,
+              summary: o.summary,
+              ...(o.evidence ? { evidence: o.evidence } : {}),
+            })),
+          }
+        : {}),
+      ...(blockingIssueCodes.length > 0 ? { blockingIssueCodes } : {}),
     },
     null,
     2,
@@ -189,10 +212,14 @@ function buildRepairRagContext(input: {
 export async function prepareChapterRepairExecution(
   input: PrepareChapterRepairExecutionInput,
 ): Promise<PreparedChapterRepairExecution> {
-  const issues = normalizeRepairIssues(input.issues);
+  const authorRevisionInstruction = input.authorRevisionInstruction?.trim() || "";
+  const issues = normalizeRepairIssues(input.issues, authorRevisionInstruction);
   const issueCodes = resolveIssueCodes(input.runtimePackage);
   const activeRepairMode = input.options.repairMode ?? "light_repair";
-  const modeHint = getRepairModeHint(activeRepairMode, issueCodes);
+  const baseModeHint = getRepairModeHint(activeRepairMode, issueCodes);
+  const modeHint = authorRevisionInstruction
+    ? `${baseModeHint} 同时落实作者显式润色要求（非审校缺陷），保持核心事件与既定事实不变。`
+    : baseModeHint;
 
   if (activeRepairMode !== "heavy_repair") {
     const patchRepairService = new ChapterPatchRepairService();
@@ -203,7 +230,7 @@ export async function prepareChapterRepairExecution(
       chapterTitle: input.chapterTitle,
       content: input.content,
       issues,
-      issuesJson: buildRepairIssuesPayload(issues, input.runtimePackage),
+      issuesJson: buildRepairIssuesPayload(issues, input.runtimePackage, authorRevisionInstruction),
       runtimePackage: input.runtimePackage,
       repairContext: input.repairContext,
       provider: input.options.provider,
@@ -232,7 +259,7 @@ export async function prepareChapterRepairExecution(
         bibleContent: resolveBibleContent(input),
         chapterTitle: input.chapterTitle,
         chapterContent: input.content,
-        issuesJson: buildRepairIssuesPayload(issues, input.runtimePackage),
+        issuesJson: buildRepairIssuesPayload(issues, input.runtimePackage, authorRevisionInstruction),
         ragContext: buildRepairRagContext(input),
         modeHint,
       },

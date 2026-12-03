@@ -257,7 +257,14 @@ export function summarizeIntentValidationFailure(
 
 export function buildPlannerIntentPromptParts(input: PlannerInput): { systemPrompt: string; userPrompt: string } {
   const permissionSummary = getPermissionMatrixSummary();
-  const recentMessages = input.messages.slice(-12).map((item) => `${item.role}: ${item.content}`).join("\n");
+  const systemContextMessages = input.messages
+    .filter((item) => item.role === "system" && item.content.trim())
+    .map((item) => item.content.trim());
+  const conversationMessages = input.messages.filter((item) => item.role !== "system");
+  const recentMessages = conversationMessages
+    .slice(-12)
+    .map((item) => `${item.role}: ${item.content}`)
+    .join("\n");
   const semanticCatalog = buildSemanticCatalog();
   const workflowRecipes = buildWorkflowRecipeCatalog();
   const toolCatalog = buildToolCatalog();
@@ -300,6 +307,9 @@ export function buildPlannerIntentPromptParts(input: PlannerInput): { systemProm
       `currentRunId: ${input.currentRunId ?? "none"}`,
       `当前 run 状态: ${input.currentRunStatus ?? "queued"}`,
       `当前 run 步骤: ${input.currentStep ?? "planning"}`,
+      ...(systemContextMessages.length > 0
+        ? [`当前绑定与系统上下文:\n${systemContextMessages.join("\n")}`]
+        : []),
       `最近消息:\n${recentMessages || "none"}`,
       `原子意图语义目录:\n${semanticCatalog}`,
       `复合 workflow recipes:\n${workflowRecipes}`,

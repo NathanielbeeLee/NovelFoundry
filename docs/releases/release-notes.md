@@ -6,6 +6,15 @@ below; their source evidence is retained in local maintainer archives.
 
 ## History
 
+### 2026-12-03
+
+- Model connection, generation, and streaming errors now explain provider quota limits, rate limits, authentication issues, context-length overflows, and timeouts in clear Chinese with concrete next steps, and surface server error messages during stream setup.
+- Reading or syncing volume plans no longer clears unconfirmed chapter task sheets or scene cards, and concurrent edits to other chapters are preserved when refreshing a chapter's execution plan.
+- Cancelled auto-director runs no longer leave orphaned chapter pipelines in the recovery list, while paused, waiting, and standalone writing jobs remain recoverable.
+- Editing or clearing chapter prose invalidates outdated pending character candidates from that chapter, confirming or merging a candidate prevents duplicate character creation, and automatic character timeline and resource tracking avoids binding ambiguous partial names to the wrong character.
+- Whole-book analysis now covers full long manuscripts without dropping the tail past twelve segments or short prologues, avoids permanently caching failed segment fallbacks, and preserves trailing text when AI-assisted chapter splitting ends early.
+- Chapter writing, polishing, and Creative Hub conversations keep explicit polish instructions separate from review defects, avoid false-positive style-entity blocks on ordinary Chinese phrases, respect final-chapter endings without forcing sequel hooks, keep active workspace bindings across long conversations, and re-verify Qdrant collections after runtime collection switches.
+
 ### 2026-11-28
 
 - Restored book-opening tasks keep a usable chapter estimate, so you can generate and refine story directions from older saved tasks.

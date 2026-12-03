@@ -64,11 +64,31 @@ const ENTITY_SUFFIX_PATTERN = new RegExp(
   `[\\u4e00-\\u9fa5]{1,16}(?:${ENTITY_SUFFIXES.join("|")})`,
   "g",
 );
+const ENTITY_SUFFIX_CAPTURE_PATTERN = new RegExp(`^([\\u4e00-\\u9fa5]+?)(${ENTITY_SUFFIXES.join("|")})$`);
 const ENTITY_SUFFIX_END_PATTERN = new RegExp(`(?:${ENTITY_SUFFIXES.join("|")})$`);
 const BOOK_TITLE_PATTERN = /《([^》]{2,30})》/g;
 const MAX_FORBIDDEN_ENTITY_COUNT = 60;
 const MAX_GUIDANCE_LINES = 80;
 const MAX_GUIDANCE_LINE_LENGTH = 220;
+
+const GENERIC_ENTITY_PREFIX_EXACT = new Set([
+  "这", "那", "该", "某", "本", "此", "其", "每", "各", "众", "诸",
+  "一", "两", "三", "几", "多", "少", "老", "小", "大", "新", "旧",
+  "前", "后", "正", "副", "假", "真", "敌", "我", "你", "他", "她", "它",
+  "位", "个", "名", "座", "间", "处", "家", "所", "的", "之",
+  "一位", "那位", "这位", "某位", "各位", "诸位",
+  "一个", "那个", "这个", "某个", "每个", "各个",
+  "一座", "那座", "这座", "某座", "整座",
+  "一处", "那处", "这处", "某处",
+  "一名", "那名", "这名", "某名",
+  "一群", "一堆", "一些", "不少", "许多", "诸多",
+  "所有", "任何", "整个", "所谓", "普通", "一般", "寻常",
+  "年轻", "年迈", "神秘", "陌生", "敌军", "我军", "敌方", "己方",
+  "历代", "当朝", "本朝", "先任", "现任", "前任", "新任",
+]);
+
+const GENERIC_LEADING_CLAUSE_PATTERN = /^(?:这|那|该|某|每|各|此|其|一|两|三|几|多|少|位|个|名|座|处|的|之|进|入|出|回|去|来|看|见|找|问|说|听|被|把|将|向|从|在|到|于|对|给|让|与|和|同|是|有|无|非|不|未|已|仍|再|又|还|只|都|全|很|最|更|太|极|颇|离开|走进|走出|回到|来到|前往|逃离|镇守|守护|掌管|统治|成为|当作|称为|扮演)/;
+const GENERIC_TRAILING_MODIFIER_PATTERN = /(?:这|那|该|某|每|各|此|其|一|两|三|几|位|个|名|座|处|的|之|着|了|过|在|到|向|从|与|和|同|是|有|无|非|不|未|已|仍|再|又|还|大|小|老|新|旧|敌|我|他|她|你|本朝|当朝|历代)$/;
 
 const GENERIC_ENTITY_STOPWORDS = new Set([
   "主角",
@@ -109,11 +129,32 @@ function normalizeEntity(value: string): string {
     .trim();
 }
 
+function isGenericTitlePhrase(value: string): boolean {
+  const matched = ENTITY_SUFFIX_CAPTURE_PATTERN.exec(value);
+  if (!matched) {
+    return false;
+  }
+  const prefix = matched[1] ?? "";
+  if (!prefix || GENERIC_ENTITY_PREFIX_EXACT.has(prefix)) {
+    return true;
+  }
+  if (GENERIC_TRAILING_MODIFIER_PATTERN.test(prefix)) {
+    return true;
+  }
+  if (prefix.length <= 4 && GENERIC_LEADING_CLAUSE_PATTERN.test(prefix)) {
+    return true;
+  }
+  return false;
+}
+
 function isAllowedEntity(value: string): boolean {
   if (value.length < 2 || value.length > 24) {
     return false;
   }
   if (GENERIC_ENTITY_STOPWORDS.has(value)) {
+    return false;
+  }
+  if (isGenericTitlePhrase(value)) {
     return false;
   }
   if (/^\d+$/.test(value)) {

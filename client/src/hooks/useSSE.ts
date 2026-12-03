@@ -115,8 +115,24 @@ export function useSSE(options?: UseSSEOptions) {
           signal: controller.signal,
         });
 
-        if (!response.ok || !response.body) {
-          throw new Error(`请求失败，状态码 ${response.status}`);
+        if (!response.ok) {
+          let serverError = "";
+          try {
+            const payload = await response.json() as { error?: unknown; message?: unknown } | null;
+            const errText = typeof payload?.error === "string" ? payload.error.trim() : "";
+            const msgText = typeof payload?.message === "string" ? payload.message.trim() : "";
+            if (errText && msgText && errText !== msgText) {
+              serverError = `${errText} ${msgText}`;
+            } else {
+              serverError = errText || msgText;
+            }
+          } catch {
+            // Fall back to status text when response body is not JSON.
+          }
+          throw new Error(serverError || `请求失败，状态码 ${response.status}`);
+        }
+        if (!response.body) {
+          throw new Error("服务端未返回可读的流式响应。");
         }
 
         const reader = response.body.getReader();

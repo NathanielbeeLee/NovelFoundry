@@ -10,6 +10,16 @@ import type { StructuredOutputStrategy } from "./structuredOutput";
 import { toText } from "../services/novel/novelP0Utils";
 import type { PromptInvocationMeta } from "../prompting/core/promptTypes";
 
+export class StructuredRepairValidationError extends Error {
+  constructor(
+    message: string,
+    readonly zodError: ZodError,
+  ) {
+    super(message);
+    this.name = "StructuredRepairValidationError";
+  }
+}
+
 export interface StructuredRepairInput<T> {
   provider?: LLMProvider;
   model?: string;
@@ -341,7 +351,10 @@ export async function repairWithLlm<T>(
         });
         return normalized.data;
       }
-      throw new Error(`[${input.label}] JSON repair 后仍未通过 Schema 校验。错误：${helpers.formatZodErrors(final.error)}`);
+      throw new StructuredRepairValidationError(
+        `[${input.label}] JSON repair 后仍未通过 Schema 校验。错误：${helpers.formatZodErrors(final.error)}`,
+        final.error,
+      );
     }
     return final.data;
   } catch (error) {

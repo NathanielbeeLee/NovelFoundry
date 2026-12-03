@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 import type { ApiResponse } from "@novelfoundry/shared/types/api";
 import { ZodError, type ZodIssue } from "zod";
+import { diagnoseProviderError } from "../llm/providerErrorDiagnostics";
 
 export class AppError extends Error {
   readonly statusCode: number;
@@ -241,6 +242,17 @@ export function errorHandler(
       success: false,
       error: error.message,
       message: detail,
+    });
+    return;
+  }
+
+  const diagnosedProviderError = diagnoseProviderError(error);
+  if (diagnosedProviderError) {
+    setRequestErrorMessage(res, diagnosedProviderError.message);
+    logServerError(req, error);
+    res.status(diagnosedProviderError.statusCode).json({
+      success: false,
+      error: diagnosedProviderError.message,
     });
     return;
   }

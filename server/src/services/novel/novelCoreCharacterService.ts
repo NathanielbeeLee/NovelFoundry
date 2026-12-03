@@ -140,12 +140,17 @@ export class NovelCoreCharacterService {
       source: string;
     }> = [];
 
+    const chapterIdsToReplace = new Set<string>();
     for (const chapter of chapters) {
       const content = chapter.content ?? "";
-      if (!content) {
+      if (!content.trim()) {
+        chapterIdsToReplace.add(chapter.id);
         continue;
       }
       const lines = extractCharacterEventLines(content, character.name, 3);
+      if (lines.length > 0) {
+        chapterIdsToReplace.add(chapter.id);
+      }
       for (const line of lines) {
         events.push({
           novelId,
@@ -160,21 +165,16 @@ export class NovelCoreCharacterService {
     }
 
     await prisma.$transaction(async (tx) => {
-      await tx.characterTimeline.deleteMany({
-        where: {
-          novelId,
-          characterId,
-          source: "chapter_extract",
-          ...(typeof options.startOrder === "number" || typeof options.endOrder === "number"
-            ? {
-              chapterOrder: {
-                gte: options.startOrder ?? undefined,
-                lte: options.endOrder ?? undefined,
-              },
-            }
-            : {}),
-        },
-      });
+      if (chapterIdsToReplace.size > 0) {
+        await tx.characterTimeline.deleteMany({
+          where: {
+            novelId,
+            characterId,
+            source: "chapter_extract",
+            chapterId: { in: Array.from(chapterIdsToReplace) },
+          },
+        });
+      }
       if (events.length > 0) {
         await tx.characterTimeline.createMany({
           data: events,

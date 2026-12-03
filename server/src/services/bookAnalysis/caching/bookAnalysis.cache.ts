@@ -88,6 +88,7 @@ export class BookAnalysisSourceCacheService {
 
     const notes = new Array<SourceNote>(segments.length);
     let completedCount = 0;
+    let hasDegradedSegment = false;
 
     await runWithConcurrency(segments, getBookAnalysisNotesConcurrency(), async (segment, index) => {
       await input.ensureNotCancelled?.();
@@ -98,13 +99,17 @@ export class BookAnalysisSourceCacheService {
         itemLabel: formatSegmentProgressLabel(index + 1, segments.length, segment.label),
       });
 
-      notes[index] = await this.buildSingleSourceNote({
+      const built = await this.buildSingleSourceNote({
         provider: input.provider,
         model: input.model,
         temperature: cacheIdentity.temperature,
         maxTokens: cacheIdentity.requestMaxTokens,
         segment,
       });
+      notes[index] = built.note;
+      if (built.degraded) {
+        hasDegradedSegment = true;
+      }
 
       completedCount += 1;
       await input.onProgress?.({
@@ -115,9 +120,24 @@ export class BookAnalysisSourceCacheService {
       });
     });
 
-    await prisma.bookAnalysisSourceCache.upsert({
-      where: {
-        documentVersionId_sourceScopeKey_provider_model_temperature_notesMaxTokens_segmentVersion: {
+    if (!hasDegradedSegment) {
+      await prisma.bookAnalysisSourceCache.upsert({
+        where: {
+          documentVersionId_sourceScopeKey_provider_model_temperature_notesMaxTokens_segmentVersion: {
+            documentVersionId: input.documentVersionId,
+            sourceScopeKey,
+            provider: cacheIdentity.provider,
+            model: cacheIdentity.model,
+            temperature: cacheIdentity.temperature,
+            notesMaxTokens: cacheIdentity.notesMaxTokens,
+            segmentVersion: cacheIdentity.segmentVersion,
+          },
+        },
+        update: {
+          segmentCount: segments.length,
+          notesJson: JSON.stringify(notes),
+        },
+        create: {
           documentVersionId: input.documentVersionId,
           sourceScopeKey,
           provider: cacheIdentity.provider,
@@ -125,24 +145,11 @@ export class BookAnalysisSourceCacheService {
           temperature: cacheIdentity.temperature,
           notesMaxTokens: cacheIdentity.notesMaxTokens,
           segmentVersion: cacheIdentity.segmentVersion,
+          segmentCount: segments.length,
+          notesJson: JSON.stringify(notes),
         },
-      },
-      update: {
-        segmentCount: segments.length,
-        notesJson: JSON.stringify(notes),
-      },
-      create: {
-        documentVersionId: input.documentVersionId,
-        sourceScopeKey,
-        provider: cacheIdentity.provider,
-        model: cacheIdentity.model,
-        temperature: cacheIdentity.temperature,
-        notesMaxTokens: cacheIdentity.notesMaxTokens,
-        segmentVersion: cacheIdentity.segmentVersion,
-        segmentCount: segments.length,
-        notesJson: JSON.stringify(notes),
-      },
-    });
+      });
+    }
 
     return {
       notes,
@@ -191,7 +198,7 @@ export class BookAnalysisSourceCacheService {
     temperature: number;
     maxTokens?: number;
     segment: { label: string; content: string };
-  }): Promise<SourceNote> {
+  }): Promise<{ note: SourceNote; degraded: boolean }> {
     try {
       const result = await runStructuredPrompt({
         asset: bookAnalysisSourceNotePrompt,
@@ -210,34 +217,40 @@ export class BookAnalysisSourceCacheService {
 
       const record = parsed as any as Record<string, unknown>;
       return {
-        sourceLabel: input.segment.label,
-        summary:
-          (typeof record.summary === "string" && record.summary.trim()) || compactExcerpt(input.segment.content, 120),
-        plotPoints: toStringList(record.plotPoints),
-        timelineEvents: toStringList(record.timelineEvents),
-        characters: toStringList(record.characters),
-        worldbuilding: toStringList(record.worldbuilding),
-        themes: toStringList(record.themes),
-        styleTechniques: toStringList(record.styleTechniques),
-        marketHighlights: toStringList(record.marketHighlights),
-        readerSignals: toStringList(record.readerSignals),
-        weaknessSignals: toStringList(record.weaknessSignals),
-        evidence: toEvidenceList(record.evidence, input.segment.label),
+        degraded: false,
+        note: {
+          sourceLabel: input.segment.label,
+          summary:
+            (typeof record.summary === "string" && record.summary.trim()) || compactExcerpt(input.segment.content, 120),
+          plotPoints: toStringList(record.plotPoints),
+          timelineEvents: toStringList(record.timelineEvents),
+          characters: toStringList(record.characters),
+          worldbuilding: toStringList(record.worldbuilding),
+          themes: toStringList(record.themes),
+          styleTechniques: toStringList(record.styleTechniques),
+          marketHighlights: toStringList(record.marketHighlights),
+          readerSignals: toStringList(record.readerSignals),
+          weaknessSignals: toStringList(record.weaknessSignals),
+          evidence: toEvidenceList(record.evidence, input.segment.label),
+        },
       };
     } catch {
       return {
-        sourceLabel: input.segment.label,
-        summary: compactExcerpt(input.segment.content, 120),
-        plotPoints: [],
-        timelineEvents: [],
-        characters: [],
-        worldbuilding: [],
-        themes: [],
-        styleTechniques: [],
-        marketHighlights: [],
-        readerSignals: [],
-        weaknessSignals: [],
-        evidence: [],
+        degraded: true,
+        note: {
+          sourceLabel: input.segment.label,
+          summary: compactExcerpt(input.segment.content, 120),
+          plotPoints: [],
+          timelineEvents: [],
+          characters: [],
+          worldbuilding: [],
+          themes: [],
+          styleTechniques: [],
+          marketHighlights: [],
+          readerSignals: [],
+          weaknessSignals: [],
+          evidence: [],
+        },
       };
     }
   }

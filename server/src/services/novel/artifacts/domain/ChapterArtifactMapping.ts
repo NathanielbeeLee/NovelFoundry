@@ -102,15 +102,29 @@ export function resolveCharacter(
   if (!normalized) {
     return null;
   }
-  const exact = characters.find((item) => normalizeName(item.name) === normalized);
-  if (exact) {
-    return exact;
+  const exactMatches = characters.filter((item) => normalizeName(item.name) === normalized);
+  if (exactMatches.length === 1) {
+    return exactMatches[0];
   }
-  const fuzzy = characters.find((item) => {
-    const itemName = normalizeName(item.name);
-    return itemName && (normalized.includes(itemName) || itemName.includes(normalized));
-  });
-  return fuzzy ?? null;
+  return null;
+}
+
+export function resolveCharacterByIdAndName(
+  characters: Array<{ id: string; name: string; }>,
+  characterId: string | null | undefined,
+  characterName: string | null | undefined,
+): { id: string; name: string; } | null {
+  const byId = characterId?.trim()
+    ? characters.find((item) => item.id === characterId.trim()) ?? null
+    : null;
+  const normalizedName = normalizeName(characterName);
+  if (byId) {
+    if (!normalizedName || normalizeName(byId.name) === normalizedName) {
+      return byId;
+    }
+    return null;
+  }
+  return resolveCharacter(characters, characterName);
 }
 
 export function uniqueTextItems(items: string[] | null | undefined, maxItems: number): string[] {

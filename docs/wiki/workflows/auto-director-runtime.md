@@ -89,4 +89,11 @@ attempt again before requeueing; an old scan cannot reset a newer claim. Lease
 loss is runtime ownership safety, not chapter quality debt or user cancellation.
 Saved usable prose remains available to the rightful owner's recovery.
 
+Startup recovery, recovery-candidate listing, and manual pipeline resume also
+inspect each active pipeline job's `workflowTaskId`. If the owning auto-director
+workflow task is `cancelled` or no longer exists, the orphaned child pipeline
+job is finalized as cancelled rather than surfaced for recovery. Standalone
+pipeline jobs and jobs owned by paused, waiting, or retryable failed parent
+tasks remain recoverable.
+
 See [execution-scoped persistence](../../../server/src/platform/db/README.md).

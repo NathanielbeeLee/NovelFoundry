@@ -71,8 +71,8 @@ export class VolumeWorkspacePersistenceService {
           conflictLevelSource,
           revealLevel: row.revealLevel ?? null,
           mustAvoid: row.mustAvoid ?? null,
-          taskSheet: row.taskSheet ?? null,
-          sceneCards: row.sceneCards ?? null,
+          taskSheet: row.taskSheet?.trim() ? row.taskSheet : (chapter.taskSheet ?? null),
+          sceneCards: row.sceneCards?.trim() ? row.sceneCards : (chapter.sceneCards ?? null),
         };
         if (JSON.stringify(nextChapter) !== JSON.stringify(chapter)) {
           changed = true;
@@ -125,8 +125,8 @@ export class VolumeWorkspacePersistenceService {
           conflictLevelSource,
           revealLevel: chapter.revealLevel ?? null,
           mustAvoid: chapter.mustAvoid ?? null,
-          taskSheet: chapter.taskSheet ?? null,
-          sceneCards: chapter.sceneCards ?? null,
+          taskSheet: chapter.taskSheet?.trim() ? chapter.taskSheet : (item.taskSheet ?? null),
+          sceneCards: chapter.sceneCards?.trim() ? chapter.sceneCards : (item.sceneCards ?? null),
         };
       });
       return changed ? { ...volume, chapters } : volume;

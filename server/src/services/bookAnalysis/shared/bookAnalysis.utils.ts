@@ -213,18 +213,58 @@ function detectChapterSegments(content: string): SourceSegment[] {
     return [];
   }
 
-  const segments: SourceSegment[] = [];
+  const rawSegments: SourceSegment[] = [];
+  const prologueText = lines.slice(0, headings[0].lineIndex).join("\n").trim();
+  if (prologueText) {
+    rawSegments.push({
+      label: "开篇序文",
+      content: prologueText,
+    });
+  }
   for (let index = 0; index < headings.length; index += 1) {
     const start = headings[index].lineIndex;
     const end = index + 1 < headings.length ? headings[index + 1].lineIndex : lines.length;
     const body = lines.slice(start, end).join("\n").trim();
-    if (body.length < MIN_SEGMENT_BODY_LENGTH) {
+    if (!body) {
       continue;
     }
-    segments.push({
+    rawSegments.push({
       label: headings[index].heading,
       content: body,
     });
+  }
+
+  // Merge short prologues/chapters into an adjacent segment instead of dropping them.
+  const segments: SourceSegment[] = [];
+  let pendingShort: SourceSegment[] = [];
+  const mergeGroup = (items: SourceSegment[]): SourceSegment => {
+    if (items.length === 1) {
+      return items[0];
+    }
+    return {
+      label: `${items[0].label} ~ ${items[items.length - 1].label}`,
+      content: items.map((item) => item.content).join("\n\n"),
+    };
+  };
+  for (const seg of rawSegments) {
+    if (seg.content.length < MIN_SEGMENT_BODY_LENGTH) {
+      if (segments.length > 0) {
+        const prev = segments[segments.length - 1];
+        segments[segments.length - 1] = mergeGroup([prev, seg]);
+      } else {
+        pendingShort.push(seg);
+      }
+      continue;
+    }
+    if (pendingShort.length > 0) {
+      segments.push(mergeGroup([...pendingShort, seg]));
+      pendingShort = [];
+    } else {
+      segments.push(seg);
+    }
+  }
+  if (pendingShort.length > 0) {
+    segments.push(mergeGroup(pendingShort));
   }
   return segments;
 }
@@ -277,7 +317,7 @@ function splitIntoChunkSegments(content: string): SourceSegment[] {
     }
     start = Math.max(boundary - CHUNK_OVERLAP_CHARS, start + 1);
   }
-  return segments.slice(0, MAX_SEGMENT_COUNT);
+  return segments;
 }
 
 export function buildSourceSegments(content: string): SourceSegment[] {

@@ -98,3 +98,18 @@ chapter outlines. This keeps the planning result complete without introducing
 new schema rejection or a second planning path. Increasing an allowance does
 not guarantee successful output and can increase the maximum invocation cost;
 retain structured validation and the existing retry/recovery boundaries.
+
+## Workspace hydration and execution-contract concurrency
+
+Hydrating the volume workspace from execution `Chapter` rows or mirroring a
+chapter edit back into the workspace only overwrites `taskSheet` and
+`sceneCards` when the execution row supplies non-empty content. A `NULL`
+execution field must not erase an unconfirmed volume-draft plan on read.
+
+Generating a chapter execution contract runs AI outside the database
+transaction, then re-reads the current active volume version inside the commit
+transaction. If the active version switched or the target chapter's planning
+fields changed concurrently, the write fails explicitly with `409` instead of
+overwriting newer edits; otherwise only the target chapter's contract fields are
+merged onto the latest workspace so concurrent edits to neighboring chapters are
+preserved.

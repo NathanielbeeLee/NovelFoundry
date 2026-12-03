@@ -4,7 +4,7 @@ import type { ModelRouteRequestProtocol } from "@novelfoundry/shared/types/novel
 import type { TaskType } from "./modelRouter";
 import { relaxGeneratedContentSchema } from "./generatedContentSchema";
 import type { ResolvedLLMClientOptions } from "./factory";
-import { repairWithLlm } from "./structuredInvokeRepair";
+import { repairWithLlm, StructuredRepairValidationError } from "./structuredInvokeRepair";
 import { isLlmInvocationCancelled } from "./streamOutcome";
 import { isLlmRequestBudgetExhausted } from "./requestBudget";
 import {
@@ -546,6 +546,8 @@ export async function parseStructuredLlmRawContentDetailed<T>(
       }
       if (error instanceof z.ZodError) {
         zodError = error as ZodError;
+      } else if (error instanceof StructuredRepairValidationError) {
+        zodError = error.zodError;
       }
     }
   }

@@ -150,11 +150,13 @@ the local draft and offers comparison or reload. Continuing with the compared
 remote baseline still uses another conditional save, never a force overwrite.
 
 For a semantic prose change, the save transaction invalidates automatic summary,
-fact, timeline and local index projections while preserving authored records.
+fact, timeline, pending character-candidate and local index projections while preserving authored and confirmed records.
 Follow-up extraction uses the existing registered AI artifact owner and its
-source-locked transaction. Index work joins that transaction as an outbox;
+source-locked transaction; direct character-dynamics extraction also re-checks the current chapter content hash before committing. Candidate confirmation and merge atomically claim a `pending` row inside one transaction so stale or duplicate requests cannot create duplicate characters. Index work joins that transaction as an outbox;
 late embeddings must still validate their current owner before commit and read.
 Newer index revisions queue a successor behind an older running revision.
+
+During pipeline chapter execution, `approved` is persisted only after the required final artifact synchronization settles, keeping saved prose recoverable if synchronization is interrupted. Explicit author batch-polish instructions travel separately from factual audit issues rather than being injected as synthetic review defects. Canonical character attribution requires an unambiguous exact name match and rejects ID/name contradictions. Default chapter-writer ending guidance yields to explicit final-chapter or volume-closing plans instead of forcing a sequel hook.
 
 The committed prose result is independent of subsequent mirror, extraction or
 index scheduling failures. Existing artifact checkpoints and diagnostic warnings

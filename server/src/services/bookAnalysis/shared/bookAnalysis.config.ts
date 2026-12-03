@@ -1,7 +1,10 @@
 import { DEFAULT_BOOK_ANALYSIS_BUDGET_TOKENS } from "@novelfoundry/shared/types/bookAnalysis";
 
 function readInt(rawValue: string | undefined, fallback: number, min: number, max: number): number {
-  const parsed = Number(rawValue ?? "");
+  if (!rawValue || !rawValue.trim()) {
+    return fallback;
+  }
+  const parsed = Number(rawValue.trim());
   if (!Number.isFinite(parsed)) {
     return fallback;
   }
@@ -38,5 +41,5 @@ export function getBookAnalysisDefaultBudgetTokens(): number {
 }
 
 export function getBookAnalysisCacheSegmentVersion(): number {
-  return readInt(process.env.BOOK_ANALYSIS_CACHE_SEGMENT_VERSION, 1, 1, 1000);
+  return readInt(process.env.BOOK_ANALYSIS_CACHE_SEGMENT_VERSION, 2, 1, 1000);
 }
