@@ -2,7 +2,6 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const { prisma } = require("../dist/db/prisma.js");
-const { NovelVolumeService } = require("../dist/services/novel/volume/NovelVolumeService.js");
 const {
   VolumeWorkspacePersistenceService,
 } = require("../dist/services/novel/volume/workspace/infrastructure/VolumeWorkspacePersistenceService.js");
@@ -12,7 +11,6 @@ const {
 const {
   serializeVolumeWorkspaceDocument,
 } = require("../dist/services/novel/volume/volumeWorkspaceDocument.js");
-void NovelVolumeService;
 const {
   extractWorkflowTaskIdFromPipelinePayload,
   findOrphanCancelledPipelineJobIds,

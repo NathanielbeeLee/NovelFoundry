@@ -190,7 +190,10 @@ test("a dialogue turn stores both voices and only the structured result becomes 
     assert.equal(requests[1].model, undefined);
     factory.setProviderSecretCache("openai", { key: "fixture", baseURL: "https://api.openai.com/v1" });
     prisma.characterMindSnapshot.findFirst = async () => ({ id: "mind-1", currentInterpretation: "长".repeat(350000) });
-    await assert.rejects(service.sendTurn("novel-1", "character-1", "session-1", "继续"), /接近模型上下文上限/);
+    await assert.rejects(
+      service.sendTurn("novel-1", "character-1", "session-1", "继续"),
+      /背景资料接近模型上下文上限.*切换到上下文窗口更大的模型/,
+    );
     assert.equal(requests.length, 2);
     assert.equal(persistedTurns.length, 4);
   } finally {

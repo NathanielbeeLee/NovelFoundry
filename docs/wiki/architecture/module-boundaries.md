@@ -62,6 +62,11 @@ through explicit facades or module entry points.
   `server/src/prompting/prompts/` and register them in the Prompt Registry.
 - New code should enter another module through its facade or `index.ts`, not by
   deep-importing internal implementation files.
+- Infrastructure and domain services that emit domain events should import
+  `novelEventBus` from `server/src/events/EventBus.ts` rather than the
+  `server/src/events/index.ts` handler barrel, and cross-module port factories
+  should avoid static cycles back into service facades so lower-layer modules
+  remain directly loadable without initialization-order workarounds.
 
 ## Client route boundary
 
@@ -104,6 +109,7 @@ does not prove that the initial dependency closure is smaller.
 | Novel application composition | `services/novel/application/capabilities/` | `NovelApplicationServices.ts` |
 | Novel CRUD | `services/novel/coreCrud/` | `novelCoreCrudService.ts` |
 | World structure, workspace, visualization | `services/world/{structure,workspace,visualization}/` | existing world service facades |
+| Novel world instance and theme generation | `services/novel/worldContext/{domain,infrastructure,application}/` | `NovelWorldInstanceService.ts` |
 | Volume workspace and comparison | `services/novel/volume/{workspace,changeDetection}/` | existing volume service facades |
 | Cast, dynamics, library synchronization | owned `cast/`, `mutations/`, and `librarySync/` folders | existing character service facades |
 | Style profiles and extraction scheduling | `services/styleEngine/{profiles,extractionTasks}/` | existing style service facades |

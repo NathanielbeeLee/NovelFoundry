@@ -28,6 +28,7 @@ function store(content = "original") {
         },
           consistencyFact: { findMany: async () => [], deleteMany: async () => ({ count: 0 }) },
           characterTimeline: { findMany: async () => [], deleteMany: async () => ({ count: 0 }) },
+          characterCandidate: { deleteMany: async () => ({ count: 0 }) },
           chapterSummary: { updateMany: async () => ({ count: 0 }) },
         });
       } catch (error) { row = before; throw error; }

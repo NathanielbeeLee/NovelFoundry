@@ -1,3 +1,5 @@
+import { auditChapterPrompt } from "../../../../../../prompting/prompts/audit/audit.prompts";
+import { payoffLedgerSyncPrompt } from "../../../../../../prompting/prompts/payoff/payoffLedgerSync.prompts";
 import { getDirectorExecutionNodeAdapter, type DirectorExecutionStage } from "../../../phases/novelDirectorExecutionNodeAdapters";
 import { createWorkflowStepDescriptorFromDirectorAdapter, createWorkflowStepModule, getWorkflowStepDirectorTaskId, getWorkflowStepInput, getWorkflowStepTargetChapterId, type WorkflowStepExecutionContext, type WorkflowStepModule, type WorkflowStepModuleDescriptor, type WorkflowStepProgress } from "../../WorkflowStepModule";
 import { blockedState, buildSimpleProgress, completedFact, getActiveArtifactsFromContext, getDirectorCoreStateCommitter, getDirectorCoreStepRuntime, loadDirectorModuleState, pendingFact, readyState, resolveChapterExecutionProgressScope, scopeChapterExecutionProgress } from "../../directorWorkflowStepShared";
@@ -129,7 +131,7 @@ chapter_quality_review: createFactOnlyExecutionModule({
       id: DIRECTOR_EXECUTION_STEP_IDS.chapter_quality_review,
       stage: "quality_repair",
       adapter: getDirectorExecutionNodeAdapter("chapter_quality_review"),
-      promptAssets: [{ id: "audit.chapter.full", version: "v2" }],
+      promptAssets: [{ id: auditChapterPrompt.id, version: auditChapterPrompt.version }],
     }),
     inspectFacts: async (context) => {
       const progress = await inspectScopedChapterExecutionProgress(context);
@@ -268,7 +270,7 @@ payoff_ledger_sync: createFactOnlyExecutionModule({
       id: DIRECTOR_EXECUTION_STEP_IDS.payoff_ledger_sync,
       stage: "quality_repair",
       adapter: getDirectorExecutionNodeAdapter("payoff_ledger_sync"),
-      promptAssets: [{ id: "novel.payoff_ledger.sync", version: "v5" }],
+      promptAssets: [{ id: payoffLedgerSyncPrompt.id, version: payoffLedgerSyncPrompt.version }],
     }),
     inspectFacts: async (context) => {
       const activeArtifacts = getActiveArtifactsFromContext(context, ["reader_promise", "repair_ticket"]);

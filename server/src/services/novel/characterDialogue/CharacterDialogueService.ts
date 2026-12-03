@@ -222,7 +222,15 @@ export class CharacterDialogueService {
       },
     });
     const { contextTokens } = prepared.preparedInvocation.primary.target.resolvedOptions.modelCapacity;
-    if (contextTokens && Math.ceil(estimateRenderedPromptChars(prepared.messages) / 3) >= Math.floor(contextTokens * 0.9)) {
+    const renderedChars = estimateRenderedPromptChars(prepared.messages);
+    if (contextTokens && Math.ceil(renderedChars / 3) >= Math.floor(contextTokens * 0.9)) {
+      const historyChars = context.history.length;
+      const nonHistoryChars = Math.max(0, renderedChars - historyChars);
+      const backgroundAloneOverBudget = historyChars === 0
+        || Math.ceil(nonHistoryChars / 3) >= Math.floor(contextTokens * 0.85);
+      if (backgroundAloneOverBudget) {
+        throw new Error("本次角色对话附带的角色与书级背景资料接近模型上下文上限，新建对话仍可能超出。请切换到上下文窗口更大的模型，或精简相关设定后重试。");
+      }
       throw new Error("这段角色对话接近模型上下文上限。请新建对话继续，原对话记录仍可查看。");
     }
     const result = await runPreparedStructuredPrompt(prepared);

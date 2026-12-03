@@ -14,6 +14,7 @@ below; their source evidence is retained in local maintainer archives.
 - Editing or clearing chapter prose invalidates outdated pending character candidates from that chapter, confirming or merging a candidate prevents duplicate character creation, and automatic character timeline and resource tracking avoids binding ambiguous partial names to the wrong character.
 - Whole-book analysis now covers full long manuscripts without dropping the tail past twelve segments or short prologues, avoids permanently caching failed segment fallbacks, and preserves trailing text when AI-assisted chapter splitting ends early.
 - Chapter writing, polishing, and Creative Hub conversations keep explicit polish instructions separate from review defects, avoid false-positive style-entity blocks on ordinary Chinese phrases, respect final-chapter endings without forcing sequel hooks, keep active workspace bindings across long conversations, and re-verify Qdrant collections after runtime collection switches.
+- Character conversations distinguish book-context size overflows from long-session history overflows, guiding you to switch to a larger-context model instead of starting a new conversation that would immediately hit the same limit.
 
 ### 2026-11-28
 

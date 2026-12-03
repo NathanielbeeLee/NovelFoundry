@@ -932,3 +932,21 @@ test("workflow step module can be converted back to DirectorNodeRunner contract"
     reviewed: "chapter-1",
   });
 });
+
+test("every workflow step promptAssets reference matches the exact registered PromptRegistry version", () => {
+  const { findRegisteredPromptAssetById } = require("../dist/prompting/registry.js");
+  let checked = 0;
+  for (const mod of directorWorkflowStepModuleRegistry.list()) {
+    for (const ref of mod.promptAssets ?? []) {
+      const registered = findRegisteredPromptAssetById(ref.id);
+      assert.ok(registered, `${mod.id}: prompt asset ${ref.id} is not registered in PromptRegistry`);
+      assert.equal(
+        ref.version,
+        registered.version,
+        `${mod.id}: prompt asset ${ref.id} drifted (step=${ref.version}, registry=${registered.version})`,
+      );
+      checked += 1;
+    }
+  }
+  assert.ok(checked >= 3, `expected to verify >= 3 workflow step prompt assets, verified ${checked}`);
+});

@@ -234,6 +234,12 @@ export function errorHandler(
 
   if (error instanceof AppError) {
     const detail = typeof error.details === "string" ? error.details : undefined;
+    const structuredData = error.details
+      && typeof error.details === "object"
+      && !Array.isArray(error.details)
+      && typeof (error.details as { code?: unknown }).code === "string"
+      ? error.details
+      : undefined;
     setRequestErrorMessage(res, error.message, detail);
     if (error.statusCode >= 500) {
       logServerError(req, error);
@@ -242,6 +248,7 @@ export function errorHandler(
       success: false,
       error: error.message,
       message: detail,
+      ...(structuredData ? { data: structuredData as unknown as null } : {}),
     });
     return;
   }

@@ -22,6 +22,10 @@ policy, slots, and output schema when structured output is required.
   runtime context.
 - Official prompt versions are code-owned. Database overrides are scoped,
   versioned, and reversible; restoring official defaults is an explicit action.
+- Workflow step descriptors declaring `promptAssets` must derive `id` and
+  `version` directly from the imported `PromptAsset` definitions (enforced by
+  `directorWorkflowStepModules.test.js`) so step metadata cannot drift from the
+  Prompt Registry.
 
 ## Chapter artifact representation boundaries
 

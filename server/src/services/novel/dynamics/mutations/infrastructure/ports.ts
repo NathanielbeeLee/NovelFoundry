@@ -1,6 +1,6 @@
-import { NovelContextService } from "../../../NovelContextService";
+import type { NovelContextService } from "../../../NovelContextService";
 
-import { NovelVolumeService } from "../../../volume/NovelVolumeService";
+import type { NovelVolumeService } from "../../../volume/NovelVolumeService";
 
 export type NovelContextCharacterPort = Pick<NovelContextService, "createCharacter">;
 
@@ -11,9 +11,11 @@ export type VolumeWorkspacePort = Pick<NovelVolumeService, "getVolumes">;
 export type VolumeWorkspaceServiceFactory = () => VolumeWorkspacePort;
 
 export function createNovelContextService(): NovelContextCharacterPort {
-  return new NovelContextService();
+  const { NovelContextService: Service } = require("../../../NovelContextService") as typeof import("../../../NovelContextService");
+  return new Service();
 }
 
 export function createVolumeWorkspaceService(): VolumeWorkspacePort {
-  return new NovelVolumeService();
+  const { NovelVolumeService: Service } = require("../../../volume/NovelVolumeService") as typeof import("../../../volume/NovelVolumeService");
+  return new Service();
 }

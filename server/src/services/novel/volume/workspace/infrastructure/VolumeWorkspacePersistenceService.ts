@@ -4,13 +4,11 @@ import type { Prisma } from "@prisma/client";
 
 import { artifactPrisma as prisma } from "../../../artifacts/persistence";
 
-import { novelEventBus } from "../../../../../events";
+import { novelEventBus } from "../../../../../events/EventBus";
 
-import type { VolumeUpdateReason } from "../../../../../events";
+import type { VolumeUpdateReason } from "../../../../../events/types";
 
 import { logMemoryUsage } from "../../../../../runtime/memoryTelemetry";
-
-import { payoffLedgerSyncService } from "../../../../payoff/PayoffLedgerSyncService";
 
 import { getLegacyVolumeSource } from "../../legacyVolumeSource";
 
@@ -151,7 +149,10 @@ export class VolumeWorkspacePersistenceService {
   }
 
   protected syncPayoffLedger(novelId: string): void {
-    void payoffLedgerSyncService.syncLedger(novelId).catch(() => null);
+    // Lazy import breaks the static VolumeWorkspacePersistenceService -> PayoffLedgerSyncService -> NovelVolumeService cycle.
+    void import("../../../../payoff/PayoffLedgerSyncService")
+      .then(({ payoffLedgerSyncService }) => payoffLedgerSyncService.syncLedger(novelId))
+      .catch(() => null);
   }
 
   protected async persistWorkspaceDocument(
