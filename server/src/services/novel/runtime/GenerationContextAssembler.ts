@@ -48,6 +48,11 @@ import {
 } from "../characters/characterHardFacts";
 import { characterImportanceRank } from "../characters/characterImportance";
 import { NovelVolumeService } from "../volume/NovelVolumeService";
+import {
+  assertPageContractSynchronized,
+  extractPageChapterContract,
+  readActiveLinkedPageChapter,
+} from "../volume/pageContract";
 import { ChapterPlanJITService } from "../planning/ChapterPlanJITService";
 import { ChapterRouteWindowService } from "../planning/ChapterRouteWindowService";
 import {
@@ -147,6 +152,11 @@ export class GenerationContextAssembler {
     }
     if (purpose === "write_prose" && refreshedChapter.proseLocked) throw new ChapterProseLockedError(chapterId);
     chapter = refreshedChapter;
+    const linkedPageChapter = await readActiveLinkedPageChapter(prisma, novelId, chapterId);
+    const confirmedChapterContract = extractPageChapterContract(linkedPageChapter);
+    if (purpose === "write_prose") {
+      await assertPageContractSynchronized(prisma, novelId, chapterId, linkedPageChapter, chapter);
+    }
     const resourceCharacterIds = resolveChapterResourceCharacterIds({
       plan: ensuredPlan,
       characters: novel.characters,
@@ -494,6 +504,7 @@ export class GenerationContextAssembler {
         supportingContextText: "",
       },
       plan: mappedPlan,
+      confirmedChapterContract,
       narrativeProgressHint: buildNarrativeProgressHint(
         chapter.order,
         novel.estimatedChapterCount,

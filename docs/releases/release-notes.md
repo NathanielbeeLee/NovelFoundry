@@ -17,6 +17,7 @@ below; their source evidence is retained in local maintainer archives.
 - Character conversations distinguish book-context size overflows from long-session history overflows, guiding you to switch to a larger-context model instead of starting a new conversation that would immediately hit the same limit.
 - Chapters can now be prose-locked directly from the chapter editor to protect finished text from manual edits, AI rewrites, repairs, batch polish, snapshot restores, and deletion, while batch pipelines and auto-director runs cleanly skip locked chapters without stalling.
 - Character profile editing now includes a read-only pre-save impact preview that scans existing chapters in pages and highlights potentially affected quotes with direct chapter links before you save profile changes.
+- Editing a chapter's visible outline goal, summary, core event, or ending state in volume planning now takes precedence in chapter writing prompts and flags outdated task sheets and scene cards for refresh before generating prose.
 
 ### 2026-11-28
 

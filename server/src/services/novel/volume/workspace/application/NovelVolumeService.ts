@@ -34,6 +34,7 @@ import { VolumeWorkspacePersistenceService } from "../infrastructure/VolumeWorks
 
 import { extractVolumeWorkspaceUpdateInput } from "../domain/updateInput";
 import { artifactPrisma } from "../../../artifacts/persistence";
+import { invalidateChangedPageContracts } from "../../pageContract";
 import { RouteWindowRepository, type RouteWindowSnapshot, type RouteWindowAppendOptions } from "../routeWindow";
 
 export class NovelVolumeService extends VolumeWorkspacePersistenceService {
@@ -66,6 +67,7 @@ export class NovelVolumeService extends VolumeWorkspacePersistenceService {
     const { workspaceInput, syncToChapterExecution } = extractVolumeWorkspaceUpdateInput(input);
     return this.updateVolumesWithOptions(novelId, workspaceInput, {
       syncToChapterExecution,
+      trackPageContractInvalidation: true,
     });
   }
 
@@ -76,6 +78,7 @@ export class NovelVolumeService extends VolumeWorkspacePersistenceService {
       volumeUpdateReason?: VolumeUpdateReason;
       syncPayoffLedger?: boolean;
       syncToChapterExecution?: boolean;
+      trackPageContractInvalidation?: boolean;
       emitEvent?: boolean;
       memoryTelemetry?: VolumeMemoryTelemetry;
     } = {},
@@ -89,6 +92,9 @@ export class NovelVolumeService extends VolumeWorkspacePersistenceService {
         ?? hasPayoffLedgerRelevantPlanChanges(currentDocument.volumes, mergedDocument.volumes),
       memoryTelemetry: options.memoryTelemetry,
     });
+    if (options.trackPageContractInvalidation) {
+      await invalidateChangedPageContracts(prisma, novelId, currentDocument, persistedDocument);
+    }
     if (options.syncToChapterExecution) {
       try {
         await this.syncVolumeChaptersWithOptions(novelId, {

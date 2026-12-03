@@ -113,3 +113,23 @@ fields changed concurrently, the write fails explicitly with `409` instead of
 overwriting newer edits; otherwise only the target chapter's contract fields are
 merged onto the latest workspace so concurrent edits to neighboring chapters are
 preserved.
+
+## Page chapter writing contract authority
+
+The four visible chapter planning fields in the active volume workspace
+(`purpose`, `summary`, `exclusiveEvent`, and `endingState`) are authoritative
+over stale derived execution artifacts:
+
+- `buildChapterPromptContract` resolves the chapter mission `objective` from
+  `purpose` first (falling back to `chapterStateGoal.summary`, saved
+  `plan.objective`, then `Chapter.expectation`), injects `summary` in its own
+  plot-summary slot without replacing `objective`, and binds `exclusiveEvent`
+  and `endingState` (including `doNotCross`) to the page contract so an older
+  scene `exitState` cannot override an explicit chapter ending state.
+- Editing any of the four fields on a linked chapter that already carries
+  `taskSheet` or `sceneCards` records a `stale` planning receipt in
+  `ChapterArtifactSyncCheckpoint` (`artifactType: "page_chapter_contract"`),
+  preserving the old execution text for inspection while blocking prose
+  generation with HTTP `409` (`PAGE_CONTRACT_STALE`) until both `taskSheet` and
+  `sceneCards` are freshly regenerated (`ChapterExecutionContractService` /
+  `ChapterPlanJITService`) or manually refreshed and synced.

@@ -3,6 +3,7 @@ import type { ChapterTaskSheetQualityMode } from "@novelfoundry/shared/types/cha
 import type { LLMProvider } from "@novelfoundry/shared/types/llm";
 import { prisma } from "../../../db/prisma";
 import { novelFactService } from "../fact/NovelFactService";
+import { isPageContractStale } from "../volume/pageContract";
 import type { ChapterRouteWindowOptions, ChapterRouteWindowResult } from "./ChapterRouteWindowService";
 
 /**
@@ -96,8 +97,11 @@ export class ChapterPlanJITService {
       && Boolean(parseChapterScenePlan(chapter.sceneCards, {
         targetWordCount: chapter.targetWordCount ?? undefined,
       }));
+    const hasStalePageContract = hasCompleteTaskSheet
+      ? await isPageContractStale(prisma, novelId, chapterId, null, chapter)
+      : false;
 
-    if (hasCompleteTaskSheet) {
+    if (hasCompleteTaskSheet && !hasStalePageContract) {
       return;
     }
 

@@ -22,6 +22,7 @@ import {
   normalizeVolumeWorkspaceDocument,
   serializeVolumeWorkspaceDocument,
 } from "./volumeWorkspaceDocument";
+import { completePageContractSync } from "./pageContract";
 
 export interface ChapterExecutionContractServiceDeps {
   storyMacroPlanService: Pick<StoryMacroPlanService, "getPlan">;
@@ -339,6 +340,17 @@ export class ChapterExecutionContractService {
           sceneCards: serializedSceneCards,
         },
       });
+      const persistedPlan = persistedDocument.volumes
+        .find((volume) => volume.id === matched.volumeId)
+        ?.chapters.find((item) => item.id === matched.volumeChapterId);
+      if (persistedPlan) {
+        await completePageContractSync(
+          tx,
+          novelId,
+          { ...persistedPlan, chapterId },
+          { preparedFromCurrentContract: true },
+        );
+      }
       return {
         ...updatedChapter,
         styleContract,

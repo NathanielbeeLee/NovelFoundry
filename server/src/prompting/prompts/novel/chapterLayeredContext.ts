@@ -221,14 +221,22 @@ function buildCompatibleReaderExperienceContract(input: {
   };
 }
 
-export function buildChapterMissionContext(contextPackage: GenerationContextPackage): ChapterMissionContext {
+export type ChapterContractSource = Pick<
+  GenerationContextPackage,
+  "chapter" | "plan" | "confirmedChapterContract" | "chapterStateGoal" | "protectedSecrets"
+>;
+
+export function buildChapterMissionContext(contextPackage: ChapterContractSource): ChapterMissionContext {
   const stateGoal = contextPackage.chapterStateGoal;
+  const confirmedSummary = compactText(contextPackage.confirmedChapterContract?.summary);
   return {
     chapterId: contextPackage.chapter.id,
     chapterOrder: contextPackage.chapter.order,
     title: compactText(contextPackage.chapter.title),
+    ...(confirmedSummary ? { summary: confirmedSummary } : {}),
     objective:
-      compactText(stateGoal?.summary)
+      compactText(contextPackage.confirmedChapterContract?.purpose)
+      || compactText(stateGoal?.summary)
       || compactText(contextPackage.plan?.objective)
       || compactText(contextPackage.chapter.expectation, "Push the current chapter mission forward."),
     expectation:
@@ -273,13 +281,21 @@ export function buildNarrativeProgressHint(
   return `【叙事进度】第 ${currentOrder} 章 / 预计共 ${estimatedTotal} 章（${Math.round(progress * 100)}%）\n尾声阶段：收束所有主线，为全书收尾，禁止开新支线。`;
 }
 
-function buildChapterBoundaryContract(
-  contextPackage: GenerationContextPackage,
+export function buildChapterBoundaryContract(
+  contextPackage: ChapterContractSource,
   scenePlan: ReturnType<typeof parseChapterScenePlan>,
 ): ChapterWriteContext["chapterBoundary"] {
   const scenes = scenePlan?.scenes ?? [];
   const firstScene = scenes[0] ?? null;
   const lastScene = scenes[scenes.length - 1] ?? null;
+  const endingState = compactText(contextPackage.confirmedChapterContract?.endingState)
+    || compactText(lastScene?.exitState)
+    || compactText(contextPackage.plan?.hookTarget)
+    || compactText(contextPackage.chapter.hook)
+    || null;
+  const boundaryStopState = contextPackage.confirmedChapterContract
+    ? endingState
+    : (lastScene?.exitState ?? null);
   const protectedReveals = takeUnique([
     ...(contextPackage.protectedSecrets ?? []),
     ...(contextPackage.chapterStateGoal?.protectedSecrets ?? []),
@@ -288,26 +304,36 @@ function buildChapterBoundaryContract(
     compactText(contextPackage.chapter.mustAvoid),
     ...protectedReveals.map((item) => `不得提前揭露：${item}`),
     ...scenes.flatMap((scene) => scene.forbiddenExpansion ?? []),
-    lastScene?.exitState ? `不得越过本章结束态：${lastScene.exitState}` : "",
+    boundaryStopState ? `不得越过本章结束态：${boundaryStopState}` : "",
     contextPackage.chapter.hook ? `不得直接展开钩子之后的后续事件：${contextPackage.chapter.hook}` : "",
   ], 12).filter(Boolean);
 
   return {
-    exclusiveEvent: compactText(contextPackage.plan?.objective)
+    exclusiveEvent: compactText(contextPackage.confirmedChapterContract?.exclusiveEvent)
+      || compactText(contextPackage.plan?.objective)
       || compactText(contextPackage.chapter.expectation)
       || compactText(contextPackage.plan?.title)
       || null,
     entryState: compactText(firstScene?.entryState) || null,
-    endingState: compactText(lastScene?.exitState)
-      || compactText(contextPackage.plan?.hookTarget)
-      || compactText(contextPackage.chapter.hook)
-      || null,
+    endingState,
     nextChapterEntryState: compactText(contextPackage.chapter.hook)
       || compactText(contextPackage.plan?.hookTarget)
       || null,
     doNotCross,
     protectedReveals,
     allowedRevealLevel: contextPackage.chapter.revealLevel ?? null,
+  };
+}
+
+/** Shared prompt contract projection used by both writer context and read-only previews. */
+export function buildChapterPromptContract(contextPackage: ChapterContractSource) {
+  const scenePlan = parseChapterScenePlan(contextPackage.chapter.sceneCards, {
+    targetWordCount: resolveLengthBudgetContract(contextPackage.chapter.targetWordCount)?.targetWordCount,
+  });
+  return {
+    scenePlan,
+    chapterMission: buildChapterMissionContext(contextPackage),
+    chapterBoundary: buildChapterBoundaryContract(contextPackage, scenePlan),
   };
 }
 
@@ -334,11 +360,7 @@ export function buildChapterWriteContext(input: {
     characterBehaviorGuides,
     currentChapterOrder: input.contextPackage.chapter.order,
   });
-  const scenePlan = parseChapterScenePlan(input.contextPackage.chapter.sceneCards, {
-    targetWordCount: input.contextPackage.chapter.targetWordCount ?? undefined,
-  });
-  const chapterMission = buildChapterMissionContext(input.contextPackage);
-  const chapterBoundary = buildChapterBoundaryContract(input.contextPackage, scenePlan);
+  const { scenePlan, chapterMission, chapterBoundary } = buildChapterPromptContract(input.contextPackage);
   const openConflictSummaries = summarizeOpenConflicts(input.contextPackage);
   const readerExperience = buildCompatibleReaderExperienceContract({
     contextPackage: input.contextPackage,

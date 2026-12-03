@@ -272,6 +272,7 @@ export function buildChapterWriterContextBlocks(
       content: [
         `章节任务：${writeContext.chapterMission.title}`,
         `目标：${writeContext.chapterMission.objective}`,
+        writeContext.chapterMission.summary ? `本章情节概要：${writeContext.chapterMission.summary}` : "",
         `预期效果：${writeContext.chapterMission.expectation}`,
         `状态驱动的下一步动作：${writeContext.nextAction}`,
         writeContext.chapterMission.planRole ? `计划角色：${writeContext.chapterMission.planRole}` : "",

@@ -3,7 +3,7 @@ import { runtimeChapterSchema, runtimePlanSchema, runtimeCharacterSchema, runtim
 import { canonicalStateSnapshotSchema, generationNextActionSchema, chapterStateGoalSchema } from "../canonicalState.js";
 import { runtimeStateSnapshotSchema, runtimeOpenConflictSchema } from "./stateSchemas.js";
 import { storyWorldSliceSchema } from "../storyWorldSlice.js";
-import { chapterCharacterHardFactSchema, bookContractContextSchema, macroConstraintContextSchema, volumeWindowContextSchema, chapterMissionContextSchema, chapterWriteContextSchema, chapterReviewContextSchema, chapterRepairContextSchema, chapterExecutionObligationContractSchema } from "./writingContextSchemas.js";
+import { chapterCharacterHardFactSchema, bookContractContextSchema, macroConstraintContextSchema, volumeWindowContextSchema, confirmedChapterContractSchema, chapterMissionContextSchema, chapterWriteContextSchema, chapterReviewContextSchema, chapterRepairContextSchema, chapterExecutionObligationContractSchema } from "./writingContextSchemas.js";
 import { runtimeAuditIssueSchema, runtimeQualityScoreSchema, runtimeAuditReportSchema, runtimeLengthControlSchema, runtimeStyleReviewSchema, chapterAcceptanceStatusSchema, chapterAcceptanceContinuePolicySchema, chapterAcceptanceRepairDirectiveSchema, chapterAcceptanceAssetSyncRecommendationSchema, qualityScoreAvailabilitySchema, resolveQualityScoreState } from "./qualitySchemas.js";
 import { runtimeStyleContextSchema } from "./styleSchemas.js";
 import { runtimeDynamicCharacterOverviewSchema } from "./dynamicCharacterSchemas.js";
@@ -17,6 +17,7 @@ import { chapterExecutionObligationCoverageSchema, chapterFailureClassificationS
 export const generationContextPackageSchema = z.object({
   chapter: runtimeChapterSchema,
   plan: runtimePlanSchema.nullable(),
+  confirmedChapterContract: confirmedChapterContractSchema.nullable().optional(),
   canonicalState: canonicalStateSnapshotSchema.nullable().optional(),
   nextAction: generationNextActionSchema.default("write_chapter"),
   chapterStateGoal: chapterStateGoalSchema.nullable().optional(),

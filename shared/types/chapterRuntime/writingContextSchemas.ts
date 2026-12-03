@@ -68,10 +68,18 @@ export const volumeWindowContextSchema = z.object({
   coreReward: z.string().default(""),
 });
 
+export const confirmedChapterContractSchema = z.object({
+  purpose: z.string().nullable().optional(),
+  summary: z.string().nullable().optional(),
+  exclusiveEvent: z.string().nullable().optional(),
+  endingState: z.string().nullable().optional(),
+});
+
 export const chapterMissionContextSchema = z.object({
   chapterId: z.string(),
   chapterOrder: z.number().int(),
   title: z.string(),
+  summary: z.string().optional(),
   objective: z.string(),
   expectation: z.string(),
   taskSheet: z.string().nullable().optional(),
@@ -255,6 +263,7 @@ export type MacroConstraintContext = z.infer<typeof macroConstraintContextSchema
 
 export type VolumeWindowContext = z.infer<typeof volumeWindowContextSchema>;
 
+export type ConfirmedChapterContract = z.infer<typeof confirmedChapterContractSchema>;
 export type ChapterMissionContext = z.infer<typeof chapterMissionContextSchema>;
 
 export type ChapterBoundaryContract = z.infer<typeof chapterBoundaryContractSchema>;

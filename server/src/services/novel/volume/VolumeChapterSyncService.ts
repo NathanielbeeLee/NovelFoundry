@@ -26,6 +26,7 @@ import {
   persistActiveVolumeWorkspace,
   runVolumeWorkspaceTransaction,
 } from "./volumeWorkspacePersistence";
+import { tryCompletePageContractSyncIfRefreshed } from "./pageContract";
 
 async function rejectChangedChapter(tx: Prisma.TransactionClient, novelId: string, chapterId: string): Promise<never> {
   const current = await tx.chapter.findFirst({ where: { id: chapterId, novelId }, select: { proseLocked: true } });
@@ -171,6 +172,7 @@ export class VolumeChapterSyncService {
           }
         }
         if (!updated.count) await rejectChangedChapter(tx, novelId, item.chapterId);
+        await tryCompletePageContractSyncIfRefreshed(tx, novelId, item.chapter);
       }
       if (plan.updates.length > 0) {
         await tx.storyPlan.updateMany({
