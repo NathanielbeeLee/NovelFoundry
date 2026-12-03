@@ -11,6 +11,7 @@ interface RegisterNovelChapterRoutesInput {
   novelService: Pick<NovelApplicationServices,
     | "listChapters"
     | "createChapter"
+    | "setChapterProseLock"
     | "updateChapter"
     | "deleteChapter"
     | "ensureChapterExecutionContract"
@@ -81,6 +82,24 @@ export function registerNovelChapterRoutes(input: RegisterNovelChapterRoutesInpu
           data,
           message: "Chapter updated.",
         } satisfies ApiResponse<typeof data>);
+      } catch (error) {
+        if (error instanceof ChapterSaveConflictError) {
+          res.status(409).json({ success: false, error: error.message, data: error.conflict });
+          return;
+        }
+        next(error);
+      }
+    },
+  );
+
+  router.put(
+    "/:id/chapters/:chapterId/prose-lock",
+    validate({ params: chapterParamsSchema, body: z.object({ proseLocked: z.boolean(), expectedContent: z.string().nullable() }).strict() }),
+    async (req, res, next) => {
+      try {
+        const { id, chapterId } = req.params as z.infer<typeof chapterParamsSchema>;
+        const data = await novelService.setChapterProseLock(id, chapterId, req.body);
+        res.status(200).json({ success: true, data } satisfies ApiResponse<typeof data>);
       } catch (error) {
         if (error instanceof ChapterSaveConflictError) {
           res.status(409).json({ success: false, error: error.message, data: error.conflict });

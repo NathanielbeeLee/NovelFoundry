@@ -48,3 +48,18 @@ See [chapter production](./chapter-production-chain.md) for saved-prose and loca
 quality-debt rules, and the chapter editor's module boundary for exact limits and
 extension points. UI acceptance and literary accuracy need author-reviewed
 examples in addition to contract verification.
+
+## Character profile impact preview
+
+Before saving edits to a character's profile (name, gender, appearance, role, or
+other fields), authors can run a read-only paginated impact preview
+(`POST /api/novels/:id/characters/:charId/impact-preview`). The endpoint checks
+`expectedCharacterUpdatedAt` against the saved character, diffs only changed
+fields, and scans existing chapters in bounded UTF-16 slices with overlap.
+
+Pagination cursors are HMAC-signed with a restart-stable key and carry previously
+emitted overlap coordinates so findings newly discovered across a slice boundary
+are kept while already-emitted matches are deduplicated and split chapters are
+counted once in `scannedChapters`. Wildcard characters (`%`, `_`) in character
+names are filtered literally in memory to keep SQLite and PostgreSQL matching
+consistent. Preview writes no character or chapter state.

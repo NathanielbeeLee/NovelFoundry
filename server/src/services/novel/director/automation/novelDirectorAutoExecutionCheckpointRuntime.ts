@@ -115,11 +115,13 @@ export async function recordCompletedCheckpoint(
     pipelineStatus: input.pipelineStatus ?? input.autoExecution.pipelineStatus ?? null,
   };
   const scopeLabel = buildDirectorAutoExecutionScopeLabelFromState(completedState, input.range.totalChapterCount);
+  const lockedOrders = completedState.lockedChapterOrders ?? [];
+  const lockSummary = lockedOrders.length ? `保留第 ${lockedOrders.join("、")} 章的锁定定稿。` : "";
   if (completedState.volumeChapterListComplete === false) {
     await deps.workflowService.recordCheckpoint(input.taskId, {
       stage: "quality_repair",
       checkpointType: "chapter_batch_ready",
-      checkpointSummary: `《${input.request.candidate.workingTitle.trim() || input.request.title?.trim() || "当前项目"}》已完成${scopeLabel}正文。继续后会补齐下一段章节规划并进入后续写作。`,
+      checkpointSummary: `《${input.request.candidate.workingTitle.trim() || input.request.title?.trim() || "当前项目"}》已完成${scopeLabel}正文。继续后会补齐下一段章节规划并进入后续写作。${lockSummary}`,
       itemLabel: `${scopeLabel}正文已完成，等待续拆下一段`,
       progress: 0.98,
       chapterId: completedState.firstChapterId ?? input.range.firstChapterId,
@@ -148,7 +150,7 @@ export async function recordCompletedCheckpoint(
       scopeLabel,
       autoReview: completedState.autoReview,
       autoRepair: completedState.autoRepair,
-    }),
+    }) + lockSummary,
     itemLabel: buildDirectorAutoExecutionCompletedLabel(scopeLabel),
     progress: 1,
     chapterId: completedState.firstChapterId ?? input.range.firstChapterId,

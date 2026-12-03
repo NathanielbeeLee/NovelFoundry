@@ -666,6 +666,7 @@ model Chapter {
   id              String                 @id @default(cuid())
   title           String
   content         String?                @default("")
+  proseLocked      Boolean                @default(false)
   order           Int
   generationState ChapterGenerationState @default(planned)
   chapterStatus   ChapterStatus?         @default(unplanned)

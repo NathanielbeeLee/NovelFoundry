@@ -44,6 +44,7 @@ interface TakeoverChapterRow {
   id: string;
   order: number;
   expectation: string | null;
+  proseLocked?: boolean;
   generationState: string | null;
   chapterStatus: string | null;
   content: string | null;
@@ -73,7 +74,7 @@ function reconcileAutoExecutionStateAfterStaleNoChapterFailure(input: {
   state: DirectorWorkflowSeedPayload["autoExecution"] | null | undefined;
 }): DirectorWorkflowSeedPayload["autoExecution"] | null {
   const state = input.state ?? null;
-  if (!state || !isNoChaptersToGenerateFailure(input.latestTaskError)) {
+  if (!state) {
     return state;
   }
 
@@ -81,6 +82,22 @@ function reconcileAutoExecutionStateAfterStaleNoChapterFailure(input: {
   if (!range) {
     return state;
   }
+
+  const lockedOrders = input.chapterRows
+    .filter(chapter => chapter.proseLocked && chapter.order >= range.startOrder && chapter.order <= range.endOrder)
+    .map(chapter => chapter.order);
+  const previousLocks = state.lockedChapterOrders ?? [];
+  if (lockedOrders.length !== previousLocks.length || lockedOrders.some((order, index) => previousLocks[index] !== order)) {
+    return {
+      ...state,
+      ...buildDirectorAutoExecutionState({
+        range, plan: state, chapters: input.chapterRows as DirectorAutoExecutionChapterRef[],
+        scopeLabel: state.scopeLabel, volumeTitle: state.volumeTitle, preparedVolumeIds: state.preparedVolumeIds,
+        pipelineJobId: state.pipelineJobId, pipelineStatus: state.pipelineStatus,
+      }),
+    };
+  }
+  if (!isNoChaptersToGenerateFailure(input.latestTaskError)) return state;
 
   const nextChapterId = state.nextChapterId?.trim() || null;
   const nextChapterOrder = typeof state.nextChapterOrder === "number"
@@ -90,7 +107,7 @@ function reconcileAutoExecutionStateAfterStaleNoChapterFailure(input: {
     (nextChapterId && chapter.id === nextChapterId)
     || (nextChapterOrder != null && chapter.order === nextChapterOrder)
   )) ?? null;
-  if (!nextChapter || !hasPersistedChapterContent(nextChapter)) {
+  if (!nextChapter || nextChapter.proseLocked || !hasPersistedChapterContent(nextChapter)) {
     return state;
   }
 
@@ -191,6 +208,7 @@ function hasLazyChapterPlanningSeed(chapter: TakeoverChapterRow): boolean {
 }
 
 function hasExecutableChapterPlanningContext(chapter: TakeoverChapterRow, allowLazyChapterPlanning?: boolean): boolean {
+  if (chapter.proseLocked) return true;
   return allowLazyChapterPlanning
     ? hasLazyChapterPlanningSeed(chapter)
     : hasSyncedExecutionChapterDetail(chapter);
@@ -284,7 +302,7 @@ function buildPreparedRangeFromSyncedChapters(
   }
 
   const nextPending = prepared.find((chapter) => {
-    return chapter.generationState !== "approved" && chapter.generationState !== "published";
+    return !chapter.proseLocked && chapter.generationState !== "approved" && chapter.generationState !== "published";
   }) ?? null;
 
   return {
@@ -435,6 +453,7 @@ export async function loadDirectorTakeoverState(input: {
         order: true,
         expectation: true,
         generationState: true,
+        proseLocked: true,
         chapterStatus: true,
         content: true,
         targetWordCount: true,
@@ -483,7 +502,7 @@ export async function loadDirectorTakeoverState(input: {
     if (!chapter.content?.trim()) {
       return false;
     }
-    return chapter.generationState !== "approved" && chapter.generationState !== "published";
+    return !chapter.proseLocked && chapter.generationState !== "approved" && chapter.generationState !== "published";
   }).length;
   const latestSeedPayload = parseSeedPayload<DirectorWorkflowSeedPayload>(latestTask?.seedPayloadJson) ?? null;
   const reconciledLatestAutoExecutionState = reconcileAutoExecutionStateAfterStaleNoChapterFailure({

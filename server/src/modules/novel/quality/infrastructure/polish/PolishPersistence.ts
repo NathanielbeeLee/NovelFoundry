@@ -1,3 +1,5 @@
+import { isTransientSqliteTimeoutError } from "../../../../../db/sqliteRetry";
+import { ChapterProseLockedError } from "../../../../../services/novel/coreCrud/ChapterProseLock";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { prisma } from "../../../../../db/prisma";
 import { polishEntities, novelScope, diffImages, rawContentHash, modelFor, type JournalImage, type PolishEntity, type StoredRow } from "../../domain/polish/PolishJournal";
@@ -113,9 +115,14 @@ async function withJournal<T>(run: (tx: Db) => Promise<T>, options?: Record<stri
     const revision = await tx.chapterPolishRevision.findFirst({ where: { id: active.revisionId, status: "recording" } });
     if (!revision) throw new Error("Polish revision is no longer recording.");
     const chapter = await tx.chapter.findFirst({ where: { id: active.chapterId, novelId: active.novelId } });
+    if (chapter?.proseLocked) throw new ChapterProseLockedError(chapter.id);
     if (!chapter || chapter.content !== active.expectedContent) throw new Error("章节正文已被修改，停止应用本次润色。");
-    const locked = await tx.chapter.updateMany({ where: { id: chapter.id, content: chapter.content, updatedAt: chapter.updatedAt }, data: { updatedAt: chapter.updatedAt } });
-    if (locked.count !== 1) throw new Error("章节正文已被修改，停止应用本次润色。");
+    const locked = await tx.chapter.updateMany({ where: { id: chapter.id, content: chapter.content, updatedAt: chapter.updatedAt, proseLocked: false }, data: { updatedAt: chapter.updatedAt } });
+    if (locked.count !== 1) {
+      const current = await tx.chapter.findFirst({ where: { id: chapter.id, novelId: active.novelId }, select: { proseLocked: true } });
+      if (current?.proseLocked) throw new ChapterProseLockedError(chapter.id);
+      throw new Error("章节正文已被修改，停止应用本次润色。");
+    }
     const before = await snapshotPolishImage(tx, active.novelId);
     const guarded = guardClient(tx);
     const value = await transaction.run(guarded, () => run(guarded));
@@ -129,6 +136,12 @@ async function withJournal<T>(run: (tx: Db) => Promise<T>, options?: Record<stri
     return value;
   }, { ...options, isolationLevel: "Serializable", timeout: 30000 });
   } catch (error) {
+    if (isTransientSqliteTimeoutError(error)) {
+      const chapter = await prisma.chapter.findFirst({
+        where: { id: active.chapterId, novelId: active.novelId }, select: { proseLocked: true },
+      });
+      if (chapter?.proseLocked) throw new ChapterProseLockedError(active.chapterId);
+    }
     active.failure = error instanceof Error ? error.message : String(error);
     throw error;
   }

@@ -1,3 +1,4 @@
+import { ChapterProseLockedError } from "../../../../../services/novel/coreCrud";
 import { randomUUID } from "node:crypto";
 import { prisma } from "../../../../../db/prisma";
 import { runInPolishScope, polishPrisma, type PolishScope } from "../../polishPersistence";
@@ -6,6 +7,7 @@ import { rawContentHash } from "../../domain/polish/PolishJournal";
 export async function withPolishRevision<T>(input: { enabled: boolean; novelId: string; chapterId: string; jobId: string }, run: () => Promise<T>): Promise<T> {
   if (!input.enabled) return run();
   const chapter = await prisma.chapter.findFirst({ where: { id: input.chapterId, novelId: input.novelId } });
+  if (chapter?.proseLocked) throw new ChapterProseLockedError(chapter.id);
   if (!chapter?.content?.trim()) return run();
   const revision = await prisma.chapterPolishRevision.create({ data: {
     novelId: input.novelId, chapterId: input.chapterId, generationJobId: input.jobId,
@@ -18,10 +20,10 @@ export async function withPolishRevision<T>(input: { enabled: boolean; novelId: 
   catch (error) {
     failure = error;
     // A failed review may leave usable committed prose. Finish its local state inside the same journal.
-    if (!active.failure && active.expectedContent !== chapter.content) {
+    if (!(error instanceof ChapterProseLockedError) && !active.failure && active.expectedContent !== chapter.content) {
       try {
         await runInPolishScope(active, () => polishPrisma.chapter.updateMany({
-          where: { id: chapter.id, novelId: input.novelId, content: active.expectedContent },
+          where: { id: chapter.id, novelId: input.novelId, content: active.expectedContent, proseLocked: false },
           data: { chapterStatus: "needs_repair" },
         }).then(() => undefined));
       } catch { /* The persistence boundary marks capture incomplete; preserve the original failure. */ }

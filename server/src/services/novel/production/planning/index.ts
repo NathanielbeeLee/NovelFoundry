@@ -33,3 +33,5 @@ export async function ensurePipelineRoute(
   });
   return completionProfile;
 }
+
+export { buildSkipCompletedChapterWhere, isChapterCompletedForSkip } from "./chapterSelection";

@@ -38,6 +38,7 @@ test("real SQLite round trip and polish inverse preserve FK assets, dates and or
     const novel = await client.novel.create({ data: { title: "原作品", worldId: world.id, sourceKnowledgeDocumentId: document.id } });
     const chapter = await client.chapter.create({ data: { novelId: novel.id, title: "开篇", order: 1, content: "原始正文", chapterStatus: "completed", generationState: "approved" } });
     const hero = await client.character.create({ data: { novelId: novel.id, name: "主角", role: "主角", currentState: "旧状态" } });
+    await client.chapter.create({ data: { novelId: novel.id, title: "锁定章", order: 2, content: "已定稿", proseLocked: true } });
     const archive = await backup.exportNovelBackup(novel.id);
     const preview = backup.previewNovelBackup(archive);
     const options = { title: "独立副本", expectedDigest: preview.digest, requestId: "fixture-restore-request" };
@@ -48,8 +49,10 @@ test("real SQLite round trip and polish inverse preserve FK assets, dates and or
     assert.notEqual(imported.worldId, world.id);
     assert.notEqual(imported.sourceKnowledgeDocumentId, document.id);
     assert.equal(imported.sourceKnowledgeDocument.activeVersion.content, "资料原文");
-    assert.equal(imported.chapters[0].content, "原始正文");
-    assert.notEqual(imported.chapters[0].id, chapter.id);
+    const importedFirst = imported.chapters.find((row) => row.order === 1);
+    assert.equal(importedFirst.content, "原始正文");
+    assert.notEqual(importedFirst.id, chapter.id);
+    assert.equal(imported.chapters.find((row) => row.order === 2).proseLocked, true);
     const initialChapter = await client.chapter.findUnique({ where: { id: chapter.id } });
     const initialHero = await client.character.findUnique({ where: { id: hero.id } });
     const lifecycle = new ChapterLifecycleService();

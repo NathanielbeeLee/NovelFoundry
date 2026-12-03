@@ -1,5 +1,5 @@
 import type { Chapter } from "@novelfoundry/shared/types/novel";
-import { Trash2 } from "lucide-react";
+import { Lock, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -123,6 +123,11 @@ export default function ChapterExecutionQueueCard(props: ChapterExecutionQueueCa
                     </div>
 
                     <div className="mt-3 flex flex-wrap gap-1.5">
+                      {chapter.proseLocked ? (
+                        <Badge variant="secondary" className="gap-1 rounded-full px-2 py-1 text-[11px]">
+                          <Lock className="h-3 w-3" />正文已锁定
+                        </Badge>
+                      ) : null}
                       {isStreamingTarget ? (
                         <Badge className="rounded-full px-2 py-1 text-[11px]">
                           {streamingPhase === "finalizing" ? "收尾中" : "写作中"}

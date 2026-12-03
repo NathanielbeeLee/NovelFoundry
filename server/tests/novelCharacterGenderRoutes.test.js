@@ -243,3 +243,24 @@ test("character cast apply route runs post-apply enhancements in background mode
     await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
   }
 });
+
+test("the normal novel API routes profile-impact requests to preview without saving the character", async (t) => {
+  const captured = [];
+  t.mock.method(DefaultNovelApplicationServices.prototype, "previewCharacterProfileImpact", async (novelId, characterId, request) => {
+    captured.push({ novelId, characterId, request });
+    return { characterId, profileRevision: "revision", findings: [], scannedChapters: 0, nextCursor: null };
+  });
+  t.mock.method(DefaultNovelApplicationServices.prototype, "updateCharacter", async () => { throw new Error("unexpected profile write"); });
+  const server = http.createServer(createApp());
+  const port = await listen(server);
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const url = `http://127.0.0.1:${port}/api/novels/book/characters/lead/impact-preview`;
+  const request = { expectedCharacterUpdatedAt: "2026-11-29T02:00:00.000Z", patch: { name: "新名字" } };
+  const post = (body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const ok = await post(request);
+  assert.equal(ok.status, 200);
+  assert.deepEqual((await ok.json()).data.findings, []);
+  const invalid = await post({ patch: { name: "新名字" } });
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(captured, [{ novelId: "book", characterId: "lead", request }]);
+});

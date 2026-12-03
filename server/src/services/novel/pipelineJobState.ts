@@ -42,6 +42,7 @@ export interface PipelineJobDecorations {
   qualityAlertDetails: string[];
   recoverableRepairDetails: string[];
   backgroundActivityLabels: string[];
+  skippedLockedChapterOrders?: number[];
 }
 
 export type DecoratedPipelineJob<T extends PipelineJobLike> = T & PipelineJobDecorations;
@@ -253,6 +254,11 @@ export function parsePipelinePayload(payload: string | null | undefined): Pipeli
       targetEndChapter: typeof parsed.targetEndChapter === "number" && Number.isInteger(parsed.targetEndChapter) && parsed.targetEndChapter > 0 ? parsed.targetEndChapter : undefined,
       artifactSyncMode: normalizeArtifactSyncMode(parsed.artifactSyncMode),
       controlPolicy: normalizeControlPolicy(parsed.controlPolicy),
+      skippedLockedChapterOrders: Array.isArray(parsed.skippedLockedChapterOrders)
+        ? [...new Set(parsed.skippedLockedChapterOrders.filter((order): order is number => Number.isSafeInteger(order) && order > 0))]
+        : undefined,
+      lastProcessedChapterOrder: typeof parsed.lastProcessedChapterOrder === "number" && Number.isSafeInteger(parsed.lastProcessedChapterOrder) && parsed.lastProcessedChapterOrder > 0
+        ? parsed.lastProcessedChapterOrder : undefined,
       qualityAlertDetails: normalizeStringList(parsed.qualityAlertDetails ?? parsed.failedDetails),
       replanAlertDetails: normalizeStringList(parsed.replanAlertDetails),
       recoverableRepairDetails: normalizeStringList(parsed.recoverableRepairDetails),
@@ -287,6 +293,8 @@ export function stringifyPipelinePayload(input: PipelinePayload): string {
       : {}),
     artifactSyncMode: input.artifactSyncMode ?? "adaptive",
     ...(input.controlPolicy ? { controlPolicy: normalizeControlPolicy(input.controlPolicy) ?? input.controlPolicy } : {}),
+    ...(input.skippedLockedChapterOrders?.length ? { skippedLockedChapterOrders: input.skippedLockedChapterOrders } : {}),
+    ...(input.lastProcessedChapterOrder ? { lastProcessedChapterOrder: input.lastProcessedChapterOrder } : {}),
     ...(qualityAlertDetails.length > 0 ? { qualityAlertDetails } : {}),
     ...(replanAlertDetails.length > 0 ? { replanAlertDetails } : {}),
     ...(recoverableRepairDetails.length > 0 ? { recoverableRepairDetails } : {}),
@@ -383,11 +391,15 @@ export function decoratePipelineJob<T extends PipelineJobLike>(job: T): Decorate
       recoverableRepairDetails: payload.recoverableRepairDetails ?? [],
       backgroundActivityLabels: [],
     };
+  const skippedLockedChapterOrders = payload.skippedLockedChapterOrders ?? [];
+  const lockSummary = skippedLockedChapterOrders.length
+    ? `保留第 ${skippedLockedChapterOrders.join("、")} 章的锁定定稿。` : null;
   return {
     ...job,
+    ...(skippedLockedChapterOrders.length ? { skippedLockedChapterOrders } : {}),
     displayStatus: notice.displayStatus,
     noticeCode: notice.noticeCode,
-    noticeSummary: notice.noticeSummary,
+    noticeSummary: [notice.noticeSummary, lockSummary].filter(Boolean).join(" ") || null,
     qualityAlertDetails: notice.qualityAlertDetails,
     recoverableRepairDetails: notice.recoverableRepairDetails,
     backgroundActivityLabels: buildPipelineBackgroundActivityLabels(payload.backgroundSync),

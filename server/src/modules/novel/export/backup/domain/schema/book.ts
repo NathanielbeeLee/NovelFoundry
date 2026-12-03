@@ -224,6 +224,7 @@ export const bookModels: Record<string, BackupModel> = {
       id: {"type":"String","default":true},
       title: {"type":"String"},
       content: {"type":"String","nullable":true,"default":true},
+      proseLocked: {"type":"Boolean","default":true},
       order: {"type":"Int"},
       generationState: {"type":"ChapterGenerationState","default":true},
       chapterStatus: {"type":"ChapterStatus","nullable":true,"default":true},

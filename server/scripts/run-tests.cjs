@@ -24,6 +24,7 @@ const integrationTests = new Set([
   "novelBackupPortability.test.js",
   "polishHistory.test.js",
   "novelPortabilitySqlite.integration.test.js",
+  "chapterProseLockSqlite.integration.test.js",
 ]);
 
 function listTestFiles(directory) {

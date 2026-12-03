@@ -1,4 +1,3 @@
-import type { Prisma } from "@prisma/client";
 import { prisma } from "../../db/prisma";
 import {
   logPipelineInfo,
@@ -11,41 +10,12 @@ import { ChapterRuntimeCoordinator } from "./runtime/ChapterRuntimeCoordinator";
 import { selectPrimaryPipelineJob } from "./pipelineJobDedup";
 import { buildPipelineCurrentItemLabel, buildPipelineStageProgress, decoratePipelineJob as decoratePipelineJobRow, isPipelineActiveStage, parsePipelinePayload as parsePipelineJobPayload, stringifyPipelinePayload as stringifyPipelineJobPayload, type DecoratedPipelineJob, type PipelineActiveStage, type PipelineJobLike } from "./pipelineJobState";
 import { NovelPipelineExecutor } from "./production/NovelPipelineExecutor";
-import { ensurePipelineRoute } from "./production/planning";
+import { buildSkipCompletedChapterWhere, ensurePipelineRoute } from "./production/planning";
 
 export { buildPipelineCurrentItemLabel, buildPipelineStageProgress } from "./pipelineJobState";
 
-const TERMINAL_CONTINUE_QUALITY_LOOP_RISK_FLAG_FRAGMENT = '"terminalAction":"defer_and_continue"';
-const REPLAN_REQUIRED_QUALITY_LOOP_RISK_FLAG_FRAGMENT = '"rootCauseCode":"replan_required"';
-const REPLAN_ACTION_QUALITY_LOOP_RISK_FLAG_FRAGMENT = '"recommendedAction":"replan"';
-
 function clampPipelineMaxRetries(value: number | null | undefined): number {
   return Math.max(0, Math.min(value ?? 1, 1));
-}
-
-function buildSkipCompletedChapterWhere(): Prisma.ChapterWhereInput {
-  return {
-    NOT: {
-      AND: [
-        { content: { not: null } },
-        { content: { not: "" } },
-        {
-          OR: [
-            { generationState: { in: ["approved", "published"] } },
-            { chapterStatus: "completed" },
-            {
-              AND: [
-                { riskFlags: { not: null } },
-                { riskFlags: { contains: TERMINAL_CONTINUE_QUALITY_LOOP_RISK_FLAG_FRAGMENT } },
-                { riskFlags: { not: { contains: REPLAN_REQUIRED_QUALITY_LOOP_RISK_FLAG_FRAGMENT } } },
-                { riskFlags: { not: { contains: REPLAN_ACTION_QUALITY_LOOP_RISK_FLAG_FRAGMENT } } },
-              ],
-            },
-          ],
-        },
-      ],
-    },
-  };
 }
 
 export class NovelCorePipelineService {
@@ -313,7 +283,6 @@ export class NovelCorePipelineService {
     return this.withStartLock(rangeKey, async () => {
       const maxRetries = clampPipelineMaxRetries(options.maxRetries);
       const runtimeOptions: PipelineRunOptions = { ...options, maxRetries };
-      await ensureNovelCharacters(novelId, "启动批量章节流水");
 
       const existingActiveJob = await this.reconcileActivePipelineJobsForRange({
         novelId,
@@ -342,17 +311,21 @@ export class NovelCorePipelineService {
         throw new Error("当前小说还没有章节，请先创建章节后再启动流水线。");
       }
 
+      const skipCompleted = options.skipCompleted ?? true;
       const chapters = await prisma.chapter.findMany({
         where: {
           novelId,
           order: { gte: options.startOrder, lte: options.endOrder },
-          ...(options.skipCompleted
+          ...(skipCompleted
             ? buildSkipCompletedChapterWhere()
             : {}),
         },
         orderBy: { order: "asc" },
-        select: { id: true },
+        select: { id: true, proseLocked: true },
       });
+      if (chapters.some(chapter => !chapter.proseLocked)) {
+        await ensureNovelCharacters(novelId, "启动批量章节流水");
+      }
       if (chapters.length === 0) {
         const minOrder = chapterStats._min.order ?? 1;
         const maxOrder = chapterStats._max.order ?? 1;

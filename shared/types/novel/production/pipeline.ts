@@ -44,6 +44,7 @@ export interface PipelineJob {
   noticeCode?: string | null;
   noticeSummary?: string | null;
   qualityAlertDetails?: string[];
+  skippedLockedChapterOrders?: number[];
   error?: string | null;
   lastErrorType?: string | null;
   payload?: string | null;

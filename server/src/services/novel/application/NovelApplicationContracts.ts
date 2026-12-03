@@ -15,6 +15,7 @@ export interface NovelApplicationServices {
   deleteNovel: NovelApplicationMethod;
   listChapters: NovelApplicationMethod;
   createChapter: NovelApplicationMethod;
+  setChapterProseLock: NovelApplicationMethod;
   updateChapter: NovelApplicationMethod;
   deleteChapter: NovelApplicationMethod;
   listCharacters: NovelApplicationMethod;
@@ -103,6 +104,7 @@ export interface NovelApplicationServices {
   applySupplementalCharacter: NovelApplicationMethod;
   deleteCharacterCastOption: NovelApplicationMethod;
   clearCharacterCastOptions: NovelApplicationMethod;
+  previewCharacterProfileImpact: NovelApplicationMethod;
   generateCharacterVisibleProfile: NovelApplicationMethod;
   generateBatchCharacterVisibleProfiles: NovelApplicationMethod;
   applyCharacterVisibleProfile: NovelApplicationMethod;
@@ -135,6 +137,7 @@ export const novelApplicationServiceMethodNames = [
   "deleteNovel",
   "listChapters",
   "createChapter",
+  "setChapterProseLock",
   "updateChapter",
   "deleteChapter",
   "listCharacters",
@@ -223,6 +226,7 @@ export const novelApplicationServiceMethodNames = [
   "applySupplementalCharacter",
   "deleteCharacterCastOption",
   "clearCharacterCastOptions",
+  "previewCharacterProfileImpact",
   "generateCharacterVisibleProfile",
   "generateBatchCharacterVisibleProfiles",
   "applyCharacterVisibleProfile",

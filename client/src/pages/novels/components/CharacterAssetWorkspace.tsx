@@ -156,6 +156,8 @@ export default function CharacterAssetWorkspace(props: CharacterAssetWorkspacePr
               </TabsContent>
               <TabsContent value="profile" className="mt-4">
                 <CharacterProfileTab
+                  novelId={novelId}
+                  selectedCharacter={selectedCharacter}
                   characterForm={characterForm}
                   onCharacterFormChange={onCharacterFormChange}
                   onSaveCharacter={onSaveCharacter}

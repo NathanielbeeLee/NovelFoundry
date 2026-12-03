@@ -158,6 +158,12 @@ Newer index revisions queue a successor behind an older running revision.
 
 During pipeline chapter execution, `approved` is persisted only after the required final artifact synchronization settles, keeping saved prose recoverable if synchronization is interrupted. Explicit author batch-polish instructions travel separately from factual audit issues rather than being injected as synthetic review defects. Canonical character attribution requires an unambiguous exact name match and rejects ID/name contradictions. Default chapter-writer ending guidance yields to explicit final-chapter or volume-closing plans instead of forcing a sequel hook.
 
+## Chapter prose lock
+
+Authors can lock a chapter's saved prose (`PUT /api/novels/:id/chapters/:chapterId/prose-lock`) with the same `expectedContent` CAS precondition used by manual saves. A locked chapter rejects direct prose edits, deletion, AI rewrites, repairs, batch polish, snapshot prose restores, and destructive outline-sync clears with HTTP `409` carrying `{ code: "CHAPTER_PROSE_LOCKED", chapterId }`. Metadata-only volume sync on a locked empty chapter without `clearContent` remains allowed.
+
+Toggling the prose lock refreshes the chapter and summary RAG index metadata timestamps so locked chapters remain searchable and never show stale index diagnostics. Batch pipelines and full-book auto-director runs skip locked chapters cleanly, record `skippedLockedChapterOrders` / `lockedChapterOrders`, and treat pure locked-chapter skips as non-blocking (never triggering a false `PIPELINE_QUALITY_REVIEW` pause). Rolling autopilot chapter append skips already-completed unlocked chapters as well as locked chapters.
+
 The committed prose result is independent of subsequent mirror, extraction or
 index scheduling failures. Existing artifact checkpoints and diagnostic warnings
 record failed work; saving the same prose can retry it. Do not claim a separate

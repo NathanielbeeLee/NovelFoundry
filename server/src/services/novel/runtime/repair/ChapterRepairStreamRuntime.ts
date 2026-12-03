@@ -1,3 +1,4 @@
+import { ChapterProseLockedError } from "../../coreCrud";
 import { eligibleReviewIssues } from "../../../audit/manual";
 import { AppError } from "../../../../middleware/errorHandler";
 import type { BaseMessageChunk } from "@langchain/core/messages";
@@ -55,6 +56,8 @@ export class ChapterRepairStreamRuntime {
     if (!novel || !chapter) {
       throw new Error("小说或章节不存在");
     }
+
+    if (chapter.proseLocked) throw new ChapterProseLockedError(chapter.id);
 
     const assembledContextPackage = await assembleChapterAuditContextPackage({
       assembler: this.deps.assembler,

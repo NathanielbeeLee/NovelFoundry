@@ -184,6 +184,10 @@ test("runDirectorStructuredOutlinePhase persists chapter detail after each compl
         resetDeletions.push(["chapter", input]);
         return { count: input.where.id.in.length };
       },
+      updateManyAndReturn: async (input) => {
+        resetDeletions.push(["chapter", input]);
+        return input.where.id.in.map((id) => ({ id }));
+      },
     },
     chapterSummary: { deleteMany: async (input) => resetDeletions.push(["chapterSummary", input]) },
     consistencyFact: { deleteMany: async (input) => resetDeletions.push(["consistencyFact", input]) },
@@ -398,7 +402,10 @@ test("runDirectorStructuredOutlinePhase resumes from the next incomplete chapter
     ];
   };
   prisma.$transaction = async (callback) => callback({
-    chapter: { updateMany: async () => ({ count: 2 }) },
+    chapter: {
+      updateMany: async () => ({ count: 2 }),
+      updateManyAndReturn: async (input) => input.where.id.in.map((id) => ({ id })),
+    },
     chapterSummary: { deleteMany: async () => ({ count: 0 }) },
     consistencyFact: { deleteMany: async () => ({ count: 0 }) },
     characterTimeline: { deleteMany: async () => ({ count: 0 }) },

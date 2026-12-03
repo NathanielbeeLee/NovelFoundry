@@ -77,7 +77,7 @@ function loadFixture({ estimate = 1000, savedTarget = 2, advanceMode = "full_boo
       return { retryCountUsed: 0, reviewExecuted: false, pass: true, score: {}, issues: [] };
     },
   };
-  return { ...modules, controlPolicy, coordinator, routes, prefetches, updates, runs, queries,
+  return { ...modules, controlPolicy, coordinator, routes, prefetches, updates, runs, queries, db, chapterRows,
     novelReads: () => novelReads, created: () => created };
 }
 
@@ -116,6 +116,58 @@ test("legacy resumed payload uses the same full book profile for planning, JIT a
   assert.equal(f.updates.at(-1).status, "succeeded");
   assert.equal(JSON.parse(f.updates.at(-1).payload).targetEndChapter, 1000);
   assert.ok(f.updates.every(({ endOrder }) => endOrder === undefined || endOrder === 2));
+});
+
+test("a locked chapter and a lock during generation preserve prose, advance the batch and survive resume", async () => {
+  const { ChapterProseLockedError } = require("../dist/services/novel/coreCrud/index.js");
+  const { decoratePipelineJob } = require("../dist/services/novel/pipelineJobState.js");
+  const f = loadFixture({ advanceMode: "auto_to_execution" });
+  f.chapterRows[0].proseLocked = true;
+  f.chapterRows.push({ id: "c3", order: 3, title: "第三章", content: "" });
+  const entered = [];
+  const executor = new f.executor.NovelPipelineExecutor({
+    async runPipelineChapter(novelId, chapterId, options) {
+      entered.push(chapterId);
+      if (chapterId === "c2") throw new ChapterProseLockedError(chapterId);
+      return f.coordinator.runPipelineChapter(novelId, chapterId, options);
+    },
+  });
+  await executor.execute("j1", "n1", { startOrder: 1, endOrder: 3, runMode: "polish", skipCompleted: false });
+  assert.deepEqual(entered, ["c2", "c3"]);
+  const final = decoratePipelineJob(f.updates.at(-1));
+  assert.equal(final.status, "succeeded");
+  assert.deepEqual(final.skippedLockedChapterOrders, [1, 2]);
+  assert.match(final.noticeSummary, /1、2/);
+  assert.equal(final.noticeCode, null);
+  assert.deepEqual(final.qualityAlertDetails, []);
+  const boundary = f.updates.find(update => update.completedCount === 2);
+  assert.deepEqual(JSON.parse(boundary.payload).skippedLockedChapterOrders, [1, 2]);
+  assert.equal(f.updates.findLast(update => update.completedCount !== undefined).completedCount, 3);
+
+  const originalFind = f.db.generationJob.findUnique;
+  f.db.generationJob.findUnique = async input => input.select.startedAt
+    ? { completedCount: 2, totalCount: 3, payload: boundary.payload } : originalFind(input);
+  f.chapterRows[0].proseLocked = false;
+  entered.length = 0;
+  await executor.execute("j1", "n1", { startOrder: 1, endOrder: 3, skipCompleted: false });
+  assert.deepEqual(entered, ["c3"]);
+  assert.deepEqual(decoratePipelineJob(f.updates.at(-1)).skippedLockedChapterOrders, [1, 2]);
+});
+
+test("an entirely locked batch has a successful processing result with no writer calls", async () => {
+  const f = loadFixture({ advanceMode: "auto_to_execution" });
+  for (const chapter of f.chapterRows) {
+    chapter.proseLocked = true;
+    chapter.content = "定稿";
+    chapter.generationState = "approved";
+  }
+  await new f.executor.NovelPipelineExecutor(f.coordinator).execute("j1", "n1", {
+    startOrder: 1, endOrder: 2, skipCompleted: true,
+  });
+  assert.deepEqual(f.runs, []);
+  assert.ok(f.queries[0].where.NOT.AND.some(filter => filter.proseLocked === false));
+  assert.equal(f.updates.at(-1).status, "succeeded");
+  assert.deepEqual(JSON.parse(f.updates.at(-1).payload).skippedLockedChapterOrders, [1, 2]);
 });
 
 for (const [label, estimate, targetEndChapter, expected] of [

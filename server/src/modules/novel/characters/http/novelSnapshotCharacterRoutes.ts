@@ -1,3 +1,4 @@
+import type { CharacterProfileImpactPreview } from "@novelfoundry/shared/types/novelCharacter";
 import type { Router } from "express";
 import type { ApiResponse } from "@novelfoundry/shared/types/api";
 import { z } from "zod";
@@ -19,6 +20,7 @@ interface RegisterNovelSnapshotCharacterRoutesInput {
   novelService: Pick<NovelApplicationServices,
     | "listCharacters"
     | "createCharacter"
+    | "previewCharacterProfileImpact"
     | "updateCharacter"
     | "deleteCharacter"
     | "listCharacterTimeline"
@@ -137,6 +139,25 @@ export function registerNovelSnapshotCharacterRoutes(
         if (forwardBusinessError(error, next)) {
           return;
         }
+        next(error);
+      }
+    },
+  );
+
+  const impactPreviewSchema = z.object({
+    expectedCharacterUpdatedAt: z.string().datetime({ offset: true }),
+    patch: updateCharacterSchema,
+    cursor: z.string().min(1).max(2048).optional(),
+  });
+  router.post(
+    "/:id/characters/:charId/impact-preview",
+    validate({ params: characterParamsSchema, body: impactPreviewSchema }),
+    async (req, res, next) => {
+      try {
+        const { id, charId } = req.params as z.infer<typeof characterParamsSchema>;
+        const data = await novelService.previewCharacterProfileImpact(id, charId, req.body);
+        res.status(200).json({ success: true, data } satisfies ApiResponse<CharacterProfileImpactPreview>);
+      } catch (error) {
         next(error);
       }
     },

@@ -235,6 +235,8 @@ export interface PipelinePayload extends LLMGenerateOptions {
   /** Book planning boundary; execution still respects startOrder/endOrder. */
   targetEndChapter?: number;
   artifactSyncMode?: ArtifactSyncMode;
+  skippedLockedChapterOrders?: number[];
+  lastProcessedChapterOrder?: number;
   qualityAlertDetails?: string[];
   replanAlertDetails?: string[];
   recoverableRepairDetails?: string[];

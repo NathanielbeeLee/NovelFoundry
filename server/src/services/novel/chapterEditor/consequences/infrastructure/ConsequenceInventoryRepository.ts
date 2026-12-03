@@ -78,7 +78,7 @@ export class ConsequenceInventoryRepository {
     for (const payoff of payoffs) add("payoffLedgerItem", payoff, `伏笔历史线索（待核对）：${payoff.title}`, JSON.stringify(payoff), undefined, "unverified");
     // Full saved prose and all queried revisions, including unseen tail bytes, bind freshness.
     const revision = consequenceDigest({ chapters, plans, volumePlans, snapshot, resources, payoffs, references, guards });
-    return { savedContent: current.content, references, guards, revision, limitations };
+    return { savedContent: current.content, proseLocked: current.proseLocked, references, guards, revision, limitations };
   }
 
   async verifyAndLock(novelId: string, chapterId: string, expected: ConsequenceInventory, tx: Database): Promise<void> {

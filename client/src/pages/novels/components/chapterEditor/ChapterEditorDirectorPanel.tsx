@@ -20,6 +20,7 @@ interface ChapterEditorDirectorPanelProps {
   currentTargetDescription: string;
   isGenerating: boolean;
   isApplying: boolean;
+  proseLocked?: boolean;
   applyBlocked?: boolean;
   acceptBlocked?: boolean;
   consequences?: CandidateConsequencesPanelProps;
@@ -54,6 +55,7 @@ export default function ChapterEditorDirectorPanel(props: ChapterEditorDirectorP
     currentTargetDescription,
     isGenerating,
     isApplying,
+    proseLocked = false,
     applyBlocked,
     onInstructionChange,
     onScopeChange,
@@ -127,6 +129,11 @@ export default function ChapterEditorDirectorPanel(props: ChapterEditorDirectorP
       </div>
 
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
+        {proseLocked ? (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50/90 p-3 text-xs leading-6 text-amber-900">
+            本章正文已锁定，当前为只读保护状态。如需发起或采纳 AI 修正，请先在顶部工具栏解除锁定。
+          </div>
+        ) : null}
         {isIdle ? (
           <>
             {isWorkspaceLoading ? (
@@ -160,7 +167,7 @@ export default function ChapterEditorDirectorPanel(props: ChapterEditorDirectorP
                       : "AI 暂未生成推荐任务，你可以直接告诉 AI 你的修改想法。"}
                   </div>
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <Button size="sm" onClick={onRunRecommended} disabled={!recommendedTask || isGenerating}>
+                    <Button size="sm" onClick={onRunRecommended} disabled={proseLocked || !recommendedTask || isGenerating}>
                       {isGenerating ? "处理中..." : "直接处理推荐任务"}
                     </Button>
                   </div>
@@ -181,7 +188,7 @@ export default function ChapterEditorDirectorPanel(props: ChapterEditorDirectorP
                   <Button
                     size="sm"
                     onClick={onRunSelectedDiagnostic}
-                    disabled={selectedDiagnosticCard.recommendedScope === "selection" && !canRunSelectionRevision}
+                    disabled={proseLocked || (selectedDiagnosticCard.recommendedScope === "selection" && !canRunSelectionRevision)}
                   >
                     直接用 AI 处理这张问题卡
                   </Button>
@@ -220,7 +227,7 @@ export default function ChapterEditorDirectorPanel(props: ChapterEditorDirectorP
                     <Button
                       size="sm"
                       onClick={onRunFreeform}
-                      disabled={isGenerating || revisionInstruction.trim().length === 0 || (revisionScope === "selection" && !canRunSelectionRevision)}
+                      disabled={proseLocked || isGenerating || revisionInstruction.trim().length === 0 || (revisionScope === "selection" && !canRunSelectionRevision)}
                     >
                       {isGenerating ? "生成中..." : "发起 AI 修正"}
                     </Button>

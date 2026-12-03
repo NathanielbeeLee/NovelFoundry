@@ -358,3 +358,23 @@ export interface CharacterTimeline {
   createdAt: string;
   updatedAt: string;
 }
+
+export interface CharacterProfileImpactFinding {
+  chapterId: string;
+  chapterOrder: number;
+  chapterTitle: string;
+  chapterUpdatedAt: string;
+  /** UTF-16 offsets into the exact saved text, before editor line-ending normalization. */
+  from: number;
+  to: number;
+  quote: string;
+  reason: string;
+}
+
+export interface CharacterProfileImpactPreview {
+  characterId: string;
+  profileRevision: string;
+  scannedChapters: number;
+  findings: CharacterProfileImpactFinding[];
+  nextCursor: string | null;
+}

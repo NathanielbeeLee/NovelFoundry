@@ -4,6 +4,7 @@ import type {
 } from "@novelfoundry/shared/types/novel";
 import type { SSEFrame } from "@novelfoundry/shared/types/api";
 import { useEffect, useRef } from "react";
+import { Lock } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -155,6 +156,11 @@ export default function ChapterExecutionResultPanel(props: ChapterExecutionResul
                   </Badge>
                   <Badge variant="outline">{chapterLabel}</Badge>
                   <Badge variant="outline">当前展示 {contentPanelWordCount} 字</Badge>
+                  {selectedChapter.proseLocked ? (
+                    <Badge variant="secondary" className="gap-1">
+                      <Lock className="h-3 w-3" />正文已锁定
+                    </Badge>
+                  ) : null}
                 </div>
                 <div>
                   <div className="text-base font-semibold text-foreground">{chapterTitle}</div>
@@ -179,7 +185,7 @@ export default function ChapterExecutionResultPanel(props: ChapterExecutionResul
                     查看建议
                   </Button>
                 ) : null}
-                {(needsConfirmationPrompt || needsRepairPrompt) ? (
+                {(needsConfirmationPrompt || needsRepairPrompt) && !selectedChapter.proseLocked ? (
                   <Button
                     size="sm"
                     variant="secondary"

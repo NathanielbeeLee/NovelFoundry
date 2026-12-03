@@ -1,4 +1,5 @@
 import type { ChapterEditorConsequenceAdoptRequest, ChapterEditorConsequenceReport, ChapterEditorConsequenceRequest } from "@novelfoundry/shared/types/novel";
+import { ChapterProseLockedError } from "../../../coreCrud/ChapterProseLock";
 import { AppError } from "../../../../../middleware/errorHandler";
 import { prepareStructuredPromptExecution, runPreparedStructuredPrompt } from "../../../../../prompting/core/promptRunner";
 import { chapterEditorConsequencesPrompt } from "../../../../../prompting/prompts/novel/chapterEditor/consequences.prompts";
@@ -53,6 +54,7 @@ export class ChapterEditorConsequenceService {
     const { receipt, ...input } = request;
     const content = assertConsequenceRange(input);
     const inventory = await this.inventory.load(novelId, chapterId);
+    if (inventory.proseLocked) throw new ChapterProseLockedError(chapterId);
     const binding = consequenceBinding(novelId, chapterId, input, inventory.revision);
     this.receipts.verify(receipt, binding);
     // Configuration is re-prepared without model invocation; never run a fresh unbound assessment.

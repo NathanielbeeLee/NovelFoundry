@@ -324,6 +324,7 @@ export async function syncAutoDirectorChapterBatchCheckpoint(input: {
       id: true,
       order: true,
       content: true,
+      proseLocked: true,
       generationState: true,
       chapterStatus: true,
     },

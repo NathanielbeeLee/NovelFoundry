@@ -2,6 +2,7 @@ import type { SSEFrame } from "@novelfoundry/shared/types/api";
 import type { ChapterRuntimePackage } from "@novelfoundry/shared/types/chapterRuntime";
 import type { AuditReport, Chapter, StoryStateSnapshot } from "@novelfoundry/shared/types/novel";
 import { Link } from "react-router-dom";
+import { Lock } from "lucide-react";
 import AiButton from "@/components/common/AiButton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -152,6 +153,14 @@ function resolvePrimaryAction(params: {
   }
 
   if (!selectedChapter.content?.trim() || selectedChapter.chapterStatus === "pending_generation") {
+    if (selectedChapter.proseLocked) {
+      return {
+        label: "打开章节编辑器",
+        reason: "本章正文已锁定，AI 写入与自动流水线会跳过此章。如需重新生成，请先在编辑器解除锁定。",
+        variant: "default",
+        href: `/novels/${novelId}/chapters/${selectedChapter.id}`,
+      };
+    }
     return {
       label: isSelectedChapterStreaming ? "正在写本章..." : "写本章",
       reason: "准备信息已经够用了，现在最值得做的是直接生成这一章的正文。",
@@ -223,6 +232,7 @@ export default function ChapterExecutionActionPanel(props: ChapterExecutionActio
 
   const isSelectedChapterStreaming = Boolean(selectedChapter && isStreaming && streamingChapterId === selectedChapter.id);
   const isSelectedChapterRepairing = Boolean(selectedChapter && isRepairingChapter && repairStreamingChapterId === selectedChapter.id);
+  const isProseLocked = Boolean(selectedChapter?.proseLocked);
   const isExecutionContractPending = isGeneratingTaskSheet || isGeneratingSceneCards;
   const runtimePackage = chapterRuntimePackage?.chapterId === selectedChapter?.id ? chapterRuntimePackage : null;
   const displayedStatus = selectedChapter ? resolveDisplayedChapterStatus(selectedChapter) : undefined;
@@ -290,6 +300,11 @@ export default function ChapterExecutionActionPanel(props: ChapterExecutionActio
             <div className="mt-2 flex flex-wrap gap-1.5">
               <Badge variant="secondary">{chapterStatusLabel(displayedStatus ?? selectedChapter.chapterStatus)}</Badge>
               <Badge variant="outline">{chapterSuggestedActionLabel(selectedChapter)}</Badge>
+              {isProseLocked ? (
+                <Badge variant="secondary" className="gap-1">
+                  <Lock className="h-3 w-3" />正文已锁定
+                </Badge>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -319,7 +334,7 @@ export default function ChapterExecutionActionPanel(props: ChapterExecutionActio
               </AiButton>
             ) : null}
             {showQuickRepairAction ? (
-              <AiButton className="w-full" variant="secondary" onClick={onAutoRepair} disabled={!selectedChapter || isSelectedChapterRepairing}>
+              <AiButton className="w-full" variant="secondary" onClick={onAutoRepair} disabled={!selectedChapter || isProseLocked || isSelectedChapterRepairing}>
                 {isSelectedChapterRepairing && repairActionKind === "autoRepair" ? "正在自动修复..." : "自动修复问题"}
               </AiButton>
             ) : null}
@@ -373,29 +388,34 @@ export default function ChapterExecutionActionPanel(props: ChapterExecutionActio
           <summary className="cursor-pointer list-none text-sm font-semibold text-foreground">
             润色增强
           </summary>
+          {isProseLocked ? (
+            <div className="mt-2 text-xs leading-5 text-amber-800">
+              当前章节正文已锁定，请先在章节编辑器解除锁定后再执行重写或润色。
+            </div>
+          ) : null}
           <div className="mt-3 grid gap-2">
-            <AiButton size="sm" variant="outline" onClick={onRewriteChapter} disabled={!hasCharacters || !selectedChapter || isSelectedChapterStreaming}>
+            <AiButton size="sm" variant="outline" onClick={onRewriteChapter} disabled={isProseLocked || !hasCharacters || !selectedChapter || isSelectedChapterStreaming}>
               {isSelectedChapterStreaming && generationActionKind === "rewrite" ? "正在重写本章..." : "重写本章"}
             </AiButton>
-            <AiButton size="sm" variant="outline" onClick={onExpandChapter} disabled={!selectedChapter || isSelectedChapterRepairing}>
+            <AiButton size="sm" variant="outline" onClick={onExpandChapter} disabled={isProseLocked || !selectedChapter || isSelectedChapterRepairing}>
               {isSelectedChapterRepairing && repairActionKind === "expand" ? "正在扩写本章..." : "扩写本章"}
             </AiButton>
-            <AiButton size="sm" variant="outline" onClick={onCompressChapter} disabled={!selectedChapter || isSelectedChapterRepairing}>
+            <AiButton size="sm" variant="outline" onClick={onCompressChapter} disabled={isProseLocked || !selectedChapter || isSelectedChapterRepairing}>
               {isSelectedChapterRepairing && repairActionKind === "compress" ? "正在压缩本章..." : "压缩本章"}
             </AiButton>
-            <AiButton size="sm" variant="outline" onClick={onStrengthenConflict} disabled={!selectedChapter || isSelectedChapterRepairing}>
+            <AiButton size="sm" variant="outline" onClick={onStrengthenConflict} disabled={isProseLocked || !selectedChapter || isSelectedChapterRepairing}>
               {isSelectedChapterRepairing && repairActionKind === "strengthenConflict" ? "正在强化冲突..." : "强化冲突"}
             </AiButton>
-            <AiButton size="sm" variant="outline" onClick={onEnhanceEmotion} disabled={!selectedChapter || isSelectedChapterRepairing}>
+            <AiButton size="sm" variant="outline" onClick={onEnhanceEmotion} disabled={isProseLocked || !selectedChapter || isSelectedChapterRepairing}>
               {isSelectedChapterRepairing && repairActionKind === "enhanceEmotion" ? "正在增强情绪..." : "增强情绪"}
             </AiButton>
-            <AiButton size="sm" variant="outline" onClick={onUnifyStyle} disabled={!selectedChapter || isSelectedChapterRepairing}>
+            <AiButton size="sm" variant="outline" onClick={onUnifyStyle} disabled={isProseLocked || !selectedChapter || isSelectedChapterRepairing}>
               {isSelectedChapterRepairing && repairActionKind === "unifyStyle" ? "正在统一文风..." : "统一文风"}
             </AiButton>
-            <AiButton size="sm" variant="outline" onClick={onAddDialogue} disabled={!selectedChapter || isSelectedChapterRepairing}>
+            <AiButton size="sm" variant="outline" onClick={onAddDialogue} disabled={isProseLocked || !selectedChapter || isSelectedChapterRepairing}>
               {isSelectedChapterRepairing && repairActionKind === "addDialogue" ? "正在增加对话..." : "增加对话"}
             </AiButton>
-            <AiButton size="sm" variant="outline" onClick={onAddDescription} disabled={!selectedChapter || isSelectedChapterRepairing}>
+            <AiButton size="sm" variant="outline" onClick={onAddDescription} disabled={isProseLocked || !selectedChapter || isSelectedChapterRepairing}>
               {isSelectedChapterRepairing && repairActionKind === "addDescription" ? "正在增加描写..." : "增加描写"}
             </AiButton>
           </div>

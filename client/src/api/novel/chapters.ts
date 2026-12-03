@@ -102,6 +102,19 @@ export async function deleteNovelChapter(id: string, chapterId: string) {
   return data;
 }
 
+export async function setChapterProseLock(
+  id: string,
+  chapterId: string,
+  payload: { proseLocked: boolean; expectedContent: string | null },
+) {
+  const { data } = await apiClient.put<ApiResponse<Chapter>>(
+    `/novels/${id}/chapters/${chapterId}/prose-lock`,
+    payload,
+    { silentErrorStatuses: [409] },
+  );
+  return data;
+}
+
 export async function getChapterTraces(novelId: string, chapterId: string) {
   const { data } = await apiClient.get<ApiResponse<import("@novelfoundry/shared/types/agent").AgentRun[]>>(
     `/novels/${novelId}/chapters/${chapterId}/traces`,
@@ -171,4 +184,9 @@ export function getChapterSaveConflict(error: unknown): ChapterSaveConflict | nu
     && typeof conflict.chapterId === "string"
     && (typeof conflict.currentContent === "string" || conflict.currentContent === null)
     && typeof conflict.updatedAt === "string" ? conflict : null;
+}
+
+export function isChapterProseLockedError(error: unknown): boolean {
+  const failure = error as { status?: number; details?: { data?: { code?: unknown } } } | null;
+  return failure?.status === 409 && failure?.details?.data?.code === "CHAPTER_PROSE_LOCKED";
 }

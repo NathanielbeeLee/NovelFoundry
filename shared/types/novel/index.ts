@@ -19,6 +19,8 @@ export type {
   CharacterVisibleProfileFields,
   CharacterVisibleProfileSuggestion,
   CharacterRelation,
+  CharacterProfileImpactFinding,
+  CharacterProfileImpactPreview,
   CharacterTimeline,
   CharacterWorldFocusHints,
   SupplementalCharacterApplyResult,

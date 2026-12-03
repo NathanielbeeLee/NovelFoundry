@@ -66,10 +66,10 @@ test("receipts fail on expiry, eviction, another worker and changed prepared con
   assert.throws(() => store.verify(recent.receipt, "recent"), /凭证已过期/);
 });
 
-function harness() {
+function harness(proseLocked = false) {
   let revision = "revision", preparedIdentity = "prepared";
   const calls = { writes: 0, snapshots: 0, model: 0, locks: 0 };
-  const inventory = { load: async () => ({ savedContent: "已保存正文", references, guards: [], revision }),
+  const inventory = { load: async () => ({ savedContent: "已保存正文", proseLocked, references, guards: [], revision }),
     verifyAndLock: async (_book, _chapter, expected, tx) => { assert.equal(tx, "transaction"); calls.locks++; if (expected.revision !== revision) throw new Error("dependency changed inside transaction"); } };
   const core = { createNovelSnapshot: async () => { calls.snapshots++; }, updateChapter: async (_book, _chapter, write) => {
     assert.equal(write.expectedContent, "已保存正文");
@@ -89,6 +89,13 @@ test("preview is advisory and writes no snapshots, prose or canonical state; ado
   assert.equal(result.content, "她把钥匙留在桌上。\n\n她拿走钥匙。");
   assert.deepEqual(h.calls, { writes: 1, snapshots: 1, model: 1, locks: 1 });
   await assert.rejects(() => h.service.adopt("book", "chapter", { ...input(), receipt: report.receipt }), /凭证已过期/);
+});
+
+test("a locked chapter can preview consequences but cannot adopt a candidate", async () => {
+  const h = harness(true);
+  const report = await h.service.preview("book", "chapter", input());
+  await assert.rejects(h.service.adopt("book", "chapter", { ...input(), receipt: report.receipt }), { code: "CHAPTER_PROSE_LOCKED" });
+  assert.deepEqual(h.calls, { writes: 0, snapshots: 0, model: 1, locks: 0 });
 });
 
 test("changed source, candidate, range, dependency or model cannot authorize stale adoption", async () => {

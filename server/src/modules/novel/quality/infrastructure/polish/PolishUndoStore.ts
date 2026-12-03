@@ -1,3 +1,4 @@
+import { ChapterProseLockedError } from "../../../../../services/novel/coreCrud/ChapterProseLock";
 import { polishRelations } from "../../domain/polish/PolishRelations";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../../../../db/prisma";
@@ -67,8 +68,9 @@ export async function undoJournal(input: { novelId: string; revisionId: string; 
     if (revision.status === "undone") return { chapterId: revision.chapterId, status: "undone", artifactRefreshStatus: "queued" };
     if (revision.afterRawHash !== input.expectedAfterHash || !["applied", "failed"].includes(revision.status)) undoConflict("content_changed");
     const chapter = await tx.chapter.findFirst({ where: { id: revision.chapterId, novelId: input.novelId } });
+    if (chapter?.proseLocked) throw new ChapterProseLockedError(chapter.id);
     if (!chapter || chapter.content !== revision.afterContent) undoConflict("content_changed");
-    const lock = await tx.chapter.updateMany({ where: { id: chapter.id, content: chapter.content, updatedAt: chapter.updatedAt }, data: { updatedAt: chapter.updatedAt } });
+    const lock = await tx.chapter.updateMany({ where: { id: chapter.id, content: chapter.content, updatedAt: chapter.updatedAt, proseLocked: false }, data: { updatedAt: chapter.updatedAt } });
     if (lock.count !== 1) undoConflict("content_changed");
     const changes = revision.mutations as JournalChange[];
     const expectedImage = await snapshotPolishImage(tx, input.novelId);

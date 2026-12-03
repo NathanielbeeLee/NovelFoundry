@@ -45,6 +45,7 @@ import {
 } from "./novelDirectorAutoExecutionJobRuntime";
 import { stopAutoExecutionAtTokenBudgetBoundary } from "./novelDirectorAutoExecutionTokenBudgetRuntime";
 import { recordAutoExecutionFailureBudget } from "./novelDirectorAutoExecutionRepairBudget";
+import { parsePipelinePayload } from "../../pipelineJobState";
 
 export class NovelDirectorAutoExecutionRuntime {
   constructor(private readonly deps: NovelDirectorAutoExecutionRuntimeDeps) {}
@@ -347,7 +348,18 @@ export class NovelDirectorAutoExecutionRuntime {
           });
         }
 
-        if (job.status === "succeeded" && job.noticeSummary?.trim()) {
+        const parsedJobPayload = parsePipelinePayload(job.payload);
+        const hasActionablePipelineAlert = Boolean(
+          job.noticeCode
+          || (parsedJobPayload.qualityAlertDetails?.length ?? 0) > 0
+          || (parsedJobPayload.recoverableRepairDetails?.length ?? 0) > 0
+          || (parsedJobPayload.replanAlertDetails?.length ?? 0) > 0,
+        );
+        const isPureLockedSkipNotice = Boolean(
+          !hasActionablePipelineAlert
+          && (parsedJobPayload.skippedLockedChapterOrders?.length ?? 0) > 0,
+        );
+        if (job.status === "succeeded" && job.noticeSummary?.trim() && !isPureLockedSkipNotice) {
           const qualityIssueChapter = await resolveAutoExecutionQualityIssueChapter(this.deps, input.novelId, job);
           const noticeAction = await resolveQualityRepairNoticeAction(this.deps, {
             taskId: input.taskId,

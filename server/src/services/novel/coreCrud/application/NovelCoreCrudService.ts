@@ -308,6 +308,32 @@ export class NovelCoreCrudService extends NovelListQueryService {
     }
   }
 
+  private async syncChapterMetadataIndexes(novelId: string, chapter: Chapter): Promise<void> {
+    try {
+      await runWithChapterSource({
+        novelId,
+        chapterId: chapter.id,
+        contentHash: buildContentHash(chapter.content ?? ""),
+        expectedUpdatedAt: chapter.updatedAt,
+      }, async () => {
+        const { queueChapterProjectionIndexes } = await import("../../artifacts/manualSave");
+        await queueChapterProjectionIndexes();
+      });
+    } catch (error) {
+      console.warn("[chapter-prose-lock] lock persisted; metadata index refresh failed", {
+        novelId,
+        chapterId: chapter.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  async setChapterProseLock(novelId: string, chapterId: string, input: { proseLocked: boolean; expectedContent: string | null }) {
+    const chapter = await persistChapterUpdate(prisma, novelId, chapterId, input);
+    await this.syncChapterMetadataIndexes(novelId, chapter);
+    return chapter;
+  }
+
   async updateChapter(novelId: string, chapterId: string, input: import("../../novelCoreShared").ChapterUpdateInput) {
     const chapter = await persistChapterUpdate(prisma, novelId, chapterId, input);
 

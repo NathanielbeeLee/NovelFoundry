@@ -87,6 +87,10 @@ export class NovelCoreService {
     return this.crudService.createChapter(novelId, input);
   }
 
+  setChapterProseLock(...args: Parameters<NovelCoreCrudService["setChapterProseLock"]>) {
+    return this.crudService.setChapterProseLock(...args);
+  }
+
   async updateChapter(novelId: string, chapterId: string, input: import("./novelCoreShared").ChapterUpdateInput) {
     return this.crudService.updateChapter(novelId, chapterId, input);
   }

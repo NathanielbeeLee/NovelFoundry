@@ -205,9 +205,9 @@ test("restart_current_step from structured cascades chapter and pipeline reset i
   };
   prisma.$transaction = async (callback) => callback({
     chapter: {
-      updateMany: async (input) => {
+      updateManyAndReturn: async (input) => {
         chapterUpdates.push(input);
-        return { count: input.where.id.in.length };
+        return input.where.id.in.map((id) => ({ id }));
       },
     },
     chapterSummary: { deleteMany: async (input) => deletions.push(["chapterSummary", input]) },
@@ -382,9 +382,9 @@ test("restart_current_step clears chapter body only inside the requested executi
   ];
   prisma.$transaction = async (callback) => callback({
     chapter: {
-      updateMany: async (input) => {
+      updateManyAndReturn: async (input) => {
         updates.push(input);
-        return { count: input.where.id.in.length };
+        return input.where.id.in.map((id) => ({ id }));
       },
     },
     chapterSummary: { deleteMany: async (input) => deletions.push(["chapterSummary", input]) },
@@ -457,9 +457,9 @@ test("downstream reset never wipes chapters that already have written content", 
   ];
   prisma.$transaction = async (callback) => callback({
     chapter: {
-      updateMany: async (input) => {
+      updateManyAndReturn: async (input) => {
         updates.push(input);
-        return { count: input.where.id.in.length };
+        return input.where.id.in.map((id) => ({ id }));
       },
     },
     chapterSummary: { deleteMany: async (input) => deletions.push(["chapterSummary", input]) },

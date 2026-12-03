@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { ChapterProseLockedError } from "../ChapterProseLock";
 import { AppError } from "../../../../middleware/errorHandler";
 import { lockProjectionSourceRow } from "../../../../modules/novel/quality/sourceRowLock";
 
@@ -10,10 +11,11 @@ export async function deleteEmptyManualChapter(
     if (await lockProjectionSourceRow(tx, "chapter", chapterId, novelId) !== 1) throw new AppError("章节不存在。", 404);
     const chapter = await tx.chapter.findFirst({
       where: { id: chapterId, novelId },
-      select: { content: true, generationState: true, chapterStatus: true, expectation: true,
+      select: { proseLocked: true, content: true, generationState: true, chapterStatus: true, expectation: true,
         taskSheet: true, sceneCards: true, repairHistory: true, riskFlags: true },
     });
     if (!chapter) throw new AppError("章节不存在。", 404);
+    if (chapter.proseLocked) throw new ChapterProseLockedError(chapterId);
     const removable = chapter.generationState === "planned"
       && (chapter.chapterStatus ?? "unplanned") === "unplanned"
       && !chapter.content?.trim() && !chapter.expectation?.trim() && !chapter.taskSheet?.trim()

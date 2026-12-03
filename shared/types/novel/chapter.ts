@@ -10,6 +10,7 @@ export interface Chapter {
   id: string;
   title: string;
   content?: string | null;
+  proseLocked?: boolean;
   order: number;
   generationState?: ChapterGenerationState;
   chapterStatus?: ChapterStatus | null;

@@ -283,12 +283,19 @@ export function registerNovelProductionRoutes(input: RegisterNovelProductionRout
     validate({ params: idParamsSchema }),
     async (req, res, next) => {
       try {
+        if (process.env.NODE_ENV === "production") {
+          res.status(403).json({
+            success: false,
+            error: "生产环境不允许执行开发环境章节批量重置。",
+          } satisfies ApiResponse<null>);
+          return;
+        }
         const { id } = req.params as z.infer<typeof idParamsSchema>;
 
         // 1. 找出所有章节 id 和 order
         const chapters = await prisma.chapter.findMany({
           where: { novelId: id },
-          select: { id: true, order: true },
+          select: { id: true },
         });
         if (chapters.length === 0) {
           res.status(200).json({
@@ -299,12 +306,13 @@ export function registerNovelProductionRoutes(input: RegisterNovelProductionRout
           return;
         }
         const chapterIds = chapters.map((c) => c.id);
-        const orders = chapters.map((c) => c.order);
+
 
         // 2. 事务内清除章节本体数据
-        await prisma.$transaction(async (tx) => {
-          await tx.chapter.updateMany({
-            where: { id: { in: chapterIds } },
+        const resetCount = await prisma.$transaction(async (tx) => {
+          const cleared = await tx.chapter.updateManyAndReturn({
+            where: { id: { in: chapterIds }, proseLocked: false },
+            select: { id: true, order: true },
             data: {
               content: "",
               generationState: "planned",
@@ -319,33 +327,36 @@ export function registerNovelProductionRoutes(input: RegisterNovelProductionRout
               expectation: null,
             },
           });
-          await tx.chapterSummary.deleteMany({ where: { novelId: id, chapterId: { in: chapterIds } } });
-          await tx.consistencyFact.deleteMany({ where: { novelId: id, chapterId: { in: chapterIds } } });
-          await tx.characterTimeline.deleteMany({ where: { novelId: id, chapterId: { in: chapterIds } } });
-          await tx.characterCandidate.deleteMany({ where: { novelId: id, sourceChapterId: { in: chapterIds } } });
-          await tx.characterFactionTrack.deleteMany({ where: { novelId: id, chapterId: { in: chapterIds } } });
-          await tx.characterRelationStage.deleteMany({ where: { novelId: id, chapterId: { in: chapterIds } } });
-          await tx.qualityReport.deleteMany({ where: { novelId: id, chapterId: { in: chapterIds } } });
-          await tx.auditReport.deleteMany({ where: { novelId: id, chapterId: { in: chapterIds } } });
-          await tx.stateChangeProposal.deleteMany({ where: { novelId: id, chapterId: { in: chapterIds } } });
-          await tx.openConflict.deleteMany({ where: { novelId: id, chapterId: { in: chapterIds } } });
-          await tx.storyStateSnapshot.deleteMany({ where: { novelId: id, sourceChapterId: { in: chapterIds } } });
-        });
-
-        // 3. 事务外清除事实账本（按 order 范围）
-        if (orders.length > 0) {
-          await prisma.novelFactEntry.deleteMany({
-            where: {
-              novelId: id,
-              chapterOrder: { in: orders },
-            },
+          const clearedIds = cleared.map((chapter) => chapter.id);
+          await tx.chapterSummary.deleteMany({ where: { novelId: id, chapterId: { in: clearedIds } } });
+          await tx.consistencyFact.deleteMany({ where: { novelId: id, chapterId: { in: clearedIds } } });
+          await tx.characterTimeline.deleteMany({ where: { novelId: id, chapterId: { in: clearedIds } } });
+          await tx.characterCandidate.deleteMany({ where: { novelId: id, sourceChapterId: { in: clearedIds } } });
+          await tx.characterFactionTrack.deleteMany({ where: { novelId: id, chapterId: { in: clearedIds } } });
+          await tx.characterRelationStage.deleteMany({ where: { novelId: id, chapterId: { in: clearedIds } } });
+          await tx.qualityReport.deleteMany({ where: { novelId: id, chapterId: { in: clearedIds } } });
+          await tx.auditReport.deleteMany({ where: { novelId: id, chapterId: { in: clearedIds } } });
+          await tx.stateChangeProposal.deleteMany({ where: { novelId: id, chapterId: { in: clearedIds } } });
+          await tx.openConflict.deleteMany({ where: { novelId: id, chapterId: { in: clearedIds } } });
+          await tx.storyStateSnapshot.deleteMany({ where: { novelId: id, sourceChapterId: { in: clearedIds } } });
+          const retainedLocked = await tx.chapter.findMany({
+            where: { novelId: id, id: { notIn: clearedIds } },
+            select: { order: true },
           });
-        }
+          const protectedOrders = new Set(retainedLocked.map((chapter) => chapter.order));
+          const safeClearedOrders = cleared
+            .map((chapter) => chapter.order)
+            .filter((order) => !protectedOrders.has(order));
+          if (safeClearedOrders.length > 0) {
+            await tx.novelFactEntry.deleteMany({ where: { novelId: id, chapterOrder: { in: safeClearedOrders } } });
+          }
+          return cleared.length;
+        });
 
         res.status(200).json({
           success: true,
-          data: { resetCount: chapters.length },
-          message: `Reset ${chapters.length} chapters.`,
+          data: { resetCount },
+          message: `Reset ${resetCount} chapters.`,
         } satisfies ApiResponse<{ resetCount: number }>);
       } catch (error) {
         next(error);

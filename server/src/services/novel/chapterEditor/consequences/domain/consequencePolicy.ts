@@ -10,6 +10,7 @@ export interface ConsequenceRevisionGuard {
 }
 export interface ConsequenceInventory {
   savedContent: string | null;
+  proseLocked: boolean;
   references: ConsequenceReference[];
   guards: ConsequenceRevisionGuard[];
   revision: string;

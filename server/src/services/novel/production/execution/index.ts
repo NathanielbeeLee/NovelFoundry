@@ -1,3 +1,4 @@
+import { ChapterProseLockedError } from "../../coreCrud";
 import { isChapterEmptyContentError } from "../../runtime/chapterEmptyContentError";
 import type { PipelineRuntimeHooks, PipelineRuntimeInput, PipelineRuntimeResult } from "../../runtime/chapterRuntimePipeline";
 
@@ -25,5 +26,19 @@ export async function executeChapterWithRetryBudget(input: {
       await input.hooks.onCheckCancelled?.();
       emptyRetries += 1;
     }
+  }
+}
+
+/** A lock observed at selection or atomically during persistence has the same outcome. */
+export async function runUnlessChapterLocked<T>(
+  chapter: { id: string; proseLocked: boolean },
+  run: () => Promise<T>,
+): Promise<T | null> {
+  if (chapter.proseLocked) return null;
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof ChapterProseLockedError && error.chapterId === chapter.id) return null;
+    throw error;
   }
 }

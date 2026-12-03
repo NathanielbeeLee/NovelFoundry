@@ -20,7 +20,14 @@ export function stableJson(value: unknown): string {
   return JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item)
     ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
 }
-export function rowJson(row: StoredRow): string { return stableJson(row); }
+export function rowJson(row: StoredRow): string {
+  // Unlocked chapters retain the serialized shape used by pre-lock undo journals.
+  if (row.proseLocked === false) {
+    const { proseLocked, ...legacyShape } = row;
+    return stableJson(legacyShape);
+  }
+  return stableJson(row);
+}
 export function modelFor(entity: string) {
   return Prisma.dmmf.datamodel.models.find((model) => model.name[0].toLowerCase() + model.name.slice(1) === entity);
 }

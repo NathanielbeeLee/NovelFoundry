@@ -1,3 +1,4 @@
+import { previewCharacterProfileImpact } from "../../characterProfile/impact";
 import { NovelCoreService } from "../../NovelCoreService";
 import { CharacterPreparationService } from "../../characterPrep/CharacterPreparationService";
 import { CharacterDynamicsService } from "../../dynamics/CharacterDynamicsService";
@@ -17,6 +18,10 @@ export class NovelCharacterApplication extends NovelApplicationContext {
     const created = await this.core.createCharacter(...args);
     await this.characterDynamicsService.rebuildDynamics(novelId, { sourceType: "rebuild_projection" }).catch(() => null);
     return created;
+  }
+
+  previewCharacterProfileImpact(...args: Parameters<typeof previewCharacterProfileImpact>) {
+    return previewCharacterProfileImpact(...args);
   }
 
   async updateCharacter(...args: Parameters<NovelCoreService["updateCharacter"]>) {

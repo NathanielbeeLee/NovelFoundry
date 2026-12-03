@@ -75,7 +75,7 @@ const service = new PolishRevisionService();
 
 function reset() {
   tables = {}; failWrite = null; backupHook = null; backupCalls = 0;
-  rows("chapter").push({ id: "c1", novelId: "n1", content: "润色前", title: "第一章", order: 1, chapterStatus: "completed", generationState: "approved", updatedAt: new Date("2026-09-10T00:00:00Z") }, { id: "c2", novelId: "n1", content: "其他章节", order: 2, chapterStatus: "completed" });
+  rows("chapter").push({ id: "c1", novelId: "n1", proseLocked: false, content: "润色前", title: "第一章", order: 1, chapterStatus: "completed", generationState: "approved", updatedAt: new Date("2026-09-10T00:00:00Z") }, { id: "c2", novelId: "n1", proseLocked: false, content: "其他章节", order: 2, chapterStatus: "completed" });
   rows("character").push({ id: "hero", novelId: "n1", currentState: "旧状态" });
   rows("chapterSummary").push({ id: "summary", novelId: "n1", chapterId: "c1", summary: "旧摘要", sourceContentHash: buildContentHash("润色前") });
 }

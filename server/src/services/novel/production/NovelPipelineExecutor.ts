@@ -1,7 +1,6 @@
 import { withPolishRevision } from "../../../modules/novel/quality/application/polish";
-import { ensurePipelineRoute } from "./planning";
-import { executeChapterWithRetryBudget } from "./execution";
-import type { Prisma } from "@prisma/client";
+import { buildSkipCompletedChapterWhere, ensurePipelineRoute, isChapterCompletedForSkip } from "./planning";
+import { executeChapterWithRetryBudget, runUnlessChapterLocked } from "./execution";
 import { prisma } from "../../../db/prisma";
 import { novelEventBus } from "../../../events";
 import { runWithLlmUsageTracking } from "../../../llm/usageTracking";
@@ -28,41 +27,12 @@ import {
 } from "../pipelineJobState";
 
 const PIPELINE_HEARTBEAT_INTERVAL_MS = 15000;
-const TERMINAL_CONTINUE_QUALITY_LOOP_RISK_FLAG_FRAGMENT = '"terminalAction":"defer_and_continue"';
-const REPLAN_REQUIRED_QUALITY_LOOP_RISK_FLAG_FRAGMENT = '"rootCauseCode":"replan_required"';
-const REPLAN_ACTION_QUALITY_LOOP_RISK_FLAG_FRAGMENT = '"recommendedAction":"replan"';
-
 function clampPipelineMaxRetries(value: number | null | undefined): number {
   return Math.max(0, Math.min(value ?? 1, 1));
 }
 
 function buildEmptyChapterDetail(chapter: { order: number; title: string }): string {
   return `第${chapter.order}章「${chapter.title}」正文生成失败：模型连续未返回可保存正文，已暂停继续。`;
-}
-
-function buildSkipCompletedChapterWhere(): Prisma.ChapterWhereInput {
-  return {
-    NOT: {
-      AND: [
-        { content: { not: null } },
-        { content: { not: "" } },
-        {
-          OR: [
-            { generationState: { in: ["approved", "published"] } },
-            { chapterStatus: "completed" },
-            {
-              AND: [
-                { riskFlags: { not: null } },
-                { riskFlags: { contains: TERMINAL_CONTINUE_QUALITY_LOOP_RISK_FLAG_FRAGMENT } },
-                { riskFlags: { not: { contains: REPLAN_REQUIRED_QUALITY_LOOP_RISK_FLAG_FRAGMENT } } },
-                { riskFlags: { not: { contains: REPLAN_ACTION_QUALITY_LOOP_RISK_FLAG_FRAGMENT } } },
-              ],
-            },
-          ],
-        },
-      ],
-    },
-  };
 }
 
 async function consumeProfessionalHandoffAtChapterBoundary(
@@ -179,6 +149,7 @@ export class NovelPipelineExecutor {
     const persistedPayload = this.parsePipelinePayload(existingJob?.payload);
     const maxRetries = clampPipelineMaxRetries(persistedPayload.maxRetries ?? options.maxRetries);
     const qualityThreshold = persistedPayload.qualityThreshold ?? options.qualityThreshold ?? 75;
+    const skippedLockedChapterOrders = persistedPayload.skippedLockedChapterOrders ?? [];
     const runtimePayload: PipelinePayload = {
       provider: persistedPayload.provider ?? options.provider ?? "deepseek",
       model: persistedPayload.model ?? options.model ?? "",
@@ -193,6 +164,8 @@ export class NovelPipelineExecutor {
       skipCompleted: persistedPayload.skipCompleted ?? options.skipCompleted ?? true,
       qualityThreshold: persistedPayload.qualityThreshold ?? options.qualityThreshold,
       repairMode: persistedPayload.repairMode ?? options.repairMode ?? "light_repair",
+      skippedLockedChapterOrders,
+      lastProcessedChapterOrder: persistedPayload.lastProcessedChapterOrder,
       batchPolishInstruction: persistedPayload.batchPolishInstruction ?? options.batchPolishInstruction,
       targetEndChapter: persistedPayload.targetEndChapter ?? options.targetEndChapter,
       artifactSyncMode: persistedPayload.artifactSyncMode ?? options.artifactSyncMode ?? "adaptive",
@@ -246,7 +219,7 @@ export class NovelPipelineExecutor {
             where: {
               novelId,
               order: { gte: options.startOrder, lte: options.endOrder },
-              ...(options.skipCompleted
+              ...(runtimePayload.skipCompleted
                 ? buildSkipCompletedChapterWhere()
                 : {}),
             },
@@ -278,7 +251,10 @@ export class NovelPipelineExecutor {
           chapters.length,
         );
         let completed = storedCompleted;
-        const chaptersToProcess = chapters.slice(remainingStartIndex);
+        const lastProcessedOrder = runtimePayload.lastProcessedChapterOrder;
+        const chaptersToProcess = lastProcessedOrder === undefined
+          ? chapters.slice(remainingStartIndex)
+          : chapters.filter(chapter => chapter.order > lastProcessedOrder);
 
         // Phase 3：JIT 预取服务（N+1 章执行预取）
         const prefetchVolumeService = new NovelVolumeService();
@@ -347,7 +323,7 @@ export class NovelPipelineExecutor {
           }, PIPELINE_HEARTBEAT_INTERVAL_MS);
           heartbeatTimer.unref?.();
 
-          const chapterResult = await withPolishRevision({ enabled: runtimePayload.runMode === "polish" && !isAutopilotMode, novelId, chapterId: chapter.id, jobId }, async () => {
+          const chapterResult = await runUnlessChapterLocked(chapter, () => withPolishRevision({ enabled: runtimePayload.runMode === "polish" && !isAutopilotMode, novelId, chapterId: chapter.id, jobId }, async () => {
             const chapterResult = await executeChapterWithRetryBudget({
               run: (runtimeOptions, runtimeHooks) => this.chapterRuntimeCoordinator.runPipelineChapter(novelId, chapter.id, runtimeOptions, runtimeHooks),
               options: {
@@ -431,43 +407,49 @@ export class NovelPipelineExecutor {
             }
 
             return chapterResult;
-          }).finally(() => {
+          })).finally(() => {
             clearInterval(heartbeatTimer);
           });
-          totalRetryCount += chapterResult.retryCountUsed;
-          const final = { score: chapterResult.score, issues: chapterResult.issues };
-
-          if (chapterResult.reviewExecuted && !chapterResult.pass) {
-            qualityAlertDetails.push(
-              final.score
-                ? `第${chapter.order}章（coherence=${final.score.coherence}, repetition=${final.score.repetition}, engagement=${final.score.engagement}）`
-                : `第${chapter.order}章评估未完成，正文已保留，后续可重新审校。`,
-            );
-            logPipelineWarn("章节最终未达标", {
-              jobId,
-              order: chapter.order,
-              score: final.score,
-            });
-          }
-
-          const replanRecommendation = chapterResult.runtimePackage?.replanRecommendation;
-          if (replanRecommendation?.recommended) {
-            const impactedOrders = replanRecommendation.affectedChapterOrders?.length
-              ? `影响章节=${replanRecommendation.affectedChapterOrders.join(",")}`
-              : `锚点章节=${replanRecommendation.anchorChapterOrder ?? chapter.order}`;
-            const detail = `第${chapter.order}章${replanRecommendation.action === "stop_for_replan" ? "需要重规划" : "建议局部处理"}（${impactedOrders}；原因=${replanRecommendation.triggerReason ?? replanRecommendation.reason}）`;
-            if (replanRecommendation.action === "stop_for_replan") {
-              replanAlertDetails.push(detail);
-              shouldStopAfterCurrentChapter = true;
-            } else if (!qualityAlertDetails.includes(detail)) {
-              qualityAlertDetails.push(detail);
+          if (chapterResult === null) {
+            if (!skippedLockedChapterOrders.includes(chapter.order)) {
+              skippedLockedChapterOrders.push(chapter.order);
             }
-          }
+          } else {
+            totalRetryCount += chapterResult.retryCountUsed;
+            const final = { score: chapterResult.score, issues: chapterResult.issues };
 
-          if (chapterResult.runtimePackage?.failureClassification?.code === "replan_required") {
-            shouldStopAfterCurrentChapter = true;
-            const detail = `第${chapter.order}章需要调整后续章节计划。`;
-            if (!replanAlertDetails.includes(detail)) replanAlertDetails.push(detail);
+            if (chapterResult.reviewExecuted && !chapterResult.pass) {
+              qualityAlertDetails.push(
+                final.score
+                  ? `第${chapter.order}章（coherence=${final.score.coherence}, repetition=${final.score.repetition}, engagement=${final.score.engagement}）`
+                  : `第${chapter.order}章评估未完成，正文已保留，后续可重新审校。`,
+              );
+              logPipelineWarn("章节最终未达标", {
+                jobId,
+                order: chapter.order,
+                score: final.score,
+              });
+            }
+
+            const replanRecommendation = chapterResult.runtimePackage?.replanRecommendation;
+            if (replanRecommendation?.recommended) {
+              const impactedOrders = replanRecommendation.affectedChapterOrders?.length
+                ? `影响章节=${replanRecommendation.affectedChapterOrders.join(",")}`
+                : `锚点章节=${replanRecommendation.anchorChapterOrder ?? chapter.order}`;
+              const detail = `第${chapter.order}章${replanRecommendation.action === "stop_for_replan" ? "需要重规划" : "建议局部处理"}（${impactedOrders}；原因=${replanRecommendation.triggerReason ?? replanRecommendation.reason}）`;
+              if (replanRecommendation.action === "stop_for_replan") {
+                replanAlertDetails.push(detail);
+                shouldStopAfterCurrentChapter = true;
+              } else if (!qualityAlertDetails.includes(detail)) {
+                qualityAlertDetails.push(detail);
+              }
+            }
+
+            if (chapterResult.runtimePackage?.failureClassification?.code === "replan_required") {
+              shouldStopAfterCurrentChapter = true;
+              const detail = `第${chapter.order}章需要调整后续章节计划。`;
+              if (!replanAlertDetails.includes(detail)) replanAlertDetails.push(detail);
+            }
           }
 
           const handedOffToProfessional = await consumeProfessionalHandoffAtChapterBoundary(
@@ -497,22 +479,41 @@ export class NovelPipelineExecutor {
             });
             const queuedNextChapter = chaptersToProcess[chapterIndex + 1];
             if (!queuedNextChapter) {
-              const persistedNextChapter = await prisma.chapter.findFirst({
-                where: {
-                  novelId,
-                  order: chapter.order + 1,
-                },
-                orderBy: { order: "asc" },
-              });
-              if (!persistedNextChapter) {
-                throw new Error(`滚动规划未能准备第 ${chapter.order + 1} 章，当前正文已安全保存，可从本章后恢复。`);
+              let candidateOrder = chapter.order + 1;
+              while (candidateOrder <= autopilotTargetEndOrder) {
+                if (candidateOrder > chapter.order + 1) {
+                  await prefetchRouteWindowService.ensureRouteWindow(novelId, candidateOrder, {
+                    min: 3,
+                    target: 5,
+                    completionProfile,
+                    taskId: runtimePayload.workflowTaskId,
+                    provider: runtimePayload.provider,
+                    model: runtimePayload.model,
+                    temperature: runtimePayload.temperature,
+                  });
+                }
+                const persistedNextChapter = await prisma.chapter.findFirst({
+                  where: {
+                    novelId,
+                    order: candidateOrder,
+                  },
+                  orderBy: { order: "asc" },
+                });
+                if (!persistedNextChapter) {
+                  throw new Error(`滚动规划未能准备第 ${candidateOrder} 章，当前正文已安全保存，可从本章后恢复。`);
+                }
+                if (runtimePayload.skipCompleted && isChapterCompletedForSkip(persistedNextChapter)) {
+                  candidateOrder += 1;
+                  continue;
+                }
+                chaptersToProcess.push(persistedNextChapter);
+                break;
               }
-              chaptersToProcess.push(persistedNextChapter);
             }
           }
 
           const nextChapter = chaptersToProcess[chapterIndex + 1];
-          if (nextChapter && isAutopilotMode) {
+          if (nextChapter && !nextChapter.proseLocked && isAutopilotMode) {
             void prefetchJITService.ensureExecutionReady(novelId, nextChapter.id, {
               min: 3,
               target: 5,
@@ -532,6 +533,7 @@ export class NovelPipelineExecutor {
           }
 
           completed += 1;
+          runtimePayload.lastProcessedChapterOrder = chapter.order;
           await this.updateJobSafe(jobId, {
             completedCount: completed,
             progress: Number((completed / totalCount).toFixed(4)),

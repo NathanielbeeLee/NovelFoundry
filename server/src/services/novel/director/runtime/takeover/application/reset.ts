@@ -215,6 +215,7 @@ async function deleteBlankChaptersByOrders(novelId: string, chapterOrders: numbe
     where: {
       novelId,
       order: { in: chapterOrders },
+      proseLocked: false,
       OR: [
         { content: null },
         { content: "" },
@@ -347,9 +348,11 @@ async function resetQualityRepairOutputs(
   const withContentIds = chapterRows.filter((chapter) => chapter.content?.trim()).map((chapter) => chapter.id);
   const emptyIds = chapterRows.filter((chapter) => !chapter.content?.trim()).map((chapter) => chapter.id);
   await prisma.$transaction(async (tx) => {
+    const resetChapterIds: string[] = [];
     if (withContentIds.length > 0) {
-      await tx.chapter.updateMany({
-        where: { id: { in: withContentIds } },
+      const updated = await tx.chapter.updateManyAndReturn({
+        where: { id: { in: withContentIds }, proseLocked: false },
+        select: { id: true },
         data: {
           generationState: "drafted",
           chapterStatus: "unplanned",
@@ -362,10 +365,12 @@ async function resetQualityRepairOutputs(
           hook: null,
         },
       });
+      resetChapterIds.push(...updated.map((chapter) => chapter.id));
     }
     if (emptyIds.length > 0) {
-      await tx.chapter.updateMany({
-        where: { id: { in: emptyIds } },
+      const updated = await tx.chapter.updateManyAndReturn({
+        where: { id: { in: emptyIds }, proseLocked: false },
+        select: { id: true },
         data: {
           generationState: "planned",
           chapterStatus: "unplanned",
@@ -378,17 +383,18 @@ async function resetQualityRepairOutputs(
           hook: null,
         },
       });
+      resetChapterIds.push(...updated.map((chapter) => chapter.id));
     }
     await tx.qualityReport.deleteMany({
       where: {
         novelId,
-        chapterId: { in: chapterRows.map((chapter) => chapter.id) },
+        chapterId: { in: resetChapterIds },
       },
     });
     await tx.auditReport.deleteMany({
       where: {
         novelId,
-        chapterId: { in: chapterRows.map((chapter) => chapter.id) },
+        chapterId: { in: resetChapterIds },
       },
     });
   });

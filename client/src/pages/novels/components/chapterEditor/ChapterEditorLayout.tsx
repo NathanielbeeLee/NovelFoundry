@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, History, PanelLeft, PanelRight, Save } from "lucide-react";
+import { ArrowLeft, History, Lock, LockOpen, PanelLeft, PanelRight, Save } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AppDialogContent, Dialog } from "@/components/ui/dialog";
 
@@ -14,6 +15,10 @@ interface ChapterEditorLayoutProps {
   isDirty: boolean;
   isSaving: boolean;
   saveBlocked: boolean;
+  proseLocked?: boolean;
+  isTogglingProseLock?: boolean;
+  proseLockDisabled?: boolean;
+  onToggleProseLock?: () => void;
   revisionStatus: "idle" | "loading" | "ready" | "error";
   activePanel: ChapterEditorPanel;
   onActivePanelChange: (panel: ChapterEditorPanel) => void;
@@ -68,11 +73,18 @@ export default function ChapterEditorLayout(props: ChapterEditorLayoutProps) {
           </Button>
         ) : null}
         <div className="min-w-0 flex-1 basis-40">
-          <h1 className="truncate text-base font-semibold" title={props.chapterTitle}>
-            第 {props.chapterOrder} 章 · {props.chapterTitle}
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="truncate text-base font-semibold" title={props.chapterTitle}>
+              第 {props.chapterOrder} 章 · {props.chapterTitle}
+            </h1>
+            {props.proseLocked ? (
+              <Badge variant="secondary" className="gap-1 rounded-full px-2 py-0.5 text-[11px]">
+                <Lock className="h-3 w-3" />正文已锁定
+              </Badge>
+            ) : null}
+          </div>
           <div className="mt-1 text-xs text-muted-foreground" role="status" aria-live="polite">
-            {props.wordCount} 字 · {props.saveStatusLabel}
+            {props.wordCount} 字 · {props.proseLocked ? "只读锁定" : props.saveStatusLabel}
             {props.openIssueCount !== null ? ` · 待处理 ${props.openIssueCount} 项` : ""}
           </div>
         </div>
@@ -80,6 +92,24 @@ export default function ChapterEditorLayout(props: ChapterEditorLayoutProps) {
           {props.onOpenVersionHistory ? (
             <Button size="sm" variant="ghost" className="w-9 px-0" onClick={props.onOpenVersionHistory} aria-label="版本入口" title="版本入口">
               <History className="h-4 w-4" />
+            </Button>
+          ) : null}
+          {props.onToggleProseLock ? (
+            <Button
+              size="sm"
+              variant={props.proseLocked ? "secondary" : "outline"}
+              onClick={props.onToggleProseLock}
+              disabled={props.isTogglingProseLock || props.proseLockDisabled}
+              title={
+                props.proseLockDisabled && props.isDirty
+                  ? "请先保存未提交改动后再锁定正文"
+                  : props.proseLocked
+                    ? "解除锁定后才可手动编辑或由 AI 修改正文"
+                    : "锁定正文以防止手动误改、AI 重写或自动流水线覆盖"
+              }
+            >
+              {props.proseLocked ? <LockOpen className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
+              {props.isTogglingProseLock ? "处理中..." : props.proseLocked ? "解锁正文" : "锁定正文"}
             </Button>
           ) : null}
           {!inlinePanels ? (
@@ -93,9 +123,9 @@ export default function ChapterEditorLayout(props: ChapterEditorLayoutProps) {
               </Button>
             </>
           ) : null}
-          <Button size="sm" onClick={props.onSave} disabled={!props.isDirty || props.isSaving || props.saveBlocked}>
+          <Button size="sm" onClick={props.onSave} disabled={props.proseLocked || !props.isDirty || props.isSaving || props.saveBlocked}>
             <Save className="h-4 w-4" />
-            {props.saveBlocked ? "请先处理正文冲突" : props.isSaving ? "保存中..." : "保存"}
+            {props.proseLocked ? "已锁定" : props.saveBlocked ? "请先处理正文冲突" : props.isSaving ? "保存中..." : "保存"}
           </Button>
         </div>
       </div>

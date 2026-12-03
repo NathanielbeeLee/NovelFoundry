@@ -1,3 +1,5 @@
+import { AppError } from "../../../middleware/errorHandler";
+import { ChapterProseLockedError } from "../coreCrud/ChapterProseLock";
 import type { Prisma } from "@prisma/client";
 import type {
   VolumePlanDocument,
@@ -24,6 +26,12 @@ import {
   persistActiveVolumeWorkspace,
   runVolumeWorkspaceTransaction,
 } from "./volumeWorkspacePersistence";
+
+async function rejectChangedChapter(tx: Prisma.TransactionClient, novelId: string, chapterId: string): Promise<never> {
+  const current = await tx.chapter.findFirst({ where: { id: chapterId, novelId }, select: { proseLocked: true } });
+  if (current?.proseLocked) throw new ChapterProseLockedError(chapterId);
+  throw new AppError("章节已变更，请刷新卷规划后重试。", 409);
+}
 
 export interface VolumeChapterSyncServiceDeps {
   ensureVolumeWorkspace: (novelId: string) => Promise<VolumePlanDocument>;
@@ -128,18 +136,21 @@ export class VolumeChapterSyncService {
       }
       for (const item of plan.updates) {
         item.chapter.chapterId = item.chapterId;
-        await tx.chapter.updateMany({
-          where: { id: item.chapterId, novelId },
+        const metadataPatch = {
+          title: item.chapter.title,
+          order: item.chapter.chapterOrder,
+          expectation: item.chapter.summary,
+          targetWordCount: item.chapter.targetWordCount ?? null,
+          conflictLevel: item.chapter.conflictLevel ?? null,
+          revealLevel: item.chapter.revealLevel ?? null,
+          mustAvoid: item.chapter.mustAvoid ?? null,
+          taskSheet: item.chapter.taskSheet?.trim() || null,
+          sceneCards: item.chapter.sceneCards ?? null,
+        };
+        const updated = await tx.chapter.updateMany({
+          where: { id: item.chapterId, novelId, ...(!item.preserveWorkflowState && { proseLocked: false }) },
           data: {
-            title: item.chapter.title,
-            order: item.chapter.chapterOrder,
-            expectation: item.chapter.summary,
-            targetWordCount: item.chapter.targetWordCount ?? null,
-            conflictLevel: item.chapter.conflictLevel ?? null,
-            revealLevel: item.chapter.revealLevel ?? null,
-            mustAvoid: item.chapter.mustAvoid ?? null,
-            taskSheet: item.chapter.taskSheet?.trim() || null,
-            sceneCards: item.chapter.sceneCards ?? null,
+            ...metadataPatch,
             ...(!item.preserveWorkflowState
               ? {
                 generationState: "planned",
@@ -149,6 +160,17 @@ export class VolumeChapterSyncService {
             ...(item.clearContent ? { content: "" } : {}),
           },
         });
+        if (!updated.count && !item.clearContent && !item.preserveWorkflowState) {
+          // Locked chapter without prose overwrite: allow metadata-only update while keeping workflow state & lock.
+          const lockedMetadataUpdated = await tx.chapter.updateMany({
+            where: { id: item.chapterId, novelId, proseLocked: true },
+            data: metadataPatch,
+          });
+          if (lockedMetadataUpdated.count) {
+            continue;
+          }
+        }
+        if (!updated.count) await rejectChangedChapter(tx, novelId, item.chapterId);
       }
       if (plan.updates.length > 0) {
         await tx.storyPlan.updateMany({
@@ -157,9 +179,8 @@ export class VolumeChapterSyncService {
         });
       }
       for (const item of plan.deletes) {
-        await tx.chapter.deleteMany({
-          where: { id: item.chapterId, novelId },
-        });
+        const deleted = await tx.chapter.deleteMany({ where: { id: item.chapterId, novelId, proseLocked: false } });
+        if (!deleted.count) await rejectChangedChapter(tx, novelId, item.chapterId);
       }
       const linkedDocument = {
         ...mergedDocument,

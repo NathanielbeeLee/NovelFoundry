@@ -34,14 +34,14 @@ export class ChapterService {
       throw new Error("章节不存在。");
     }
     return prisma.chapter.update({
-      where: { id: chapterId },
+      where: { id: chapterId, novelId, ...(input.content !== undefined && { proseLocked: false }) },
       data: input,
     });
   }
 
   async deleteChapter(novelId: string, chapterId: string) {
     const deleted = await prisma.chapter.deleteMany({
-      where: { id: chapterId, novelId },
+      where: { id: chapterId, novelId, proseLocked: false },
     });
     if (deleted.count === 0) {
       throw new Error("章节不存在。");

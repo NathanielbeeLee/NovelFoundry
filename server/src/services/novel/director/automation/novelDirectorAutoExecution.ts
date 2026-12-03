@@ -49,6 +49,7 @@ export interface DirectorAutoExecutionChapterRef {
   taskSheet?: string | null;
   sceneCards?: string | null;
   expectation?: string | null;
+  proseLocked?: boolean;
   generationState?: ChapterGenerationState | null;
   chapterStatus?: "unplanned" | "pending_generation" | "generating" | "pending_review" | "needs_repair" | "completed" | null;
 }
@@ -248,6 +249,7 @@ function isDirectorAutoExecutionChapterCompleted(chapter: DirectorAutoExecutionC
 }
 
 export function isDirectorAutoExecutionChapterProcessed(chapter: DirectorAutoExecutionChapterRef): boolean {
+  if (chapter.proseLocked) return true;
   if (!hasDirectorAutoExecutionChapterContent(chapter)) {
     return false;
   }
@@ -435,6 +437,7 @@ export function buildDirectorAutoExecutionState(input: {
       ?? (input.plan as DirectorAutoExecutionState | null | undefined)?.beatChapterListReady,
     volumeChapterListComplete: input.volumeChapterListComplete
       ?? (input.plan as DirectorAutoExecutionState | null | undefined)?.volumeChapterListComplete,
+    lockedChapterOrders: selected.filter(chapter => chapter.proseLocked).map(chapter => chapter.order),
     skippedChapterIds: skipped.map((chapter) => chapter.id),
     skippedChapterOrders: skipped.map((chapter) => chapter.order),
     qualityDebtChapterIds: preservedQualityDebt.map((chapter) => chapter.id),

@@ -1,0 +1,1 @@
+ALTER TABLE "Chapter" ADD COLUMN "proseLocked" BOOLEAN NOT NULL DEFAULT false;

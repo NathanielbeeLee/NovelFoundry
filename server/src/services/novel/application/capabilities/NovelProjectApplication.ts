@@ -1,3 +1,4 @@
+import { restoreSnapshotContent } from "../../coreCrud";
 import { prisma } from "../../../../db/prisma";
 import { NovelCoreService } from "../../NovelCoreService";
 import { NovelApplicationContext } from "./NovelApplicationContext";
@@ -43,6 +44,10 @@ export class NovelProjectApplication extends NovelApplicationContext {
 
   createChapter(...args: Parameters<NovelCoreService["createChapter"]>) {
     return this.core.createChapter(...args);
+  }
+
+  setChapterProseLock(...args: Parameters<NovelCoreService["setChapterProseLock"]>) {
+    return this.core.setChapterProseLock(...args);
   }
 
   updateChapter(...args: Parameters<NovelCoreService["updateChapter"]>) {
@@ -91,28 +96,7 @@ export class NovelProjectApplication extends NovelApplicationContext {
       volumes?: unknown;
     };
     await this.createNovelSnapshot(novelId, "manual", `before-restore-${snapshotId.slice(0, 8)}`);
-    await prisma.novel.update({
-      where: { id: novelId },
-      data: {
-        outline: data.outline ?? undefined,
-        structuredOutline: data.structuredOutline ?? undefined,
-      },
-    });
-    if (Array.isArray(data.chapters) && data.chapters.length > 0) {
-      for (const chapter of data.chapters) {
-        if (!chapter.id) {
-          continue;
-        }
-        await prisma.chapter.updateMany({
-          where: { id: chapter.id, novelId },
-          data: {
-            ...(chapter.title != null ? { title: chapter.title } : {}),
-            ...(chapter.order != null ? { order: chapter.order } : {}),
-            ...(chapter.content != null ? { content: chapter.content } : {}),
-          },
-        });
-      }
-    }
+    await restoreSnapshotContent(novelId, data);
     if (Array.isArray(data.volumes) && data.volumes.length > 0) {
       await this.volumeService.updateVolumes(novelId, { volumes: data.volumes });
     } else {

@@ -61,7 +61,8 @@ export type QueueFilterOption = {
  * 这里刻意不按标题判断，避免用户改名后失去操作能力，也避免误删 AI 已规划的章节。
  */
 export function canRemoveEmptyManualChapter(chapter: Chapter): boolean {
-  return chapter.generationState === "planned"
+  return !chapter.proseLocked
+    && chapter.generationState === "planned"
     && (chapter.chapterStatus ?? "unplanned") === "unplanned"
     && !chapter.content?.trim()
     && !chapter.expectation?.trim()

@@ -3,6 +3,7 @@ import type { ChapterSaveConflict } from "@novelfoundry/shared/types/novel";
 import { AppError } from "../../../../middleware/errorHandler";
 import type { ChapterUpdateInput } from "../../novelCoreShared";
 import { buildContentHash, invalidateManualChapterProjections } from "../../artifacts/manualPersistence";
+import { ChapterProseLockedError } from "../ChapterProseLock";
 
 export class ChapterSaveConflictError extends AppError {
   constructor(readonly conflict: ChapterSaveConflict) {
@@ -15,10 +16,11 @@ export async function persistChapterUpdate(
   db: Pick<PrismaClient, "$transaction">,
   novelId: string,
   chapterId: string,
-  input: ChapterUpdateInput,
+  input: ChapterUpdateInput | { proseLocked: boolean; expectedContent: string | null },
 ) {
-  const { expectedContent, beforeChapterUpdate, ...data } = input;
-  const writesContent = typeof input.content === "string";
+  const { expectedContent, beforeChapterUpdate, ...data }: ChapterUpdateInput & { proseLocked?: boolean } = input;
+  const changesLock = "proseLocked" in input;
+  const writesContent = typeof data.content === "string";
   if (writesContent && expectedContent === undefined) {
     throw new AppError("保存正文需要原文版本。请保留草稿并刷新应用后重试。", 428);
   }
@@ -26,12 +28,13 @@ export async function persistChapterUpdate(
     await beforeChapterUpdate?.(tx);
     // The conditional UPDATE acquires the write lock; no read/check/write gap.
     const result = await tx.chapter.updateMany({
-      where: { id: chapterId, novelId, ...(writesContent ? { content: expectedContent } : {}) },
+      where: { id: chapterId, novelId, ...(writesContent || changesLock ? { content: expectedContent } : {}), ...(writesContent ? { proseLocked: false } : {}) },
       data,
     });
-    const chapter = await tx.chapter.findFirst({ where: { id: chapterId, novelId } });
+    let chapter = await tx.chapter.findFirst({ where: { id: chapterId, novelId } });
     if (!chapter) throw new AppError("章节不存在。", 404);
     if (result.count !== 1) {
+      if (writesContent && chapter.proseLocked) throw new ChapterProseLockedError(chapterId);
       throw new ChapterSaveConflictError({
         code: "CHAPTER_CONTENT_CONFLICT",
         chapterId,
@@ -39,7 +42,13 @@ export async function persistChapterUpdate(
         updatedAt: chapter.updatedAt.toISOString(),
       });
     }
-    if (writesContent && (buildContentHash(input.content ?? "") !== buildContentHash(expectedContent ?? "") || !input.content?.trim())) {
+    if (changesLock && input.proseLocked && chapter.chapterStatus === "generating") {
+      chapter = await tx.chapter.update({
+        where: { id: chapterId, novelId },
+        data: { chapterStatus: chapter.content?.trim() ? "pending_review" : "pending_generation" },
+      });
+    }
+    if (writesContent && (buildContentHash(data.content ?? "") !== buildContentHash(expectedContent ?? "") || !data.content?.trim())) {
       await invalidateManualChapterProjections(tx, novelId, chapterId);
     }
     return chapter;

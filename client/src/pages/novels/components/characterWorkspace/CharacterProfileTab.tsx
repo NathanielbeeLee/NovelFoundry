@@ -1,11 +1,15 @@
+import type { Character } from "@novelfoundry/shared/types/novel";
 import AiButton from "@/components/common/AiButton";
 import SelectControl from "@/components/common/SelectControl";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import CharacterProfileImpactPanel from "./CharacterProfileImpactPanel";
 import { VISIBLE_PROFILE_FIELDS } from "./characterWorkspace.helpers";
 import type { EditableCharacterFormProps } from "./characterWorkspace.types";
 
 interface CharacterProfileTabProps extends EditableCharacterFormProps {
+  novelId: string;
+  selectedCharacter: Character;
   onSyncTimeline: () => void;
   isSyncingTimeline: boolean;
   onSyncAllTimeline: () => void;
@@ -16,6 +20,8 @@ interface CharacterProfileTabProps extends EditableCharacterFormProps {
 
 export default function CharacterProfileTab(props: CharacterProfileTabProps) {
   const {
+    novelId,
+    selectedCharacter,
     characterForm,
     onCharacterFormChange,
     onSaveCharacter,
@@ -119,6 +125,12 @@ export default function CharacterProfileTab(props: CharacterProfileTabProps) {
           ))}
         </div>
       </section>
+
+      <CharacterProfileImpactPanel
+        novelId={novelId}
+        selectedCharacter={selectedCharacter}
+        characterForm={characterForm}
+      />
 
       <div className="flex flex-wrap gap-2 rounded-xl border border-border/70 bg-muted/10 p-3">
         <Button size="sm" onClick={onSaveCharacter} disabled={isSavingCharacter}>

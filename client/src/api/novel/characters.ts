@@ -12,6 +12,7 @@ import type {
   CharacterCastOptionClearResult,
   CharacterCastOptionDeleteResult,
   CharacterCastOption,
+  CharacterProfileImpactPreview,
   CharacterRelation,
   CharacterTimeline,
   CharacterVisibleProfileApplyResult,
@@ -223,44 +224,63 @@ export async function createNovelCharacter(
   return data;
 }
 
+export type UpdateNovelCharacterPayload = Partial<{
+  name: string;
+  role: string;
+  gender: "male" | "female" | "other" | "unknown";
+  castRole: string;
+  importanceTier: "lead" | "major" | "named" | "extra";
+  storyFunction: string;
+  relationToProtagonist: string;
+  personality: string;
+  background: string;
+  development: string;
+  outerGoal: string;
+  innerNeed: string;
+  fear: string;
+  wound: string;
+  misbelief: string;
+  secret: string;
+  moralLine: string;
+  firstImpression: string;
+  appearance: string;
+  physique: string;
+  attireStyle: string;
+  signatureDetail: string;
+  voiceTexture: string;
+  presenceImpression: string;
+  arcStart: string;
+  arcMidpoint: string;
+  arcClimax: string;
+  arcEnd: string;
+  currentState: string;
+  currentGoal: string;
+  baseCharacterId: string;
+}>;
+
 export async function updateNovelCharacter(
   id: string,
   charId: string,
-  payload: Partial<{
-    name: string;
-    role: string;
-    gender: "male" | "female" | "other" | "unknown";
-    castRole: string;
-    importanceTier: "lead" | "major" | "named" | "extra";
-    storyFunction: string;
-    relationToProtagonist: string;
-    personality: string;
-    background: string;
-    development: string;
-    outerGoal: string;
-    innerNeed: string;
-    fear: string;
-    wound: string;
-    misbelief: string;
-    secret: string;
-    moralLine: string;
-    firstImpression: string;
-    appearance: string;
-    physique: string;
-    attireStyle: string;
-    signatureDetail: string;
-    voiceTexture: string;
-    presenceImpression: string;
-    arcStart: string;
-    arcMidpoint: string;
-    arcClimax: string;
-    arcEnd: string;
-    currentState: string;
-    currentGoal: string;
-    baseCharacterId: string;
-  }>,
+  payload: UpdateNovelCharacterPayload,
 ) {
   const { data } = await apiClient.put<ApiResponse<Character>>(`/novels/${id}/characters/${charId}`, payload);
+  return data;
+}
+
+export async function previewCharacterProfileImpact(
+  id: string,
+  charId: string,
+  payload: {
+    expectedCharacterUpdatedAt: string;
+    patch: UpdateNovelCharacterPayload;
+    cursor?: string;
+  },
+) {
+  const { data } = await apiClient.post<ApiResponse<CharacterProfileImpactPreview>>(
+    `/novels/${id}/characters/${charId}/impact-preview`,
+    payload,
+    { silentErrorStatuses: [409] },
+  );
   return data;
 }
 

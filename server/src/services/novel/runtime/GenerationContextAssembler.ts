@@ -1,3 +1,4 @@
+import { ChapterProseLockedError } from "../coreCrud";
 import { readResearchAnchors } from "../../knowledge/research";
 import { readRecentChapterSummaries } from "../artifacts/persistence";
 import { buildDirectorCompletionProfile } from "@novelfoundry/shared/types/directorCompletion";
@@ -87,6 +88,7 @@ export class GenerationContextAssembler {
     novelId: string,
     chapterId: string,
     request: ChapterRuntimeRequestInput,
+    purpose?: "write_prose",
   ): Promise<{
     novel: { id: string; title: string };
     chapter: {
@@ -118,6 +120,8 @@ export class GenerationContextAssembler {
       throw new Error("Novel or chapter not found.");
     }
 
+    if (purpose === "write_prose" && chapter.proseLocked) throw new ChapterProseLockedError(chapter.id);
+
     const completion = buildDirectorCompletionProfile(request.targetEndChapter ?? novel.estimatedChapterCount ?? 80);
 
     // 懒规划 JIT：全书 autopilot 路径在 ensureChapterPlan 之前确保 task sheet 就绪。
@@ -141,6 +145,7 @@ export class GenerationContextAssembler {
     if (!refreshedChapter) {
       throw new Error("Novel or chapter not found.");
     }
+    if (purpose === "write_prose" && refreshedChapter.proseLocked) throw new ChapterProseLockedError(chapterId);
     chapter = refreshedChapter;
     const resourceCharacterIds = resolveChapterResourceCharacterIds({
       plan: ensuredPlan,

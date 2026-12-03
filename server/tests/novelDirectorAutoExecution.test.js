@@ -266,3 +266,21 @@ test("resolveDirectorAutoExecutionWorkflowState maps review and repair into qual
   assert.equal(draftingState.itemKey, "chapter_execution");
   assert.match(draftingState.itemLabel, /自动执行第 1-10 章/);
 });
+
+test("director recovery counts a locked draft as handled and unlock makes it actionable again", () => {
+  const range = { startOrder: 1, endOrder: 2, totalChapterCount: 2, firstChapterId: "one" };
+  const chapters = [
+    { id: "one", order: 1, proseLocked: true, content: "定稿", chapterStatus: "needs_repair" },
+    { id: "two", order: 2, content: "", chapterStatus: "pending_generation" },
+  ];
+  const state = buildDirectorAutoExecutionState({ range, chapters });
+  assert.equal(state.completedChapterCount, 1);
+  assert.equal(state.nextChapterOrder, 2);
+  assert.deepEqual(state.lockedChapterOrders, [1]);
+  assert.deepEqual(state.qualityDebtChapterOrders, []);
+  const unlocked = buildDirectorAutoExecutionState({
+    range, chapters: [{ ...chapters[0], proseLocked: false }, chapters[1]], plan: state,
+  });
+  assert.equal(unlocked.nextChapterOrder, 1);
+  assert.deepEqual(unlocked.lockedChapterOrders, []);
+});

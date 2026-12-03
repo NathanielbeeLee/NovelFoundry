@@ -100,6 +100,7 @@ export interface DirectorAutoExecutionState extends DirectorAutoExecutionPlan {
   volumeChapterListComplete?: boolean;
   skippedChapterIds?: string[];
   skippedChapterOrders?: number[];
+  lockedChapterOrders?: number[];
   qualityDebtChapterIds?: string[];
   qualityDebtChapterOrders?: number[];
   qualityDebtSummaries?: Array<{

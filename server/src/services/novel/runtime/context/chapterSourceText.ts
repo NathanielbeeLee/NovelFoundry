@@ -5,6 +5,7 @@ export const runtimeChapterSelect = {
   title: true,
   order: true,
   content: true,
+  proseLocked: true,
   expectation: true,
   targetWordCount: true,
   conflictLevel: true,
