@@ -1301,7 +1301,10 @@ test("runDirectorStructuredOutlinePhase resumes from the first incomplete beat a
   const checkpointCalls = [];
   prisma.chapter.findMany = async () => [{ id: "volume-2-chapter-1" }];
   prisma.$transaction = async (callback) => callback({
-    chapter: { updateMany: async () => ({ count: 1 }) },
+    chapter: {
+      updateMany: async () => ({ count: 1 }),
+      updateManyAndReturn: async (input) => input.where.id.in.map((id) => ({ id })),
+    },
     chapterSummary: { deleteMany: async () => ({ count: 0 }) },
     consistencyFact: { deleteMany: async () => ({ count: 0 }) },
     characterTimeline: { deleteMany: async () => ({ count: 0 }) },

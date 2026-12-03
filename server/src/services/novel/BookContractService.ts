@@ -1,6 +1,6 @@
 import type { BookContract, BookContractDraft } from "@novelfoundry/shared/types/novelWorkflow";
 import { prisma } from "../../db/prisma";
-import { novelEventBus } from "../../events";
+import { novelEventBus } from "../../events/EventBus";
 import { hasBookContractPayoffChanges } from "../payoff/sources/bookContractPayoffSources";
 
 function mapRowToBookContract(row: {

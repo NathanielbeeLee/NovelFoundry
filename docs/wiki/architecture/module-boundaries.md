@@ -66,7 +66,9 @@ through explicit facades or module entry points.
   `novelEventBus` from `server/src/events/EventBus.ts` rather than the
   `server/src/events/index.ts` handler barrel, and cross-module port factories
   should avoid static cycles back into service facades so lower-layer modules
-  remain directly loadable without initialization-order workarounds.
+  remain directly loadable without initialization-order workarounds. The server
+  fast test suite enforces zero top-level runtime circular dependencies across
+  `server/dist/` via `moduleCycleGuard.test.js`.
 
 ## Client route boundary
 
@@ -105,7 +107,8 @@ does not prove that the initial dependency closure is smaller.
 | Novel editing | `client/src/pages/novels/novelEdit/` | `NovelEdit.tsx` |
 | Comic workspaces | feature folders under `client/src/pages/comic/project/` | existing panel components |
 | Comic API | `client/src/api/comic/` | `client/src/api/comic.ts` |
-| Director orchestration | responsibility folders under `services/novel/director/runtime/` | existing runtime service facades |
+| Director orchestration | responsibility folders under `services/novel/director/runtime/` (including `DirectorExecutionSupport.ts` and `takeover/application/DirectorTakeoverCoordinator.ts`) | existing runtime service facades (`NovelDirectorService.ts`) |
+| Novel core contracts and helpers | `services/novel/shared/{novelCoreTypes,novelOutputNormalization,novelTextHeuristics}.ts` | `novelCoreShared.ts` |
 | Novel application composition | `services/novel/application/capabilities/` | `NovelApplicationServices.ts` |
 | Novel CRUD | `services/novel/coreCrud/` | `novelCoreCrudService.ts` |
 | World structure, workspace, visualization | `services/world/{structure,workspace,visualization}/` | existing world service facades |

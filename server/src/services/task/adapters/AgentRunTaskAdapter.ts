@@ -1,8 +1,12 @@
 import type { AgentRunStatus } from "@novelfoundry/shared/types/agent";
 import type { TaskStatus, UnifiedTaskDetail, UnifiedTaskStep, UnifiedTaskSummary } from "@novelfoundry/shared/types/task";
 import { prisma } from "../../../db/prisma";
-import { agentRuntime } from "../../../agents";
 import { AppError } from "../../../middleware/errorHandler";
+
+function getAgentRuntime() {
+  const { agentRuntime } = require("../../../agents") as typeof import("../../../agents");
+  return agentRuntime;
+}
 import {
   buildTaskRecoveryHint,
   isArchivableTaskStatus,
@@ -126,7 +130,7 @@ export class AgentRunTaskAdapter {
       return null;
     }
 
-    const detail = await agentRuntime.getRunDetail(id);
+    const detail = await getAgentRuntime().getRunDetail(id);
     if (!detail) {
       return null;
     }
@@ -185,7 +189,7 @@ export class AgentRunTaskAdapter {
       throw new AppError("Task not found.", 404);
     }
 
-    const result = await agentRuntime.retryRun(id);
+    const result = await getAgentRuntime().retryRun(id);
     const detail = await this.detail(result.run.id);
     if (!detail) {
       throw new AppError("Task not found after retry.", 404);
@@ -198,7 +202,7 @@ export class AgentRunTaskAdapter {
       throw new AppError("Task not found.", 404);
     }
 
-    await agentRuntime.cancelRun(id);
+    await getAgentRuntime().cancelRun(id);
     const detail = await this.detail(id);
     if (!detail) {
       throw new AppError("Task not found after cancellation.", 404);

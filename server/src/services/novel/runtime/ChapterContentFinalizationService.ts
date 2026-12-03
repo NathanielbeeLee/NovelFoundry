@@ -1,7 +1,7 @@
 import { currentPolishScope } from "../../../modules/novel/quality/polishPersistence";
 import { createHash } from "node:crypto";
 import type { ChapterRuntimePackage, GenerationContextPackage } from "@novelfoundry/shared/types/chapterRuntime";
-import { novelEventBus } from "../../../events";
+import { novelEventBus } from "../../../events/EventBus";
 import { openConflictService } from "../../state/OpenConflictService";
 import { directorAutomationLedgerEventService } from "../director/runtime/DirectorAutomationLedgerEventService";
 import { filterAcceptedFactItems, type FactLedgerExcludedItem } from "../fact/factLedgerFilter";

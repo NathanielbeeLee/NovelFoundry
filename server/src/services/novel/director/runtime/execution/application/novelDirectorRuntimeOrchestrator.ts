@@ -20,8 +20,6 @@ import {
   type WorkflowStepModule,
   type WorkflowStepModuleDescriptor,
 } from "../../../workflowStepRuntime/WorkflowStepModule";
-import { buildChapterPipelineWorkflowTemplate } from "../../../workflowStepRuntime/directorWorkflowPlans";
-import { directorWorkflowStepModuleRegistry } from "../../../workflowStepRuntime/directorWorkflowStepModules";
 import { DIRECTOR_EXECUTION_STEP_IDS } from "../../../workflowStepRuntime/directorWorkflowStepIds";
 import { isInitializationPlaceholderVolumeStrategyArtifact } from "../../DirectorWorkspaceArtifactInventory";
 import { DirectorStateCommitter } from "../../../DirectorStateCommitter";
@@ -421,6 +419,13 @@ export class NovelDirectorRuntimeOrchestrator {
     approveAutoExecutionScope?: boolean;
   }): Promise<void> {
     const isQualityRepair = input.resumeCheckpointType === "replan_required";
+    const [
+      { buildChapterPipelineWorkflowTemplate },
+      { directorWorkflowStepModuleRegistry },
+    ] = await Promise.all([
+      import("../../../workflowStepRuntime/directorWorkflowPlans"),
+      import("../../../workflowStepRuntime/directorWorkflowStepModules"),
+    ]);
     const workflowPlan = buildChapterPipelineWorkflowTemplate(
       isQualityRepair ? "quality_repair" : "chapter_execution",
     );

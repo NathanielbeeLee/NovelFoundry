@@ -2,7 +2,7 @@ import { withPolishRevision } from "../../../modules/novel/quality/application/p
 import { buildSkipCompletedChapterWhere, ensurePipelineRoute, isChapterCompletedForSkip } from "./planning";
 import { executeChapterWithRetryBudget, runUnlessChapterLocked } from "./execution";
 import { prisma } from "../../../db/prisma";
-import { novelEventBus } from "../../../events";
+import { novelEventBus } from "../../../events/EventBus";
 import { runWithLlmUsageTracking } from "../../../llm/usageTracking";
 import { ChapterPlanJITService } from "../planning/ChapterPlanJITService";
 import { ChapterRouteWindowService } from "../planning/ChapterRouteWindowService";

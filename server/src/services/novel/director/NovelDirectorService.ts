@@ -1,10 +1,3 @@
-import { scheduleExecutionWork } from "../../../platform/db";
-import { buildStyleIntentSummary } from "@novelfoundry/shared/types/styleEngine";
-import { AppError } from "../../../middleware/errorHandler";
-import {
-  runWithLlmUsageTracking,
-  type LlmUsageTrackingContext,
-} from "../../../llm/usageTracking";
 import type {
   DirectorPolicyMode,
   DirectorRuntimeProjection,
@@ -31,82 +24,41 @@ import type {
   DirectorTakeoverResponse,
   DirectorStepCalibrationRequest,
 } from "@novelfoundry/shared/types/novelDirector";
-import { isFullBookAutopilotRunMode } from "@novelfoundry/shared/types/novelDirector";
-import { BookContractService } from "../BookContractService";
-import { CharacterPreparationService } from "../characterPrep/CharacterPreparationService";
-import { CharacterDynamicsService } from "../dynamics/CharacterDynamicsService";
-import { NovelContextService } from "../NovelContextService";
-import { getSharedNovelServices } from "../application/sharedNovelServices";
-import { novelFramingSuggestionService } from "../NovelFramingSuggestionService";
-import { StoryMacroPlanService } from "../storyMacro/StoryMacroPlanService";
-import { NovelVolumeService } from "../volume/NovelVolumeService";
-import { NovelWorkflowService } from "../workflow/NovelWorkflowService";
-import { NovelDirectorCandidateStageService } from "./phases/novelDirectorCandidateStage";
-import { resolveDirectorBookFraming } from "./runtime/novelDirectorFraming";
-import {
-  applyDirectorRunModeContract,
-  buildDirectorWorkflowSeedPayload,
-} from "./runtime/novelDirectorHelpers";
-import {
-  buildDirectorTakeoverInput,
-  buildDirectorTakeoverReadiness,
-  isTakeoverStructuredOutlineReadyForValidation,
-} from "./runtime/novelDirectorTakeover";
-import { NovelDirectorAutoExecutionRuntime } from "./automation/novelDirectorAutoExecutionRuntime";
-import {
-  loadDirectorTakeoverState,
-} from "./runtime/novelDirectorTakeoverRuntime";
-import { startDirectorTakeoverExecution } from "./runtime/novelDirectorTakeoverExecution";
-import {
-  resetDirectorTakeoverCurrentStep,
-  resetDirectorTakeoverDownstreamState,
-} from "./runtime/novelDirectorTakeoverReset";
-import { cancelContinueExistingReplacedRuns } from "./runtime/novelDirectorTakeoverContinue";
-import { StyleBindingService } from "../../styleEngine/StyleBindingService";
-import { StyleProfileService } from "../../styleEngine/StyleProfileService";
-import {
-  assertHighMemoryDirectorStartAllowed,
-  releaseHighMemoryDirectorReservations,
-} from "./runtime/autoDirectorMemorySafety";
-import {
-  validateAutoDirectorTakeoverRequest,
-} from "./runtime/autoDirectorValidationService";
 import {
   normalizeDirectorAutoApprovalConfig,
   shouldAutoApproveDirectorApprovalPoint,
 } from "@novelfoundry/shared/types/autoDirectorApproval";
 import { recordAutoDirectorAutoApprovalFromTask } from "../../task/autoDirectorFollowUps/autoDirectorAutoApprovalAudit";
-import { DirectorTakeoverReadService } from "./recovery/DirectorTakeoverReadService";
-import { DirectorStepCalibrationService } from "./workflowStepRuntime/DirectorStepCalibrationService";
-import { DirectorRuntimeService } from "./runtime/DirectorRuntimeService";
-import { DirectorEventProjectionService } from "./runtime/DirectorEventProjectionService";
-import { directorBookTokenBudgetService } from "./runtime/usage";
-import { directorStateProposalResolutionService } from "./runtime/DirectorStateProposalResolutionService";
-import {
-  isDirectorRuntimeGateError,
-  NovelDirectorRuntimeOrchestrator,
-} from "./runtime/novelDirectorRuntimeOrchestrator";
-import { NovelDirectorCandidateRuntime } from "./runtime/novelDirectorCandidateRuntime";
-import { NovelDirectorPipelineRuntime } from "./novelDirectorPipelineRuntime";
-import { NovelDirectorConfirmRuntime } from "./runtime/novelDirectorConfirmRuntime";
-import { NovelDirectorChapterTitleRepairRuntime } from "./phases/novelDirectorChapterTitleRepairRuntime";
-import { NovelDirectorContinueRuntime } from "./runtime/novelDirectorContinueRuntime";
-import { prisma } from "../../../db/prisma";
-import { loadPersistentDirectorRuntimeProjection } from "./projections/novelDirectorRuntimeProjection";
 import { qualityDebtSettingsService } from "../../settings/QualityDebtSettingsService";
-import { pendingReviewAutoPromotionService } from "../state/PendingReviewAutoPromotionService";
-
-function isWorkflowTaskCancelledError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return (
-    error instanceof AppError
-    && error.statusCode === 409
-    && error.message === "WORKFLOW_TASK_CANCELLED"
-  )
-    || message === "WORKFLOW_TASK_CANCELLED"
-    || message.includes("当前自动导演任务已取消")
-    || message.includes("This operation was aborted");
-}
+import { StyleBindingService } from "../../styleEngine/StyleBindingService";
+import { StyleProfileService } from "../../styleEngine/StyleProfileService";
+import { BookContractService } from "../BookContractService";
+import { NovelContextService } from "../NovelContextService";
+import { getSharedNovelServices } from "../application/sharedNovelServices";
+import { CharacterPreparationService } from "../characterPrep/CharacterPreparationService";
+import { CharacterDynamicsService } from "../dynamics/CharacterDynamicsService";
+import { StoryMacroPlanService } from "../storyMacro/StoryMacroPlanService";
+import { NovelVolumeService } from "../volume/NovelVolumeService";
+import { NovelWorkflowService } from "../workflow/NovelWorkflowService";
+import { NovelDirectorAutoExecutionRuntime } from "./automation/novelDirectorAutoExecutionRuntime";
+import { NovelDirectorPipelineRuntime } from "./novelDirectorPipelineRuntime";
+import { NovelDirectorCandidateStageService } from "./phases/novelDirectorCandidateStage";
+import { NovelDirectorChapterTitleRepairRuntime } from "./phases/novelDirectorChapterTitleRepairRuntime";
+import { loadPersistentDirectorRuntimeProjection } from "./projections/novelDirectorRuntimeProjection";
+import { DirectorTakeoverReadService } from "./recovery/DirectorTakeoverReadService";
+import { DirectorEventProjectionService } from "./runtime/DirectorEventProjectionService";
+import { DirectorExecutionSupport } from "./runtime/DirectorExecutionSupport";
+import { DirectorRuntimeService } from "./runtime/DirectorRuntimeService";
+import { directorStateProposalResolutionService } from "./runtime/DirectorStateProposalResolutionService";
+import { assertHighMemoryDirectorStartAllowed } from "./runtime/autoDirectorMemorySafety";
+import { NovelDirectorCandidateRuntime } from "./runtime/novelDirectorCandidateRuntime";
+import { NovelDirectorConfirmRuntime } from "./runtime/novelDirectorConfirmRuntime";
+import { NovelDirectorContinueRuntime } from "./runtime/novelDirectorContinueRuntime";
+import { buildDirectorWorkflowSeedPayload } from "./runtime/novelDirectorHelpers";
+import { NovelDirectorRuntimeOrchestrator } from "./runtime/novelDirectorRuntimeOrchestrator";
+import { DirectorTakeoverCoordinator } from "./runtime/takeover/application/DirectorTakeoverCoordinator";
+import { directorBookTokenBudgetService } from "./runtime/usage";
+import { DirectorStepCalibrationService } from "./workflowStepRuntime/DirectorStepCalibrationService";
 
 export class NovelDirectorService {
   private readonly novelContextService = new NovelContextService();
@@ -122,6 +74,11 @@ export class NovelDirectorService {
   private readonly styleProfileService = new StyleProfileService();
   private readonly styleBindingService = new StyleBindingService();
   private readonly candidateStageService = new NovelDirectorCandidateStageService(this.workflowService);
+  private readonly executionSupport = new DirectorExecutionSupport({
+    workflowService: this.workflowService,
+    styleProfileService: this.styleProfileService,
+    styleBindingService: this.styleBindingService,
+  });
   private readonly autoExecutionRuntime = new NovelDirectorAutoExecutionRuntime({
     novelContextService: this.novelContextService,
     novelService: this.novelService,
@@ -147,7 +104,7 @@ export class NovelDirectorService {
     resolveStateProposals: (input) => directorStateProposalResolutionService.resolvePendingProposals(input),
     autoConfirmPendingCandidates: (novelId) => this.characterDynamicsService.autoConfirmPendingCandidates(novelId),
     isPendingReviewAutoPromotionEnabled: () => qualityDebtSettingsService.isAutoPromotionEnabled(),
-    autoPromotePendingReviewProposals: (input) => this.autoPromotePendingReviewProposals(input),
+    autoPromotePendingReviewProposals: (input) => this.executionSupport.autoPromotePendingReviewProposals(input),
   });
   private readonly directorRuntimeOrchestrator = new NovelDirectorRuntimeOrchestrator({
     directorRuntime: this.directorRuntime,
@@ -160,7 +117,7 @@ export class NovelDirectorService {
     directorRuntime: this.directorRuntime,
     runtimeOrchestrator: this.directorRuntimeOrchestrator,
     scheduleBackgroundRun: (taskId, runner) => this.scheduleBackgroundRun(taskId, runner),
-    withWorkflowTaskUsage: (workflowTaskId, runner) => this.withWorkflowTaskUsage(workflowTaskId, runner),
+    withWorkflowTaskUsage: (workflowTaskId, runner) => this.executionSupport.withWorkflowTaskUsage(workflowTaskId, runner),
   });
   private readonly directorPipelineRuntime = new NovelDirectorPipelineRuntime({
     workflowService: this.workflowService,
@@ -181,9 +138,9 @@ export class NovelDirectorService {
     runtimeOrchestrator: this.directorRuntimeOrchestrator,
     pipelineRuntime: this.directorPipelineRuntime,
     buildDirectorSeedPayload: (directorInput, novelId, extra) => buildDirectorWorkflowSeedPayload(directorInput, novelId, extra),
-    enrichDirectorStyleContext: (directorInput) => this.enrichDirectorStyleContext(directorInput),
-    ensurePrimaryNovelStyleBinding: (novelId, styleProfileId) => this.ensurePrimaryNovelStyleBinding(novelId, styleProfileId),
-    withWorkflowTaskUsage: (workflowTaskId, runner) => this.withWorkflowTaskUsage(workflowTaskId, runner),
+    enrichDirectorStyleContext: (directorInput) => this.executionSupport.enrichDirectorStyleContext(directorInput),
+    ensurePrimaryNovelStyleBinding: (novelId, styleProfileId) => this.executionSupport.ensurePrimaryNovelStyleBinding(novelId, styleProfileId),
+    withWorkflowTaskUsage: (workflowTaskId, runner) => this.executionSupport.withWorkflowTaskUsage(workflowTaskId, runner),
     scheduleBackgroundRun: (taskId, runner) => this.scheduleBackgroundRun(taskId, runner),
   });
   private readonly chapterTitleRepairRuntime = new NovelDirectorChapterTitleRepairRuntime({
@@ -212,23 +169,23 @@ export class NovelDirectorService {
     assertHighMemoryStartAllowed: (payload) => this.assertHighMemoryDirectorStartAllowed(payload),
     scheduleBackgroundRun: (taskId, runner) => this.scheduleBackgroundRun(taskId, runner),
   });
+  private readonly takeoverCoordinator = new DirectorTakeoverCoordinator({
+    storyMacroService: this.storyMacroService,
+    volumeService: this.volumeService,
+    workflowService: this.workflowService,
+    novelService: this.novelService,
+    directorRuntime: this.directorRuntime,
+    autoExecutionRuntime: this.autoExecutionRuntime,
+    directorRuntimeOrchestrator: this.directorRuntimeOrchestrator,
+    directorPipelineRuntime: this.directorPipelineRuntime,
+    getDirectorAssetSnapshot: (novelId) => this.getDirectorAssetSnapshot(novelId),
+    enrichDirectorStyleContext: (input) => this.executionSupport.enrichDirectorStyleContext(input),
+    ensurePrimaryNovelStyleBinding: (novelId, styleProfileId) => this.executionSupport.ensurePrimaryNovelStyleBinding(novelId, styleProfileId),
+    scheduleBackgroundRun: (taskId, runner) => this.scheduleBackgroundRun(taskId, runner),
+    assertHighMemoryStartAllowed: (payload) => this.assertHighMemoryDirectorStartAllowed(payload),
+  });
 
   constructor(_options?: Record<string, never>) {}
-
-  private async autoPromotePendingReviewProposals(input: {
-    novelId: string;
-    taskId: string;
-  }): Promise<void> {
-    const settings = await qualityDebtSettingsService.getAutoPromotionSettings();
-    if (!settings.enabled || !settings.baselineAt) {
-      return;
-    }
-    await pendingReviewAutoPromotionService.apply(input.novelId, {
-      since: settings.baselineAt,
-      dryRun: false,
-      taskId: input.taskId,
-    });
-  }
 
   private async assertHighMemoryDirectorStartAllowed(input: {
     taskId: string;
@@ -244,104 +201,7 @@ export class NovelDirectorService {
   }
 
   private scheduleBackgroundRun(taskId: string, runner: () => Promise<void>) {
-    if (scheduleExecutionWork(() => this.runScheduledBackgroundRun(taskId, runner))) return;
-    setImmediate(() => {
-      void this.runScheduledBackgroundRun(taskId, runner);
-    });
-  }
-
-  private async runScheduledBackgroundRun(taskId: string, runner: () => Promise<void>): Promise<void> {
-    try {
-      await runWithLlmUsageTracking(
-        await this.buildDirectorUsageContext(taskId),
-        runner,
-      );
-    } catch (error) {
-      if (isWorkflowTaskCancelledError(error) || isDirectorRuntimeGateError(error)) {
-        return;
-      }
-      const message = error instanceof Error ? error.message : "自动导演后台任务执行失败。";
-      await this.workflowService.markTaskFailed(taskId, message);
-      console.error(`[director.background] task failed taskId=${taskId}`, error);
-    } finally {
-      await releaseHighMemoryDirectorReservations(taskId);
-    }
-  }
-
-  private withWorkflowTaskUsage<T>(workflowTaskId: string | null | undefined, runner: () => Promise<T>): Promise<T> {
-    const normalizedTaskId = workflowTaskId?.trim();
-    if (!normalizedTaskId) {
-      return runner();
-    }
-    return this.buildDirectorUsageContext(normalizedTaskId)
-      .then((context) => runWithLlmUsageTracking(context, runner));
-  }
-
-  private async buildDirectorUsageContext(taskId: string): Promise<LlmUsageTrackingContext> {
-    const normalizedTaskId = taskId.trim();
-    const task = normalizedTaskId
-      ? await prisma.novelWorkflowTask.findUnique({
-        where: { id: normalizedTaskId },
-        select: {
-          novelId: true,
-          directorRun: {
-            select: { id: true },
-          },
-        },
-      }).catch(() => null)
-      : null;
-    return {
-      workflowTaskId: normalizedTaskId || null,
-      directorTelemetry: true,
-      novelId: task?.novelId ?? null,
-      directorRunId: task?.directorRun?.id ?? (normalizedTaskId || null),
-    };
-  }
-
-  private async enrichDirectorStyleContext<T extends { styleProfileId?: string; styleTone?: string; styleIntentSummary?: unknown }>(
-    input: T,
-  ): Promise<T> {
-    const styleProfileId = input.styleProfileId?.trim() || undefined;
-    let styleProfile = null;
-    if (styleProfileId) {
-      styleProfile = await this.styleProfileService.getProfileById(styleProfileId);
-      if (!styleProfile) {
-        throw new Error("所选写法资产不存在。");
-      }
-    }
-
-    const styleIntentSummary = buildStyleIntentSummary({
-      styleProfile,
-      styleTone: input.styleTone,
-    });
-    return {
-      ...input,
-      styleProfileId,
-      styleIntentSummary: styleIntentSummary ?? undefined,
-    };
-  }
-
-  private async ensurePrimaryNovelStyleBinding(novelId: string, styleProfileId: string | null | undefined): Promise<void> {
-    const normalizedProfileId = styleProfileId?.trim();
-    if (!normalizedProfileId) {
-      return;
-    }
-    const existingBindings = await this.styleBindingService.listBindings({
-      targetType: "novel",
-      targetId: novelId,
-    });
-    if (existingBindings.some((binding) => binding.styleProfileId === normalizedProfileId)) {
-      return;
-    }
-    const nextPriority = Math.max(1, ...existingBindings.map((binding) => binding.priority)) + 1;
-    await this.styleBindingService.createBinding({
-      styleProfileId: normalizedProfileId,
-      targetType: "novel",
-      targetId: novelId,
-      priority: nextPriority,
-      weight: 1,
-      enabled: true,
-    });
+    this.executionSupport.scheduleBackgroundRun(taskId, runner);
   }
 
   private async getDirectorAssetSnapshot(novelId: string) {
@@ -398,23 +258,7 @@ export class NovelDirectorService {
   }
 
   async getTakeoverReadiness(novelId: string): Promise<DirectorTakeoverReadinessResponse> {
-    const takeoverState = await loadDirectorTakeoverState({
-      novelId,
-      getStoryMacroPlan: (targetNovelId) => this.storyMacroService.getPlan(targetNovelId),
-      getDirectorAssetSnapshot: (targetNovelId) => this.getDirectorAssetSnapshot(targetNovelId),
-      getVolumeWorkspace: (targetNovelId) => this.volumeService.getVolumes(targetNovelId),
-      findActiveAutoDirectorTask: (targetNovelId) => this.workflowService.findActiveTaskByNovelAndLane(targetNovelId, "auto_director"),
-      findLatestAutoDirectorTask: (targetNovelId) => this.workflowService.findLatestVisibleTaskByNovelId(targetNovelId, "auto_director"),
-    });
-    return buildDirectorTakeoverReadiness({
-      novel: takeoverState.novel,
-      snapshot: takeoverState.snapshot,
-      hasActiveTask: takeoverState.hasActiveTask,
-      activeTaskId: takeoverState.activeTaskId,
-      activePipelineJob: takeoverState.activePipelineJob,
-      latestCheckpoint: takeoverState.latestCheckpoint,
-      executableRange: takeoverState.executableRange,
-    });
+    return this.takeoverCoordinator.getTakeoverReadiness(novelId);
   }
 
   async analyzeRuntimeWorkspace(novelId: string, input?: {
@@ -482,174 +326,13 @@ export class NovelDirectorService {
   async startTakeover(input: DirectorTakeoverRequest, options: {
     workflowTaskId?: string | null;
   } = {}): Promise<DirectorTakeoverResponse> {
-    const commandTaskId = options.workflowTaskId?.trim() || null;
-    const takeoverState = await loadDirectorTakeoverState({
-      novelId: input.novelId,
-      autoExecutionPlan: input.autoExecutionPlan,
-      getStoryMacroPlan: (targetNovelId) => this.storyMacroService.getPlan(targetNovelId),
-      getDirectorAssetSnapshot: (targetNovelId) => this.getDirectorAssetSnapshot(targetNovelId),
-      getVolumeWorkspace: (targetNovelId) => this.volumeService.getVolumes(targetNovelId),
-      findActiveAutoDirectorTask: async (targetNovelId) => {
-        if (!commandTaskId) {
-          return this.workflowService.findActiveTaskByNovelAndLane(targetNovelId, "auto_director");
-        }
-        const rows = await this.workflowService.listVisibleTasksByNovelAndLane(targetNovelId, "auto_director");
-        return rows.find((row) => row.id !== commandTaskId && ["queued", "running", "waiting_approval"].includes(row.status)) ?? null;
-      },
-      findLatestAutoDirectorTask: async (targetNovelId) => {
-        if (!commandTaskId) {
-          return this.workflowService.findLatestVisibleTaskByNovelId(targetNovelId, "auto_director");
-        }
-        const rows = await this.workflowService.listVisibleTasksByNovelAndLane(targetNovelId, "auto_director");
-        return rows.find((row) => row.id !== commandTaskId) ?? null;
-      },
-    });
-    const takeoverStrategy = input.strategy ?? (input.startPhase ? "restart_current_step" : "continue_existing");
-    if (takeoverState.hasActiveTask && takeoverStrategy !== "continue_existing") {
-      throw new Error("当前已有自动导演任务在运行或等待审核，请先继续或取消当前任务。");
-    }
-    const takeoverValidation = validateAutoDirectorTakeoverRequest({
-      source: "takeover",
-      request: input,
-      assets: {
-        hasProjectSetup: true,
-        hasStoryMacroPlan: takeoverState.snapshot.hasStoryMacroPlan,
-        hasBookContract: takeoverState.snapshot.hasBookContract,
-        characterCount: takeoverState.snapshot.characterCount,
-        volumeCount: takeoverState.snapshot.volumeCount,
-        hasVolumeStrategyPlan: takeoverState.snapshot.hasVolumeStrategyPlan,
-        hasStructuredOutline: isTakeoverStructuredOutlineReadyForValidation(takeoverState.snapshot),
-        plannedChapterCount: takeoverState.snapshot.plannedChapterCount,
-        totalChapterCount: takeoverState.snapshot.chapterCount,
-        volumeChapterRanges: takeoverState.snapshot.volumeChapterRanges,
-        structuredOutlineChapterOrders: takeoverState.snapshot.structuredOutlineChapterOrders,
-      },
-    });
-    if (!takeoverValidation.allowed) {
-      throw new AppError(takeoverValidation.blockingReasons.join("；") || "当前接管请求需要先重新校验。", 409);
-    }
-
-    const takeoverDirectorInput = buildDirectorTakeoverInput({
-      novel: takeoverState.novel,
-      storyMacroPlan: takeoverState.storyMacroPlan,
-      bookContract: takeoverState.bookContract,
-      runMode: input.runMode,
-    });
-    const directorInput = applyDirectorRunModeContract(await this.enrichDirectorStyleContext({
-      ...takeoverDirectorInput,
-      styleProfileId: input.styleProfileId ?? takeoverDirectorInput.styleProfileId,
-      postGenerationStyleReviewEnabled: input.postGenerationStyleReviewEnabled ?? takeoverDirectorInput.postGenerationStyleReviewEnabled,
-      autoExecutionPlan: input.autoExecutionPlan,
-      autoApproval: input.autoApproval,
-      provider: input.provider ?? takeoverDirectorInput.provider,
-      model: input.model?.trim() || takeoverDirectorInput.model,
-      temperature: typeof input.temperature === "number" ? input.temperature : takeoverDirectorInput.temperature,
-    }));
-    const isFullBookAutopilot = isFullBookAutopilotRunMode(directorInput.runMode);
-    if (typeof input.postGenerationStyleReviewEnabled === "boolean") {
-      await this.novelService.updateNovel(input.novelId, {
-        postGenerationStyleReviewEnabled: input.postGenerationStyleReviewEnabled,
-      });
-    }
-    await this.ensurePrimaryNovelStyleBinding(input.novelId, directorInput.styleProfileId);
-    const takeoverWorkspaceAnalysis = await this.directorRuntime.analyzeWorkspace({
-      novelId: input.novelId,
-    });
-    const response = await startDirectorTakeoverExecution({
-      request: input,
-      takeoverState,
-      directorInput,
-      workflowService: this.workflowService,
-      autoExecutionRuntime: {
-        prepareRequestedAutoExecution: (payload) => this.autoExecutionRuntime.prepareRequestedAutoExecution(payload),
-        runFromReady: (payload) => this.directorRuntimeOrchestrator.runChapterExecutionNode(payload),
-      },
-      buildDirectorSeedPayload: (request, novelId, extra) => buildDirectorWorkflowSeedPayload(request, novelId, extra),
-      scheduleBackgroundRun: (taskId, runner) => this.scheduleBackgroundRun(taskId, async () => {
-        await this.directorRuntime.initializeRun({
-          taskId,
-          novelId: input.novelId,
-          entrypoint: "takeover",
-          policyMode: isFullBookAutopilot ? "auto_safe_scope" : "run_until_gate",
-          summary: "AI 自动导演接管已并入统一运行时。",
-        });
-        await this.directorRuntime.recordWorkspaceAnalysis({
-          taskId,
-          analysis: takeoverWorkspaceAnalysis,
-        });
-        // Runtime initialization makes the takeover bookkeeping module complete.
-        // Run the scheduled continuation directly so phase/chapter execution is not skipped.
-        await runner();
-      }),
-      runDirectorPipeline: (payload) => this.directorPipelineRuntime.runPipeline(payload),
-      assertHighMemoryStartAllowed: (payload) => this.assertHighMemoryDirectorStartAllowed(payload),
-      createRewriteSnapshot: async ({ novelId, label }) => {
-        const snapshot = await this.novelService.createNovelSnapshot(novelId, "before_pipeline", label);
-        return {
-          snapshotId: snapshot.id,
-          label: snapshot.label ?? label,
-          restoreEntry: "version_history",
-        };
-      },
-      recordRewriteSnapshotMilestone: ({ taskId, summary }) => this.workflowService.recordRewriteSnapshotMilestone(taskId, {
-        summary,
-      }),
-      workflowTaskId: commandTaskId,
-      prepareRestartStep: async ({ plan, takeoverState: currentTakeoverState, directorInput }) => {
-        await resetDirectorTakeoverCurrentStep({
-          novelId: input.novelId,
-          plan,
-          autoExecutionPlan: directorInput.autoExecutionPlan,
-          takeoverState: currentTakeoverState,
-          deps: {
-            getVolumeWorkspace: (targetNovelId) => this.volumeService.getVolumes(targetNovelId),
-            updateVolumeWorkspace: (targetNovelId, payload) => this.volumeService.updateVolumes(targetNovelId, payload),
-            cancelPipelineJob: (jobId) => this.novelService.cancelPipelineJob(jobId),
-          },
-        });
-      },
-      resetDownstreamState: async ({ plan, takeoverState: currentTakeoverState, directorInput }) => {
-        await resetDirectorTakeoverDownstreamState({
-          novelId: input.novelId,
-          plan,
-          autoExecutionPlan: directorInput.autoExecutionPlan,
-          takeoverState: currentTakeoverState,
-          deps: {
-            getVolumeWorkspace: (targetNovelId) => this.volumeService.getVolumes(targetNovelId),
-            updateVolumeWorkspace: (targetNovelId, payload) => this.volumeService.updateVolumes(targetNovelId, payload),
-            cancelPipelineJob: (jobId) => this.novelService.cancelPipelineJob(jobId),
-          },
-        });
-      },
-      cancelReplacedRuns: async ({ replacementTaskId, directorInput, takeoverState: currentTakeoverState }) => {
-        await cancelContinueExistingReplacedRuns({
-          novelId: input.novelId,
-          replacementTaskId,
-          autoExecutionPlan: directorInput.autoExecutionPlan,
-          resolvedRange: currentTakeoverState.executableRange,
-          getVolumeWorkspace: (targetNovelId) => this.volumeService.getVolumes(targetNovelId),
-          cancelPipelineJob: (jobId) => this.novelService.cancelPipelineJob(jobId),
-        });
-      },
-    });
-    await this.directorRuntime.initializeRun({
-      taskId: response.workflowTaskId,
-      novelId: input.novelId,
-      entrypoint: "takeover",
-      policyMode: "run_until_gate",
-      summary: "AI 自动导演接管已并入统一运行时。",
-    });
-    await this.directorRuntime.recordWorkspaceAnalysis({
-      taskId: response.workflowTaskId,
-      analysis: takeoverWorkspaceAnalysis,
-    });
-    return response;
+    return this.takeoverCoordinator.startTakeover(input, options);
   }
 
   async generateCandidates(input: DirectorCandidatesRequest): Promise<DirectorCandidatesResponse> {
     return this.candidateRuntime.runWithFailureHandling(
       input.workflowTaskId,
-      async () => this.candidateStageService.generateCandidates(await this.enrichDirectorStyleContext(input)),
+      async () => this.candidateStageService.generateCandidates(await this.executionSupport.enrichDirectorStyleContext(input)),
       "candidate_generation",
     );
   }
@@ -657,7 +340,7 @@ export class NovelDirectorService {
   async refineCandidates(input: DirectorRefinementRequest): Promise<DirectorRefineResponse> {
     return this.candidateRuntime.runWithFailureHandling(
       input.workflowTaskId,
-      async () => this.candidateStageService.refineCandidates(await this.enrichDirectorStyleContext(input)),
+      async () => this.candidateStageService.refineCandidates(await this.executionSupport.enrichDirectorStyleContext(input)),
       "candidate_refine",
     );
   }
@@ -665,7 +348,7 @@ export class NovelDirectorService {
   async patchCandidate(input: DirectorCandidatePatchRequest): Promise<DirectorCandidatePatchResponse> {
     return this.candidateRuntime.runWithFailureHandling(
       input.workflowTaskId,
-      async () => this.candidateStageService.patchCandidate(await this.enrichDirectorStyleContext(input)),
+      async () => this.candidateStageService.patchCandidate(await this.executionSupport.enrichDirectorStyleContext(input)),
       "candidate_patch",
     );
   }
@@ -675,7 +358,7 @@ export class NovelDirectorService {
   ): Promise<DirectorCandidateTitleRefineResponse> {
     return this.candidateRuntime.runWithFailureHandling(
       input.workflowTaskId,
-      async () => this.candidateStageService.refineCandidateTitleOptions(await this.enrichDirectorStyleContext(input)),
+      async () => this.candidateStageService.refineCandidateTitleOptions(await this.executionSupport.enrichDirectorStyleContext(input)),
       "candidate_title_refine",
     );
   }
@@ -683,5 +366,4 @@ export class NovelDirectorService {
   async confirmCandidate(input: DirectorConfirmRequest): Promise<DirectorConfirmApiResponse> {
     return this.confirmRuntime.confirmCandidate(input);
   }
-
 }
