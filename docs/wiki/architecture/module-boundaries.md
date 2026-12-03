@@ -105,15 +105,17 @@ does not prove that the initial dependency closure is smaller.
 | --- | --- | --- |
 | Shared product contracts | capability folders under `shared/types/` | existing package export paths |
 | Novel editing | `client/src/pages/novels/novelEdit/` | `NovelEdit.tsx` |
+| Creative Hub workspace | `client/src/pages/creativeHub/{hooks,routing,presentation,infrastructure,components}/` (`useCreativeHubWorkspaceController.ts`, `useCreativeHubThreadMutations.ts`, `useCreativeHubRuntime.ts`) | `CreativeHubPage.tsx` |
+| Auto-director takeover dialog | `client/src/pages/novels/components/takeover/` (`useTakeoverDialogController.ts`, `TakeoverAdvancedSettingsPanel.tsx`) | `NovelExistingProjectTakeoverDialog.tsx` |
 | Comic workspaces | feature folders under `client/src/pages/comic/project/` | existing panel components |
 | Comic API | `client/src/api/comic/` | `client/src/api/comic.ts` |
-| Director orchestration | responsibility folders under `services/novel/director/runtime/` (including `DirectorExecutionSupport.ts` and `takeover/application/DirectorTakeoverCoordinator.ts`) | existing runtime service facades (`NovelDirectorService.ts`) |
+| Director orchestration & projections | responsibility folders under `services/novel/director/runtime/` (`DirectorExecutionSupport.ts`, `takeover/application/DirectorTakeoverCoordinator.ts`) and `services/novel/director/projections/runtimeProjectionDomain.ts` | existing runtime service facades (`NovelDirectorService.ts`, `novelDirectorRuntimeProjection.ts`) |
 | Novel core contracts and helpers | `services/novel/shared/{novelCoreTypes,novelOutputNormalization,novelTextHeuristics}.ts` | `novelCoreShared.ts` |
 | Novel application composition | `services/novel/application/capabilities/` | `NovelApplicationServices.ts` |
 | Novel CRUD | `services/novel/coreCrud/` | `novelCoreCrudService.ts` |
 | World structure, workspace, visualization | `services/world/{structure,workspace,visualization}/` | existing world service facades |
 | Novel world instance and theme generation | `services/novel/worldContext/{domain,infrastructure,application}/` | `NovelWorldInstanceService.ts` |
-| Volume workspace and comparison | `services/novel/volume/{workspace,changeDetection,pageContract}/` and `volume{Strategy,ChapterExecution}Generation.ts` | existing volume service facades and `volumeGenerationOrchestrator.ts` |
+| Volume workspace, schemas, and comparison | `services/novel/volume/{workspace,changeDetection,pageContract,schemas}/` and `volume{Strategy,ChapterExecution}Generation.ts` | existing volume service facades, `volumeGenerationOrchestrator.ts`, and `volumeGenerationSchemas.ts` |
 | Story and chapter planning | `services/planner/{book,chapter,query,replan}/` | `PlannerService.ts` |
 | Cast, dynamics, library synchronization | owned `cast/`, `mutations/`, and `librarySync/` folders | existing character service facades |
 | Style profiles and extraction scheduling | `services/styleEngine/{profiles,extractionTasks}/` | existing style service facades |

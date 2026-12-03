@@ -61,6 +61,8 @@ test("Creative Hub sources stay token based and visually restrained", () => {
 
 test("Creative Hub interactive state exposes accessibility and disabled contracts", () => {
   const page = read("CreativeHubPage.tsx");
+  const controller = read("hooks/useCreativeHubWorkspaceController.ts");
+  const mutations = read("hooks/useCreativeHubThreadMutations.ts");
   assert.match(read("components/CreativeHubThreadList.tsx"), /aria-current/);
   assert.match(read("components/CreativeHubNovelSetupCard.tsx"), /role="progressbar"/);
 
@@ -75,16 +77,16 @@ test("Creative Hub interactive state exposes accessibility and disabled contract
   }
 
   assert.match(page, /workspaceActionDisabled/);
-  assert.match(page, /小说工作区切换失败，请重试/);
+  assert.match(mutations, /小说工作区切换失败，请重试/);
   assert.match(page, /<CreativeHubConversation[\s\S]*?actionDisabled=\{workspaceActionDisabled\}/);
   assert.match(page, /<CreativeHubThreadList[\s\S]*?actionDisabled=\{threadNavigationDisabled\}/);
-  const navigationPolicy = page.slice(
-    page.indexOf("const threadNavigationDisabled"),
-    page.indexOf("const handleWorkspaceRecommendation"),
+  const navigationPolicy = controller.slice(
+    controller.indexOf("const threadNavigationDisabled"),
+    controller.indexOf("const handleWorkspaceRecommendation"),
   );
-  const workspacePolicy = page.slice(
-    page.indexOf("const workspaceActionDisabled"),
-    page.indexOf("const threadNavigationDisabled"),
+  const workspacePolicy = controller.slice(
+    controller.indexOf("const workspaceActionDisabled"),
+    controller.indexOf("const threadNavigationDisabled"),
   );
   assert.match(workspacePolicy, /!activeThreadId/);
   assert.doesNotMatch(navigationPolicy, /threadLoadError|stateQuery\.error/);
@@ -94,18 +96,19 @@ test("Creative Hub interactive state exposes accessibility and disabled contract
 });
 
 test("Creative Hub thread switching rejects stale URL, load and stream state", () => {
-  const page = read("CreativeHubPage.tsx");
+  const controller = read("hooks/useCreativeHubWorkspaceController.ts");
+  const mutations = read("hooks/useCreativeHubThreadMutations.ts");
   const runtime = read("hooks/useCreativeHubRuntime.ts");
-  assert.match(page, /const activeThreadId = requestedThreadId/);
-  assert.match(page, /next\.delete\("threadId"\)/);
-  assert.match(page, /activeThreadIdRef\.current === bindingThreadId/);
-  assert.match(page, /activeThreadIdRef\.current === interruptThreadId/);
-  assert.match(page, /currentLocationKeyRef\.current === createOriginLocationKeyRef\.current/);
+  assert.match(controller, /const activeThreadId = requestedThreadId/);
+  assert.match(mutations, /next\.delete\("threadId"\)/);
+  assert.match(mutations, /activeThreadIdRef\.current === bindingThreadId/);
+  assert.match(mutations, /activeThreadIdRef\.current === interruptThreadId/);
+  assert.match(mutations, /currentLocationKeyRef\.current === createOriginLocationKeyRef\.current/);
   assert.match(runtime, /loadedThreadId === threadId/);
   assert.match(runtime, /threadLoadFailure\?\.threadId === threadId/);
   assert.match(runtime, /sendSessionId === streamSessionRef\.current/);
   assert.match(runtime, /sendInFlightRef\.current \|\| !isCurrentThreadLoaded/);
-  assert.match(page, /queryClient\.fetchQuery\(\{[\s\S]*?queryKeys\.creativeHub\.state\(threadId\)/);
+  assert.match(controller, /queryClient\.fetchQuery\(\{[\s\S]*?queryKeys\.creativeHub\.state\(threadId\)/);
 
   const sessionGuard = runtime.indexOf("streamSessionId !== streamSessionRef.current");
   const firstFrameMutation = runtime.indexOf('frame.event === "creative_hub/run_status"');
