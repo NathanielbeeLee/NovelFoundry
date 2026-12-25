@@ -10,22 +10,72 @@ function snapshot(id, chapterOrder, createdAt, overrides = {}) {
     novelId: "novel-1",
     sourceContentHash: buildContentHash(content),
     sourceChapter: chapterOrder === null ? null : { order: chapterOrder, content },
-    createdAt,
+    createdAt: createdAt instanceof Date ? createdAt : new Date(createdAt * 1000),
     ...overrides,
   };
 }
 
-function fixture(rows) {
+function matchesCursor(row, orClauses) {
+  if (!Array.isArray(orClauses)) return true;
+  return orClauses.some((clause) => {
+    const ltOrder = clause.sourceChapter?.is?.order?.lt;
+    if (typeof ltOrder === "number") {
+      return row.sourceChapter && row.sourceChapter.order < ltOrder;
+    }
+    if (Array.isArray(clause.AND)) {
+      return clause.AND.every((cond) => {
+        if (cond.sourceChapter?.is?.order !== undefined) {
+          return row.sourceChapter && row.sourceChapter.order === cond.sourceChapter.is.order;
+        }
+        if (cond.createdAt?.lt instanceof Date) {
+          return row.createdAt.getTime() < cond.createdAt.lt.getTime();
+        }
+        if (cond.createdAt instanceof Date) {
+          return row.createdAt.getTime() === cond.createdAt.getTime();
+        }
+        if (cond.id?.lt !== undefined) {
+          return row.id < cond.id.lt;
+        }
+        return true;
+      });
+    }
+    return false;
+  });
+}
+
+function fixture(rows, options = {}) {
   const calls = [];
-  const prisma = { storyStateSnapshot: { async findMany(query) {
-    calls.push(query);
-    const boundary = query.where.sourceChapter?.is?.order?.lt;
-    return rows
-      .filter(row => row.novelId === query.where.novelId)
-      .filter(row => boundary === undefined || (row.sourceChapter && row.sourceChapter.order < boundary))
-      .sort((left, right) => right.createdAt - left.createdAt)
-      .slice(0, query.take);
-  } } };
+  const prisma = {
+    storyStateSnapshot: {
+      async findMany(query) {
+        calls.push(query);
+        const boundaryLt = query.where.sourceChapter?.is?.order?.lt;
+        const boundaryLte = query.where.sourceChapter?.is?.order?.lte;
+        return rows
+          .filter((row) => row.novelId === query.where.novelId)
+          .filter((row) => row.sourceChapter !== null)
+          .filter((row) => boundaryLt === undefined || row.sourceChapter.order < boundaryLt)
+          .filter((row) => boundaryLte === undefined || row.sourceChapter.order <= boundaryLte)
+          .filter((row) => matchesCursor(row, query.where.OR))
+          .sort((left, right) => (
+            right.sourceChapter.order - left.sourceChapter.order
+            || right.createdAt.getTime() - left.createdAt.getTime()
+            || right.id.localeCompare(left.id)
+          ))
+          .slice(0, query.take);
+      },
+      ...(options.withFindUnique
+        ? {
+            async findUnique(query) {
+              if (options.onFindUnique) {
+                return options.onFindUnique(query, rows);
+              }
+              return rows.find((row) => row.id === query.where.id) ?? null;
+            },
+          }
+        : {}),
+    },
+  };
   const stubs = {
     "services/novel/artifacts/persistence.js": { artifactPrisma: prisma, buildContentHash },
     "services/novel/novelP0Utils.js": {},
@@ -35,13 +85,18 @@ function fixture(rows) {
     "services/state/stateConflictDetection.js": {},
   };
   const servicePath = require.resolve("../dist/services/state/StateService.js");
-  const saved = new Map([[servicePath, require.cache[servicePath]]]);
+  const selectorPath = require.resolve("../dist/services/state/infrastructure/TrustedSnapshotSelector.js");
+  const saved = new Map([
+    [servicePath, require.cache[servicePath]],
+    [selectorPath, require.cache[selectorPath]],
+  ]);
   try {
     for (const [relativePath, exports] of Object.entries(stubs)) {
       const resolved = require.resolve(path.join(__dirname, "../dist", relativePath));
       saved.set(resolved, require.cache[resolved]);
       require.cache[resolved] = { id: resolved, filename: resolved, loaded: true, exports };
     }
+    delete require.cache[selectorPath];
     delete require.cache[servicePath];
     const { StateService } = require(servicePath);
     return { service: new StateService(), calls };
@@ -61,7 +116,11 @@ test("early-chapter state survives more than 50 snapshots from later chapters", 
 
   assert.equal((await service.getLatestSnapshotBeforeChapter("novel-1", 2))?.id, previous.id);
   assert.deepEqual(calls[0].where.sourceChapter, { is: { order: { lt: 2 } } });
-  assert.deepEqual(calls[0].orderBy, { createdAt: "desc" });
+  assert.deepEqual(calls[0].orderBy, [
+    { sourceChapter: { order: "desc" } },
+    { createdAt: "desc" },
+    { id: "desc" },
+  ]);
   assert.equal(calls[0].take, 50);
 });
 
@@ -79,15 +138,32 @@ test("chapter-state boundary excludes current, future, orphaned and other-book s
   assert.equal(await service.getLatestSnapshotBeforeChapter("unknown-book", 4), null);
 });
 
-test("state lookup keeps source-hash validation and existing creation-time preference", async () => {
+test("state lookup orders by narrative chapter order first, validates source hash, and re-checks on hydration", async () => {
   const { service } = fixture([
     snapshot("nearest-chapter", 3, 1),
-    snapshot("more-recent-extraction", 2, 2),
+    snapshot("late-backfill-earlier-chapter", 2, 999),
     snapshot("stale", 3, 3, { sourceContentHash: buildContentHash("旧正文") }),
     snapshot("legacy-unverified", 3, 4, { sourceContentHash: null }),
   ]);
 
-  assert.equal((await service.getLatestSnapshotBeforeChapter("novel-1", 4))?.id, "more-recent-extraction");
+  assert.equal((await service.getLatestSnapshotBeforeChapter("novel-1", 4))?.id, "nearest-chapter");
   const staleOnly = fixture([snapshot("stale-only", 1, 1, { sourceContentHash: "outdated" })]);
   assert.equal(await staleOnly.service.getLatestSnapshotBeforeChapter("novel-1", 2), null);
+
+  // Concurrent edit between lightweight scan and full hydration must fall back to earlier valid snapshot.
+  const rows = [
+    snapshot("chap-5", 5, 5),
+    snapshot("chap-4", 4, 4),
+  ];
+  const racing = fixture(rows, {
+    withFindUnique: true,
+    onFindUnique(query, allRows) {
+      const target = allRows.find((item) => item.id === query.where.id);
+      if (target?.id === "chap-5") {
+        return { ...target, sourceChapter: { ...target.sourceChapter, content: "并发刚被作者改写" } };
+      }
+      return target ?? null;
+    },
+  });
+  assert.equal((await racing.service.getLatestSnapshotBeforeChapter("novel-1", 6))?.id, "chap-4");
 });

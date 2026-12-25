@@ -64,8 +64,6 @@ export async function generateChapterPlanDocument(
     bookPlan,
     arcPlans,
     volumePlans,
-    recentAuditReports,
-    recentDecisions,
     storyMacroPlanRow,
     styleEngine,
     pendingReviewProposalCount,
@@ -133,26 +131,6 @@ export async function generateChapterPlanDocument(
         },
       },
     }),
-    prisma.auditReport.findMany({
-      where: { novelId },
-      orderBy: { createdAt: "desc" },
-      take: 4,
-      include: {
-        issues: {
-          where: { status: "open" },
-        },
-      },
-    }),
-    prisma.creativeDecision.findMany({
-      where: { novelId },
-      orderBy: { createdAt: "desc" },
-      take: 6,
-      select: {
-        category: true,
-        content: true,
-        importance: true,
-      },
-    }),
     prisma.storyMacroPlan.findUnique({
       where: { novelId },
     }),
@@ -167,6 +145,55 @@ export async function generateChapterPlanDocument(
   if (!novel || !chapter) {
     throw new Error("小说或章节不存在。");
   }
+  const [recentAuditReports, rawDecisions] = await Promise.all([
+    prisma.auditReport.findMany({
+      where: {
+        novelId,
+        chapter: { is: { order: { lt: chapter.order } } },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 4,
+      include: {
+        issues: {
+          where: { status: "open" },
+        },
+      },
+    }),
+    prisma.creativeDecision.findMany({
+      where: {
+        novelId,
+        OR: [{ expiresAt: null }, { expiresAt: { gte: chapter.order } }],
+      },
+      orderBy: { createdAt: "desc" },
+      take: 30,
+      select: {
+        chapterId: true,
+        category: true,
+        content: true,
+        importance: true,
+      },
+    }),
+  ]);
+  const decisionChapterIds = Array.from(new Set(
+    rawDecisions.map((item) => item.chapterId).filter((id): id is string => Boolean(id)),
+  ));
+  const decisionChapterOrderMap = decisionChapterIds.length > 0
+    ? new Map(
+        (await prisma.chapter.findMany({
+          where: { novelId, id: { in: decisionChapterIds } },
+          select: { id: true, order: true },
+        })).map((row) => [row.id, row.order]),
+      )
+    : new Map<string, number>();
+  const recentDecisions = rawDecisions
+    .filter((item) => {
+      if (!item.chapterId) {
+        return true;
+      }
+      const order = decisionChapterOrderMap.get(item.chapterId);
+      return typeof order === "number" && order < chapter.order;
+    })
+    .slice(0, 6);
   const summaries = await readRecentChapterSummaries(novelId, chapter.order, 4);
   const storyModeBlock = buildPlannerStoryModeBlock(novel);
   const storyMacroPlan = storyMacroPlanRow ? mapRowToPlan(storyMacroPlanRow) : null;
@@ -336,7 +363,17 @@ export async function generateChapterPlanDocument(
     arcPlans: arcPlans.length > 0
       ? arcPlans.map((plan) => `${plan.externalRef ?? "-"} ${plan.title} | ${plan.objective}${plan.phaseLabel ? ` | 阶段=${plan.phaseLabel}` : ""}`).join("\n")
       : "无",
-    characters: characters.map((item) => `${item.id}|${item.name}|${item.role}|goal=${item.currentGoal ?? ""}|state=${item.currentState ?? ""}`).join("\n") || "无",
+    characters: (() => {
+      const canonicalByCharacterId = new Map(
+        resolvedStateDrivenContext.snapshot.characters.map((entry) => [entry.characterId, entry]),
+      );
+      return characters
+        .map((item) => {
+          const projected = canonicalByCharacterId.get(item.id);
+          return `${item.id}|${item.name}|${item.role}|goal=${projected?.currentGoal ?? ""}|state=${projected?.currentState ?? ""}`;
+        })
+        .join("\n") || "无";
+    })(),
     recentSummaries: summaries.map((item) => `${item.summary}`).join("\n") || "无",
     plotBeats: plotBeats.map((item) => `${item.chapterOrder ?? "-"} ${item.title} ${item.content}`).join("\n") || "无",
     stateSnapshot: buildStateContextBlockFromCanonical(resolvedStateDrivenContext.snapshot),

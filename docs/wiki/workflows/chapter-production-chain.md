@@ -99,14 +99,14 @@ boundaries without using a writer's database or a live model provider.
 
 ## State feedback context and output allowance
 
-Previous-state lookup restricts snapshots to source chapters strictly before the
-requested chapter before applying the recent-snapshot limit. Current or future
-chapters must not crowd earlier eligible state out of the query. Candidates
-retain the existing creation-time ordering and source-content hash validation;
-stale snapshots do not become canonical context. The lookup inspects the latest
-50 eligible candidates, so it can return no state if all 50 are stale even when
-an older valid candidate exists. Revisit that bound if repeated extraction or
-source edits produce that case.
+Previous-state lookup across `StateService`, `CanonicalStateService`, and
+`PayoffLedgerSyncService` shares `TrustedSnapshotSelector` (`sourceChapter.order DESC, createdAt DESC, id DESC`). It paginates lightweight source-chapter metadata with a composite keyset cursor inside a consistent read transaction (`Serializable`, reusing an active source transaction when nested), then hydrates the full snapshot and re-verifies nonblank prose, `sourceContentHash`, `updatedAt`, and chapter-order bounds. Current or future chapters, late backfills of earlier chapters, and runs of 50+ stale snapshots cannot crowd out or regress earlier eligible state.
+
+When writing, planning, or auditing an earlier chapter while later chapters already contain nonblank prose (checked via composite `(order, id)` pagination so runs of whitespace-only chapters or duplicate chapter orders do not misclassify history):
+
+- `CanonicalStateService`, `GenerationContextAssembler`, `CharacterDynamicsQueryService`, `chapterLayeredContextCharacters`, and `chapterPlanGenerator` do not fall back to mutable whole-book `Character.currentState`/`currentGoal`, and filter character candidates, faction tracks, relation stages (selecting the latest stage per pair using live `Chapter.order`), audit reports, and creative decisions to chapters strictly before the target chapter.
+- `PayoffLedgerSyncService` and `CanonicalStateService` project persisted payoffs through `projectPayoffRowsForChapterOrder`: items introduced after the boundary are excluded, items legitimately paid off before the boundary keep `paid_off` even if touched again later, and items touched or resolved in future chapters scrub future `summary`, `statusReason`, `evidenceJson`, `sourceRefsJson`, and `riskSignalsJson`. HTTP `GET /api/novels/:id/payoff-ledger` parses `chapterOrder` numerically via Zod and displays inclusive-of-current-chapter state (`includeCurrentChapter: true`), while pre-chapter writing/planning views stay strictly `< chapterOrder`.
+- Pending character-state proposals remain advisory (`pendingReviewFields`) and never overwrite confirmed `characterHardFacts`.
 
 Chapter artifact extraction uses the registered prompt's output policy rather
 than a separate service-level token override. The current asset allows 8000

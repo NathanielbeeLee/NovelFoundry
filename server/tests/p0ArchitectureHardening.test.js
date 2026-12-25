@@ -701,22 +701,39 @@ test("A7: autoReview=false finalizes timeline before approval, blocks approval o
   }
 });
 
-test("A8 (P0-C2): 150-chapter synthetic snapshot boundary isolates future chapters and verifies 50-row stale exhaustion", async () => {
+test("A8+P1.1: 150-chapter synthetic snapshot boundary isolates future chapters and paginates past 50+ stale snapshots", async () => {
   const rows = [];
   for (let order = 1; order <= 150; order += 1) {
     const content = `第${order}章正文`;
     rows.push({
-      id: `snap-${order}`,
+      id: `snap-${String(order).padStart(3, "0")}`,
       novelId: "novel-150",
-      sourceContentHash: order >= 71 && order <= 120
+      sourceContentHash: order >= 61 && order <= 120
         ? buildContentHash(`已过期的第${order}章旧正文`)
         : buildContentHash(content),
       sourceChapter: { order, content },
-      createdAt: order,
+      createdAt: new Date(order * 1000),
     });
   }
 
   const queries = [];
+  const matchesOrCursor = (row, orClauses) => {
+    if (!Array.isArray(orClauses)) return true;
+    return orClauses.some((clause) => {
+      const ltOrder = clause.sourceChapter?.is?.order?.lt;
+      if (typeof ltOrder === "number") return row.sourceChapter.order < ltOrder;
+      if (Array.isArray(clause.AND)) {
+        return clause.AND.every((cond) => {
+          if (cond.sourceChapter?.is?.order !== undefined) return row.sourceChapter.order === cond.sourceChapter.is.order;
+          if (cond.createdAt?.lt instanceof Date) return row.createdAt.getTime() < cond.createdAt.lt.getTime();
+          if (cond.createdAt instanceof Date) return row.createdAt.getTime() === cond.createdAt.getTime();
+          if (cond.id?.lt !== undefined) return row.id < cond.id.lt;
+          return true;
+        });
+      }
+      return false;
+    });
+  };
   const fakePrisma = {
     storyStateSnapshot: {
       async findMany(query) {
@@ -725,15 +742,25 @@ test("A8 (P0-C2): 150-chapter synthetic snapshot boundary isolates future chapte
         return rows
           .filter((row) => row.novelId === query.where.novelId)
           .filter((row) => boundary === undefined || row.sourceChapter.order < boundary)
-          .sort((left, right) => right.createdAt - left.createdAt)
+          .filter((row) => matchesOrCursor(row, query.where.OR))
+          .sort((left, right) => (
+            right.sourceChapter.order - left.sourceChapter.order
+            || right.createdAt.getTime() - left.createdAt.getTime()
+            || right.id.localeCompare(left.id)
+          ))
           .slice(0, query.take);
+      },
+      async findUnique(query) {
+        return rows.find((row) => row.id === query.where.id) ?? null;
       },
     },
   };
 
   const persistencePath = require.resolve("../dist/services/novel/artifacts/persistence.js");
+  const selectorPath = require.resolve("../dist/services/state/infrastructure/TrustedSnapshotSelector.js");
   const stateServicePath = require.resolve("../dist/services/state/StateService.js");
   const savedPersistence = require.cache[persistencePath];
+  const savedSelector = require.cache[selectorPath];
   const savedStateService = require.cache[stateServicePath];
 
   try {
@@ -743,19 +770,23 @@ test("A8 (P0-C2): 150-chapter synthetic snapshot boundary isolates future chapte
       loaded: true,
       exports: { artifactPrisma: fakePrisma, buildContentHash },
     };
+    delete require.cache[selectorPath];
     delete require.cache[stateServicePath];
     const { StateService } = require(stateServicePath);
     const service = new StateService();
 
-    const before70 = await service.getLatestSnapshotBeforeChapter("novel-150", 70);
-    assert.equal(before70?.id, "snap-69");
+    const before60 = await service.getLatestSnapshotBeforeChapter("novel-150", 60);
+    assert.equal(before60?.id, "snap-059");
 
+    // 60 consecutive stale snapshots (61..120) must paginate past page 1 and recover snap-060.
     const before121 = await service.getLatestSnapshotBeforeChapter("novel-150", 121);
-    assert.equal(before121, null);
-    assert.equal(queries[1].take, 50);
+    assert.equal(before121?.id, "snap-060");
+    assert.ok(queries.length >= 3, "selector must issue paginated scan queries across 60 stale rows");
   } finally {
     if (savedPersistence) require.cache[persistencePath] = savedPersistence;
     else delete require.cache[persistencePath];
+    if (savedSelector) require.cache[selectorPath] = savedSelector;
+    else delete require.cache[selectorPath];
     if (savedStateService) require.cache[stateServicePath] = savedStateService;
     else delete require.cache[stateServicePath];
   }

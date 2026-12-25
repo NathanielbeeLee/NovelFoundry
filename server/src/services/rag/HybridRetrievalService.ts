@@ -12,6 +12,15 @@ import { RagRerankerService, resolveRerankerCandidateLimit } from "./RagReranker
 
 const RRF_K = 60;
 const NON_KNOWLEDGE_OWNER_TYPES = RAG_OWNER_TYPES.filter((item) => item !== "knowledge_document");
+const TEMPORAL_RETRIEVAL_PURPOSES = new Set(["chapter_writing", "chapter_planning", "chapter_audit"]);
+const TEMPORAL_SAFE_BASE_OWNER_TYPES: RagOwnerType[] = [
+  "chapter",
+  "chapter_summary",
+  "consistency_fact",
+  "character_timeline",
+  "world",
+  "bible",
+];
 
 function toOwnerTypes(raw?: RagOwnerType[]): RagOwnerType[] | undefined {
   if (!raw || raw.length === 0) {
@@ -242,21 +251,47 @@ export class HybridRetrievalService {
       ? Math.max(finalTopK, rerankerCandidateLimit)
       : finalTopK;
     const facets = normalizeRagFacets(options.facets);
-    const filteredBaseOwnerTypes = (options.ownerTypes ?? NON_KNOWLEDGE_OWNER_TYPES)
-      .filter((item) => item !== "knowledge_document");
+    const isTemporalPurpose = Boolean(options.purpose && TEMPORAL_RETRIEVAL_PURPOSES.has(options.purpose));
+    const strictKnowledgeBindings = options.strictKnowledgeBindings ?? isTemporalPurpose;
+    const effectiveMaxChapterOrder = typeof options.maxChapterOrder === "number" && Number.isFinite(options.maxChapterOrder)
+      ? options.maxChapterOrder
+      : (isTemporalPurpose && typeof options.currentChapterOrder === "number" && Number.isFinite(options.currentChapterOrder)
+        ? Math.max(0, options.currentChapterOrder - 1)
+        : undefined);
+    const excludeChapterScopedOwners = (isTemporalPurpose && effectiveMaxChapterOrder === undefined)
+      || (typeof effectiveMaxChapterOrder === "number" && effectiveMaxChapterOrder <= 0);
+    const chapterScopedSet = new Set<RagOwnerType>(["chapter", "chapter_summary", "consistency_fact", "character_timeline"]);
+    const basePool = isTemporalPurpose ? TEMPORAL_SAFE_BASE_OWNER_TYPES : NON_KNOWLEDGE_OWNER_TYPES;
+    const allowedBasePool = excludeChapterScopedOwners
+      ? basePool.filter((item) => !chapterScopedSet.has(item))
+      : basePool;
+    const filteredBaseOwnerTypes = (options.ownerTypes ?? allowedBasePool)
+      .filter((item) => item !== "knowledge_document" && allowedBasePool.includes(item));
     const baseOwnerTypes = options.ownerTypes
       ? toOwnerTypes(filteredBaseOwnerTypes)
-      : toOwnerTypes(NON_KNOWLEDGE_OWNER_TYPES);
+      : toOwnerTypes(allowedBasePool);
+    const bindingTarget = options.novelId
+      ? { targetType: "novel" as const, targetId: options.novelId }
+      : options.worldId
+        ? { targetType: "world" as const, targetId: options.worldId }
+        : undefined;
     const shouldSearchKnowledgeDocuments = Array.isArray(options.knowledgeDocumentIds)
       || !options.ownerTypes
       || options.ownerTypes.includes("knowledge_document");
     const knowledgeDocumentIds = shouldSearchKnowledgeDocuments
       ? await resolveKnowledgeDocumentIds({
-        targetType: options.novelId ? "novel" : options.worldId ? "world" : undefined,
-        targetId: options.novelId ?? options.worldId,
+        targetType: bindingTarget?.targetType,
+        targetId: bindingTarget?.targetId,
         knowledgeDocumentIds: options.knowledgeDocumentIds,
+        allowGlobalFallback: !strictKnowledgeBindings,
       })
       : [];
+    const chunkFilterOptions = {
+      maxChapterOrder: effectiveMaxChapterOrder,
+      purpose: options.purpose,
+      strictKnowledgeBindings,
+      bindingTarget,
+    };
 
     const baseScope: SearchScopeOptions | null = options.ownerTypes && filteredBaseOwnerTypes.length === 0
       ? null
@@ -315,7 +350,7 @@ export class HybridRetrievalService {
       const fusionStartedAt = Date.now();
       const currentRows = await filterCurrentRagChunks([
         ...baseVectorRows, ...knowledgeVectorRows, ...baseKeywordRows, ...knowledgeKeywordRows,
-      ], tenantId);
+      ], tenantId, chunkFilterOptions);
       const fusedRows = this.fuseRrf(
         currentRows.filter((row) => row.source === "vector"),
         currentRows.filter((row) => row.source === "keyword"),
@@ -377,7 +412,7 @@ export class HybridRetrievalService {
     }
 
     // Reranking may await external work; recheck source freshness at the return boundary.
-    fused = await filterCurrentRagChunks(fused, tenantId);
+    fused = await filterCurrentRagChunks(fused, tenantId, chunkFilterOptions);
     tracer.record("hits", { rows: fused });
     return fused;
     } finally {

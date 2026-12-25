@@ -42,6 +42,7 @@ import {
 } from "../../../prompting/prompts/novel/chapterLayeredContext";
 import { novelFactService } from "../fact/NovelFactService";
 import { fetchNovelContextRow } from "./context/novelContextLoader";
+import { hasNonBlankChapterAfter } from "../../state/infrastructure/TrustedSnapshotSelector";
 import {
   buildRuntimeCharacterHardFactsList,
   parseCharacterProhibitionsJson,
@@ -191,6 +192,7 @@ export class GenerationContextAssembler {
       styleContext,
       payoffLedger,
       characterResourceContext,
+      hasLaterWrittenChapters,
     ] = await Promise.all([
       this.worldContextGateway.getWorldContextBlock(novelId, { purpose: "chapter" }),
       pendingReviewProposalCountPromise,
@@ -224,7 +226,7 @@ export class GenerationContextAssembler {
           OR: [{ expiresAt: null }, { expiresAt: { gte: chapter.order } }],
         },
         orderBy: [{ importance: "asc" }, { createdAt: "desc" }],
-        take: 12,
+        take: 40,
       }),
       characterDynamicsQueryService.getOverview(novelId, {
         chapterOrder: chapter.order,
@@ -278,7 +280,28 @@ export class GenerationContextAssembler {
         chapterOrder: chapter.order,
         ...(resourceCharacterIds.length > 0 ? { characterIds: resourceCharacterIds } : {}),
       }).catch(() => null),
+      hasNonBlankChapterAfter(prisma, novelId, chapter.order),
     ]);
+    const decisionChapterIds = Array.from(new Set(
+      decisions.map((item) => item.chapterId).filter((id): id is string => Boolean(id)),
+    ));
+    const decisionChapterOrders = decisionChapterIds.length > 0
+      ? new Map(
+          (await prisma.chapter.findMany({
+            where: { novelId, id: { in: decisionChapterIds } },
+            select: { id: true, order: true },
+          })).map((row) => [row.id, row.order]),
+        )
+      : new Map<string, number>();
+    const eligibleDecisions = decisions
+      .filter((item) => {
+        if (!item.chapterId) {
+          return true;
+        }
+        const sourceOrder = decisionChapterOrders.get(item.chapterId);
+        return typeof sourceOrder === "number" && sourceOrder < chapter.order;
+      })
+      .slice(0, 12);
 
     const resolvedStateDrivenContext = await contextAssemblyService.build({
       novelId,
@@ -394,8 +417,12 @@ export class GenerationContextAssembler {
         currentLocation: item.currentLocation ?? null,
         availability: item.availability ?? null,
         prohibitions: parseCharacterProhibitionsJson(item.prohibitionsJson),
-        currentState: canonicalCharacter?.currentState ?? item.currentState ?? null,
-        currentGoal: canonicalCharacter?.currentGoal ?? item.currentGoal ?? null,
+        currentState: canonicalCharacter?.currentState
+          ?? (!hasLaterWrittenChapters ? item.currentState : null)
+          ?? null,
+        currentGoal: canonicalCharacter?.currentGoal
+          ?? (!hasLaterWrittenChapters ? item.currentGoal : null)
+          ?? null,
         appearance: item.appearance ?? null,
         physique: item.physique ?? null,
         attireStyle: item.attireStyle ?? null,
@@ -441,7 +468,7 @@ export class GenerationContextAssembler {
       targetStartChapterOrder: item.targetStartChapterOrder,
       targetEndChapterOrder: item.targetEndChapterOrder,
     }));
-    const mappedCreativeDecisions = decisions.map((item) => ({
+    const mappedCreativeDecisions = eligibleDecisions.map((item) => ({
       id: item.id,
       chapterId: item.chapterId ?? null,
       category: item.category,
@@ -644,7 +671,10 @@ export class GenerationContextAssembler {
     try {
       ragText = await ragServices.hybridRetrievalService.buildContextBlock(ragQuery, {
         novelId,
+        purpose: "chapter_writing",
         currentChapterOrder: chapter.order,
+        maxChapterOrder: Math.max(0, chapter.order - 1),
+        strictKnowledgeBindings: true,
       });
     } catch {
       ragText = "";

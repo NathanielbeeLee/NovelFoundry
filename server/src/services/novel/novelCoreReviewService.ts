@@ -256,7 +256,10 @@ export class NovelCoreReviewService {
   }
 
   async getPayoffLedger(novelId: string, chapterOrder?: number) {
-    return payoffLedgerSyncService.getPayoffLedger(novelId, { chapterOrder });
+    return payoffLedgerSyncService.getPayoffLedger(novelId, {
+      chapterOrder,
+      includeCurrentChapter: true,
+    });
   }
 
   private async reviewChapterContent(
@@ -286,7 +289,9 @@ export class NovelCoreReviewService {
             `章节审校 ${novelTitle}\n${chapterTitle}\n${content.slice(0, 1500)}`,
             {
               novelId,
-              ownerTypes: ["novel", "chapter", "chapter_summary", "consistency_fact", "character", "bible"],
+              purpose: "chapter_audit",
+              strictKnowledgeBindings: true,
+              ownerTypes: ["chapter", "chapter_summary", "consistency_fact", "character_timeline", "world", "bible"],
               finalTopK: 6,
             },
           );

@@ -77,7 +77,8 @@ export function buildRuntimeCharacterHardFacts(
   character: GenerationContextPackage["characterRoster"][number],
   pendingReview?: PendingCharacterHardFactReview | null,
 ): GenerationContextPackage["characterHardFacts"][number] {
-  const pendingFields = new Set(pendingReview?.pendingReviewFields ?? []);
+  // Pending proposals stay advisory via pendingReviewFields and must never
+  // overwrite confirmed character hard facts before approval.
   return {
     characterId: character.id,
     name: character.name,
@@ -90,12 +91,8 @@ export function buildRuntimeCharacterHardFacts(
     realm: compactText(character.realm),
     currentLocation: compactText(character.currentLocation),
     availability: compactText(character.availability),
-    currentState: pendingFields.has("currentState")
-      ? compactText(pendingReview?.currentState) ?? compactText(character.currentState)
-      : compactText(character.currentState),
-    currentGoal: pendingFields.has("currentGoal")
-      ? compactText(pendingReview?.currentGoal) ?? compactText(character.currentGoal)
-      : compactText(character.currentGoal),
+    currentState: compactText(character.currentState),
+    currentGoal: compactText(character.currentGoal),
     prohibitions: normalizeCharacterProhibitions(character.prohibitions),
     pendingReviewFields: pendingReview?.pendingReviewFields ?? [],
   };

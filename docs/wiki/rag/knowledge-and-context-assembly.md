@@ -14,8 +14,16 @@ database directly.
 ## Retrieval order
 
 Explicit document selection has priority, then project bindings, then enabled
-global documents. An explicit `ownerTypes` scope is a hard limit. Book facts,
-contracts, and chapter tasks remain higher priority than external references.
+global documents in general search. An explicit `ownerTypes` scope is a hard
+limit. Book facts, contracts, and chapter tasks remain higher priority than
+external references.
+
+For chapter-scoped temporal retrieval (`purpose: "chapter_writing"`, `"chapter_planning"`, or `"chapter_audit"`):
+
+- `HybridRetrievalService` and `CurrentRagChunkReadStore` exclude whole-book `novel` and mutable `character` owners as well as legacy mixed `bible` chunks (only `bible` chunks tagged `bibleScope: "static_rules"` without future character arcs are eligible).
+- `maxChapterOrder` enforces a live database `Chapter.order` upper bound on `chapter`, `chapter_summary`, `consistency_fact`, and `character_timeline` chunks. `maxChapterOrder <= 0` or an omitted bound in a temporal purpose fails closed by excluding all chapter-scoped owners (including legacy `order = 0` rows), and `character_timeline` requires a live, same-novel non-null `chapterId` rather than falling back to orphaned `chapterOrder` values after chapter deletion.
+- Strict knowledge bindings (`strictKnowledgeBindings: true`, enabled by default for temporal purposes) forbid falling back to unbound global enabled documents, intersect any explicit `knowledgeDocumentIds` with the target's active bindings, and re-verify active bindings in `CurrentRagChunkReadStore` after async reranking so concurrent unbinding cannot leak another book's document.
+- Unset RAG numeric environment variables (`server/src/config/rag.ts`) fall back cleanly to their documented defaults rather than coercing empty strings to `0`.
 
 Vector and keyword retrieval run in parallel, then use fusion and optional
 reranking. Reranking is fail-open and cannot be a hard dependency for basic

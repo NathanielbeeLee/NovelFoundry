@@ -4,7 +4,9 @@ import type {
   CanonicalTimelineEventState,
 } from "@novelfoundry/shared/types/canonicalState";
 import type { GenerationContextPackage } from "@novelfoundry/shared/types/chapterRuntime";
-import { artifactPrisma as prisma, currentChapterSource, buildContentHash } from "../artifacts/persistence";
+import { artifactPrisma as prisma, currentChapterSource } from "../artifacts/persistence";
+import { findLatestTrustedSnapshot, hasNonBlankChapterAfter } from "../../state/infrastructure/TrustedSnapshotSelector";
+import { collectPayoffReferencedChapterIds, projectPayoffRowsForChapterOrder } from "../../payoff/domain/payoffTemporalScope";
 import { characterResourceLedgerService } from "../characterResource/CharacterResourceLedgerService";
 
 function compactText(value: string | null | undefined, fallback = ""): string {
@@ -84,16 +86,9 @@ export class CanonicalStateService {
   async getSnapshot(novelId: string, scope: CanonicalStateScope = {}): Promise<CanonicalStateSnapshot> {
     const chapterOrder = scope.chapterOrder ?? await this.resolveChapterOrder(novelId, scope.chapterId);
     const includeCurrent = scope.includeCurrentChapterState === true;
-    const snapshotWhere = typeof chapterOrder === "number"
-      ? {
-          novelId,
-          sourceChapter: {
-            is: {
-              order: includeCurrent ? { lte: chapterOrder } : { lt: chapterOrder },
-            },
-          },
-        }
-      : { novelId };
+    const temporalUpperBound = typeof chapterOrder === "number"
+      ? (includeCurrent ? chapterOrder : chapterOrder - 1)
+      : undefined;
 
     const [
       novel,
@@ -104,6 +99,7 @@ export class CanonicalStateService {
       characterResourceItems,
       timelineRows,
       currentChapter,
+      hasLaterWrittenChapters,
     ] = await Promise.all([
       prisma.novel.findUnique({
         where: { id: novelId },
@@ -133,24 +129,36 @@ export class CanonicalStateService {
           },
         },
       }),
-      prisma.storyStateSnapshot.findFirst({
-        where: snapshotWhere,
-        orderBy: { createdAt: "desc" },
-        include: {
-          characterStates: true,
-          informationStates: true,
-          relationStates: true,
-          foreshadowStates: true,
-          sourceChapter: {
-            select: { id: true, order: true, title: true, content: true },
-          },
-        },
-      }).then((row) => row && row.sourceContentHash === buildContentHash(row.sourceChapter?.content ?? "") ? row : null),
+      findLatestTrustedSnapshot({
+        novelId,
+        ...(typeof chapterOrder === "number"
+          ? { beforeChapterOrder: chapterOrder, includeCurrentChapter: includeCurrent }
+          : {}),
+        includeMode: "full",
+        db: prisma,
+      }),
       prisma.characterRelationStage.findMany({
-        where: { novelId, isCurrent: true },
+        where: {
+          novelId,
+          ...(typeof temporalUpperBound === "number"
+            ? {
+                OR: [
+                  { chapterId: { not: null }, chapter: { is: { order: { lte: temporalUpperBound } } } },
+                  {
+                    chapterId: null,
+                    OR: [
+                      { chapterOrder: null },
+                      { chapterOrder: { lte: temporalUpperBound } },
+                    ],
+                  },
+                ],
+              }
+            : { isCurrent: true }),
+        },
         include: {
           sourceCharacter: { select: { name: true } },
           targetCharacter: { select: { name: true } },
+          chapter: { select: { order: true } },
         },
         orderBy: [{ updatedAt: "desc" }],
       }),
@@ -177,7 +185,17 @@ export class CanonicalStateService {
         take: 12,
       }),
       prisma.payoffLedgerItem.findMany({
-        where: { novelId },
+        where: {
+          novelId,
+          ...(typeof temporalUpperBound === "number"
+            ? {
+                OR: [
+                  { firstSeenChapterOrder: null },
+                  { firstSeenChapterOrder: { lte: temporalUpperBound } },
+                ],
+              }
+            : {}),
+        },
         orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
       }),
       characterResourceLedgerService.listResources(novelId).catch((error) => { if (currentChapterSource()) throw error; return []; }),
@@ -204,11 +222,49 @@ export class CanonicalStateService {
             select: { id: true, order: true, title: true, expectation: true },
           })
         : Promise.resolve(null),
+      typeof chapterOrder === "number"
+        ? hasNonBlankChapterAfter(prisma, novelId, chapterOrder)
+        : Promise.resolve(false),
     ]);
 
     if (!novel) {
       throw new Error("小说不存在。");
     }
+
+    const effectiveRelationStages = typeof temporalUpperBound === "number"
+      ? (() => {
+          const sorted = relationStages.slice().sort((left, right) => {
+            const leftOrder = left.chapter?.order ?? left.chapterOrder ?? -1;
+            const rightOrder = right.chapter?.order ?? right.chapterOrder ?? -1;
+            if (rightOrder !== leftOrder) return rightOrder - leftOrder;
+            return right.updatedAt.getTime() - left.updatedAt.getTime();
+          });
+          const latestByPair = new Map<string, typeof relationStages[number]>();
+          for (const stage of sorted) {
+            const pairKey = `${stage.sourceCharacterId}:${stage.targetCharacterId}`;
+            if (!latestByPair.has(pairKey)) {
+              latestByPair.set(pairKey, stage);
+            }
+          }
+          return Array.from(latestByPair.values());
+        })()
+      : relationStages;
+
+    const projectedPayoffItems = await (async () => {
+      if (typeof temporalUpperBound !== "number") {
+        return payoffItems;
+      }
+      const refChapterIds = collectPayoffReferencedChapterIds(payoffItems);
+      const chapterOrderMap = refChapterIds.length > 0
+        ? new Map(
+            (await prisma.chapter.findMany({
+              where: { novelId, id: { in: refChapterIds } },
+              select: { id: true, order: true },
+            })).map((ch) => [ch.id, ch.order]),
+          )
+        : new Map<string, number>();
+      return projectPayoffRowsForChapterOrder(payoffItems, temporalUpperBound, chapterOrderMap);
+    })();
 
     const activeVolume = typeof chapterOrder === "number"
       ? novel.volumePlans.find((volume) => volume.chapters.some((chapter) => chapter.chapterOrder === chapterOrder))
@@ -233,7 +289,7 @@ export class CanonicalStateService {
 
     const characters = novel.characters.map((character) => {
       const state = snapshotCharacterStates.get(character.id);
-      const relatedStages = relationStages.filter((item) => (
+      const relatedStages = effectiveRelationStages.filter((item) => (
         item.sourceCharacterId === character.id || item.targetCharacterId === character.id
       ));
       const characterResources = characterResourceItems.filter((item) => (
@@ -243,8 +299,12 @@ export class CanonicalStateService {
         characterId: character.id,
         name: character.name,
         role: character.role,
-        currentGoal: compactText(state?.currentGoal) || compactText(character.currentGoal) || null,
-        currentState: compactText(state?.summary) || compactText(character.currentState) || null,
+        currentGoal: compactText(state?.currentGoal)
+          || (!hasLaterWrittenChapters ? compactText(character.currentGoal) : "")
+          || null,
+        currentState: compactText(state?.summary)
+          || (!hasLaterWrittenChapters ? compactText(character.currentState) : "")
+          || null,
         currentPressure: state?.stressLevel != null ? `stress=${state.stressLevel}` : null,
         currentSecret: compactText(character.secret) || compactText(state?.secretExposure) || null,
         emotion: compactText(state?.emotion) || null,
@@ -256,7 +316,7 @@ export class CanonicalStateService {
       };
     });
 
-    const pendingPayoffs = payoffItems
+    const pendingPayoffs = projectedPayoffItems
       .filter((item) => item.currentStatus === "setup" || item.currentStatus === "hinted" || item.currentStatus === "pending_payoff")
       .map((item) => ({
         id: item.id,
@@ -280,7 +340,7 @@ export class CanonicalStateService {
     const urgentPayoffs = pendingPayoffs.filter((item) => typeof item.targetEndChapterOrder === "number"
       && typeof chapterOrder === "number"
       && item.targetEndChapterOrder <= chapterOrder + 1);
-    const overduePayoffs = payoffItems
+    const overduePayoffs = projectedPayoffItems
       .filter((item) => item.currentStatus === "overdue")
       .map((item) => ({
         id: item.id,

@@ -13,6 +13,7 @@ below; their source evidence is retained in local maintainer archives.
 - Startup recovery isolates auxiliary book-analysis, image, and style tasks from core novel writing and auto-director startup so auxiliary hiccups never stall writing recovery and retries never pause jobs started after launch.
 - Concurrent recovery and cancellation of batch chapter pipelines now coordinate safely without duplicate runs, resurrecting cancelled jobs, or leaving orphaned child pipelines from cancelled auto-director runs blocking new manual batches.
 - Auto-director status views now accurately keep paused recovery tasks in manual-recovery state and prevent expired background leases or stale runtime snapshots from masking approval or recovery actions.
+- Rewriting, planning, or auditing an earlier chapter in a long novel now strictly isolates future-chapter spoilers and cross-book knowledge: story state lookup paginates reliably past large stretches of outdated snapshots in chapter order, chapter retrieval blocks future chapters and unbound documents from other books (and restores intended default recall limits when RAG settings are left at defaults), character guidance and payoff ledgers reflect the historical point without leaking later outcomes, and pending character proposals no longer overwrite confirmed character facts.
 
 ### 2026-12-03
 

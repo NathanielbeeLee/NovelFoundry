@@ -119,6 +119,7 @@ export class AuditService {
       content,
       requestedTypes,
       options,
+      chapter.order,
     );
     const score = normalizeScore(structured.score ?? ruleScore(content));
     const issues = structured.issues ?? [];
@@ -191,7 +192,15 @@ export class AuditService {
         auditReports: reports,
       };
     }
-    const structured = await this.invokeAuditLLM(novelId, chapter.novel.title, chapter.title, content, requestedTypes, options);
+    const structured = await this.invokeAuditLLM(
+      novelId,
+      chapter.novel.title,
+      chapter.title,
+      content,
+      requestedTypes,
+      options,
+      chapter.order,
+    );
     const score = normalizeScore(structured.score ?? ruleScore(content));
     if (options.manualEvidenceReview) {
       const issues = structured.issues ?? [];
@@ -312,16 +321,23 @@ export class AuditService {
     content: string,
     requestedTypes: AuditType[],
     options: AuditOptions,
+    chapterOrder?: number,
   ): Promise<FullAuditOutput> {
     try {
       let ragContext = "";
       let storyModeContext = "";
       try {
+        const auditChapterOrder = options.contextPackage?.chapter.order ?? chapterOrder;
         ragContext = await ragServices.hybridRetrievalService.buildContextBlock(
           content,
           {
             novelId,
-            ownerTypes: ["novel", "chapter", "chapter_summary", "consistency_fact", "character", "bible"],
+            purpose: "chapter_audit",
+            ...(typeof auditChapterOrder === "number"
+              ? { currentChapterOrder: auditChapterOrder, maxChapterOrder: Math.max(0, auditChapterOrder - 1) }
+              : {}),
+            strictKnowledgeBindings: true,
+            ownerTypes: ["chapter", "chapter_summary", "consistency_fact", "character_timeline", "world", "bible"],
             finalTopK: 6,
           },
         );
@@ -397,16 +413,23 @@ export class AuditService {
     content: string,
     requestedTypes: AuditType[],
     options: AuditOptions,
+    chapterOrder?: number,
   ): Promise<LightAuditOutput> {
     try {
       let ragContext = "";
       let storyModeContext = "";
       try {
+        const auditChapterOrder = options.contextPackage?.chapter.order ?? chapterOrder;
         ragContext = await ragServices.hybridRetrievalService.buildContextBlock(
           content,
           {
             novelId,
-            ownerTypes: ["novel", "chapter", "chapter_summary", "consistency_fact", "character", "bible"],
+            purpose: "chapter_audit",
+            ...(typeof auditChapterOrder === "number"
+              ? { currentChapterOrder: auditChapterOrder, maxChapterOrder: Math.max(0, auditChapterOrder - 1) }
+              : {}),
+            strictKnowledgeBindings: true,
+            ownerTypes: ["chapter", "chapter_summary", "consistency_fact", "character_timeline", "world", "bible"],
             finalTopK: 3,
           },
         );

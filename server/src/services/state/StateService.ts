@@ -1,5 +1,6 @@
 import { currentChapterSummary } from "../novel/artifacts/sourcePolicy";
 import { artifactPrisma as prisma, currentChapterSource, runWithChapterSource, buildContentHash } from "../novel/artifacts/persistence";
+import { findLatestTrustedSnapshot } from "./infrastructure/TrustedSnapshotSelector";
 import { stringifyStringArray } from "../novel/novelP0Utils";
 import { payoffLedgerSyncService } from "../payoff/PayoffLedgerSyncService";
 import { openConflictService } from "./OpenConflictService";
@@ -102,17 +103,11 @@ export class StateService {
   }
 
   async getLatestSnapshot(novelId: string) {
-    return prisma.storyStateSnapshot.findFirst({
-      where: { novelId },
-      include: {
-        sourceChapter: { select: { content: true } },
-        characterStates: true,
-        relationStates: true,
-        informationStates: true,
-        foreshadowStates: true,
-      },
-      orderBy: { createdAt: "desc" },
-    }).then((row) => row && row.sourceContentHash === buildContentHash(row.sourceChapter?.content ?? "") ? row : null);
+    return findLatestTrustedSnapshot({
+      novelId,
+      includeMode: "full",
+      db: prisma,
+    });
   }
 
   async getChapterSnapshot(novelId: string, chapterId: string) {
@@ -129,25 +124,13 @@ export class StateService {
   }
 
   async getLatestSnapshotBeforeChapter(novelId: string, chapterOrder: number) {
-    const snapshots = await prisma.storyStateSnapshot.findMany({
-      where: { novelId, sourceChapter: { is: { order: { lt: chapterOrder } } } },
-      include: {
-        sourceChapter: {
-          select: {
-            order: true,
-            content: true,
-          },
-        },
-        characterStates: true,
-        relationStates: true,
-        informationStates: true,
-        foreshadowStates: true,
-      },
-      orderBy: { createdAt: "desc" },
-      take: 50,
+    return findLatestTrustedSnapshot({
+      novelId,
+      beforeChapterOrder: chapterOrder,
+      includeCurrentChapter: false,
+      includeMode: "full",
+      db: prisma,
     });
-    return snapshots.find((item) => (item.sourceChapter?.order ?? Number.MAX_SAFE_INTEGER) < chapterOrder
-      && item.sourceContentHash === buildContentHash(item.sourceChapter?.content ?? "")) ?? null;
   }
 
   async buildStateContextBlock(novelId: string, chapterOrder: number): Promise<string> {

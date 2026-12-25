@@ -177,13 +177,13 @@ export class RagSourceDocumentLoader {
         if (!bible) {
           return [];
         }
+        // Only index static world/core rules for RAG; keep future characterArcs/rawContent out
+        // so chapter writing retrieval cannot leak ending arcs.
         const content = buildJoinedText(
           bible.mainPromise ?? undefined,
           bible.coreSetting ?? undefined,
           bible.forbiddenRules ?? undefined,
-          bible.characterArcs ?? undefined,
           bible.worldRules ?? undefined,
-          bible.rawContent ?? undefined,
         );
         return content
           ? [{
@@ -194,6 +194,7 @@ export class RagSourceDocumentLoader {
             title: `bible-${bible.novelId}`,
             content,
             metadata: {
+              bibleScope: "static_rules",
               updatedAt: bible.updatedAt.toISOString(),
             },
           }]
@@ -204,7 +205,10 @@ export class RagSourceDocumentLoader {
         if (!summary) {
           return [];
         }
-        const chapter = await prisma.chapter.findUnique({ where: { id: ownerId }, select: { content: true, novelId: true } });
+        const chapter = await prisma.chapter.findUnique({
+          where: { id: ownerId },
+          select: { content: true, novelId: true, order: true },
+        });
         if (!chapter || chapter.novelId !== summary.novelId || !chapter.content?.trim()
           || !summary.sourceContentHash || summary.sourceContentHash !== buildContentHash(chapter.content)) {
           return [];
@@ -225,6 +229,8 @@ export class RagSourceDocumentLoader {
             content,
             metadata: {
               chapterId: summary.chapterId,
+              chapterOrder: chapter.order,
+              order: chapter.order,
               sourceContentHash: summary.sourceContentHash,
               sourceSummaryHash: buildSummarySourceHash(summary),
               updatedAt: summary.updatedAt.toISOString(),
@@ -233,7 +239,10 @@ export class RagSourceDocumentLoader {
           : [];
       }
       case "consistency_fact": {
-        const fact = await prisma.consistencyFact.findUnique({ where: { id: ownerId } });
+        const fact = await prisma.consistencyFact.findUnique({
+          where: { id: ownerId },
+          include: { chapter: { select: { order: true } } },
+        });
         if (!fact) {
           return [];
         }
@@ -250,6 +259,7 @@ export class RagSourceDocumentLoader {
               category: fact.category,
               source: fact.source,
               chapterId: fact.chapterId,
+              chapterOrder: fact.chapter?.order ?? null,
               updatedAt: fact.updatedAt.toISOString(),
             },
           }]

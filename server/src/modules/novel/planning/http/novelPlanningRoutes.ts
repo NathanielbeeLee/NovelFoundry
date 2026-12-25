@@ -72,8 +72,8 @@ export function registerNovelPlanningRoutes(input: RegisterNovelPlanningRoutesIn
     validate({ params: idParamsSchema, query: payoffLedgerQuerySchema }),
     async (req, res, next) => {
       try {
-        const { id } = req.params as z.infer<typeof idParamsSchema>;
-        const { chapterOrder } = req.query as z.infer<typeof payoffLedgerQuerySchema>;
+        const { id } = idParamsSchema.parse(req.params);
+        const { chapterOrder } = payoffLedgerQuerySchema.parse(req.query);
         const data = await novelService.getPayoffLedger(id, chapterOrder);
         res.status(200).json({
           success: true,

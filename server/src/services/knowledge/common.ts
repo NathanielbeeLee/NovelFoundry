@@ -52,10 +52,35 @@ export async function resolveKnowledgeDocumentIds(input: {
   targetType?: KnowledgeBindingTargetType;
   targetId?: string;
   knowledgeDocumentIds?: string[];
+  allowGlobalFallback?: boolean;
 }): Promise<string[]> {
   const explicitIds = input.knowledgeDocumentIds;
+  const strictBinding = input.allowGlobalFallback === false;
+
+  if (strictBinding && input.targetType && input.targetId) {
+    const bindings = await prisma.knowledgeBinding.findMany({
+      where: {
+        targetType: input.targetType,
+        targetId: input.targetId,
+        document: {
+          status: "enabled",
+        },
+      },
+      select: { documentId: true },
+    });
+    const boundIds = uniqueIds(bindings.map((item) => item.documentId));
+    if (Array.isArray(explicitIds)) {
+      const boundSet = new Set(boundIds);
+      return uniqueIds(explicitIds).filter((id) => boundSet.has(id));
+    }
+    return boundIds;
+  }
+
   if (Array.isArray(explicitIds)) {
     if (explicitIds.length === 0) {
+      return [];
+    }
+    if (strictBinding) {
       return [];
     }
     const rows = await prisma.knowledgeDocument.findMany({
@@ -82,6 +107,10 @@ export async function resolveKnowledgeDocumentIds(input: {
     if (bindings.length > 0) {
       return uniqueIds(bindings.map((item) => item.documentId));
     }
+  }
+
+  if (strictBinding) {
+    return [];
   }
 
   const documents = await prisma.knowledgeDocument.findMany({

@@ -57,8 +57,12 @@ export class CharacterDynamicsQueryService {
       throw new Error("小说不存在。");
     }
 
-    const currentChapterOrder = typeof options.chapterOrder === "number"
-      ? options.chapterOrder
+    const hasChapterBound = typeof options.chapterOrder === "number" && Number.isFinite(options.chapterOrder);
+    const hasLaterWrittenChapters = hasChapterBound
+      ? novel.chapters.some((chapter) => chapter.order > options.chapterOrder! && Boolean(chapter.content?.trim()))
+      : false;
+    const currentChapterOrder = hasChapterBound
+      ? options.chapterOrder!
       : novel.chapters
         .filter((chapter) => Boolean(chapter.content?.trim()))
         .map((chapter) => chapter.order)
@@ -68,12 +72,24 @@ export class CharacterDynamicsQueryService {
     const volumeWindows = buildVolumeWindows(novel.volumePlans);
     const currentVolume = resolveCurrentVolume(volumeWindows, currentChapterOrder);
     const currentVolumeChapterOrders = new Set(
-      novel.volumePlans.find((volume) => volume.id === currentVolume?.id)?.chapters.map((chapter) => chapter.chapterOrder) ?? [],
+      (novel.volumePlans.find((volume) => volume.id === currentVolume?.id)?.chapters.map((chapter) => chapter.chapterOrder) ?? [])
+        .filter((order) => !hasChapterBound || order < options.chapterOrder!),
     );
 
     const [candidateRows, assignmentRows, factionRows, relationStageRows, timelineRows] = await Promise.all([
       prisma.characterCandidate.findMany({
-        where: { novelId, status: "pending" },
+        where: {
+          novelId,
+          status: "pending",
+          ...(hasChapterBound
+            ? {
+                OR: [
+                  { sourceChapterId: null },
+                  { sourceChapter: { is: { order: { lt: options.chapterOrder! } } } },
+                ],
+              }
+            : {}),
+        },
         include: {
           sourceChapter: {
             select: { order: true },
@@ -95,10 +111,28 @@ export class CharacterDynamicsQueryService {
       prisma.characterFactionTrack.findMany({
         where: {
           novelId,
-          OR: [
-            { sourceType: { notIn: PROJECTION_SOURCE_TYPES } },
-            ...(currentVolume?.id
-              ? [{ sourceType: { in: PROJECTION_SOURCE_TYPES }, volumeId: currentVolume.id }]
+          AND: [
+            {
+              OR: [
+                { sourceType: { notIn: PROJECTION_SOURCE_TYPES } },
+                ...(currentVolume?.id
+                  ? [{ sourceType: { in: PROJECTION_SOURCE_TYPES }, volumeId: currentVolume.id }]
+                  : []),
+              ],
+            },
+            ...(hasChapterBound
+              ? [{
+                  OR: [
+                    { chapterId: { not: null }, chapter: { is: { order: { lt: options.chapterOrder! } } } },
+                    {
+                      chapterId: null,
+                      OR: [
+                        { chapterOrder: null },
+                        { chapterOrder: { lt: options.chapterOrder! } },
+                      ],
+                    },
+                  ],
+                }]
               : []),
           ],
         },
@@ -106,17 +140,38 @@ export class CharacterDynamicsQueryService {
           volume: {
             select: { title: true },
           },
+          chapter: {
+            select: { order: true },
+          },
         },
         orderBy: [{ chapterOrder: "desc" }, { updatedAt: "desc" }],
       }),
       prisma.characterRelationStage.findMany({
         where: {
           novelId,
-          isCurrent: true,
-          OR: [
-            { sourceType: { notIn: PROJECTION_SOURCE_TYPES } },
-            ...(currentVolume?.id
-              ? [{ sourceType: { in: PROJECTION_SOURCE_TYPES }, volumeId: currentVolume.id }]
+          ...(hasChapterBound ? {} : { isCurrent: true }),
+          AND: [
+            {
+              OR: [
+                { sourceType: { notIn: PROJECTION_SOURCE_TYPES } },
+                ...(currentVolume?.id
+                  ? [{ sourceType: { in: PROJECTION_SOURCE_TYPES }, volumeId: currentVolume.id }]
+                  : []),
+              ],
+            },
+            ...(hasChapterBound
+              ? [{
+                  OR: [
+                    { chapterId: { not: null }, chapter: { is: { order: { lt: options.chapterOrder! } } } },
+                    {
+                      chapterId: null,
+                      OR: [
+                        { chapterOrder: null },
+                        { chapterOrder: { lt: options.chapterOrder! } },
+                      ],
+                    },
+                  ],
+                }]
               : []),
           ],
         },
@@ -124,6 +179,7 @@ export class CharacterDynamicsQueryService {
           sourceCharacter: { select: { name: true } },
           targetCharacter: { select: { name: true } },
           volume: { select: { title: true } },
+          chapter: { select: { order: true } },
         },
         orderBy: [{ chapterOrder: "desc" }, { updatedAt: "desc" }],
       }),
@@ -131,6 +187,7 @@ export class CharacterDynamicsQueryService {
         ? prisma.characterTimeline.findMany({
             where: {
               novelId,
+              ...(hasChapterBound ? { chapterId: { not: null } } : {}),
               chapterOrder: { in: Array.from(currentVolumeChapterOrders) },
             },
             select: {
@@ -143,8 +200,26 @@ export class CharacterDynamicsQueryService {
 
     const candidates = candidateRows.map((row) => toCharacterCandidate(row));
     const assignments = assignmentRows.map((row) => toCharacterVolumeAssignment(row));
-    const factionTracks = factionRows.map((row) => toCharacterFactionTrack(row));
-    const relations = relationStageRows.map((row) => toCharacterRelationStage(row));
+    const factionTracks = factionRows.map((row) => toCharacterFactionTrack({
+      ...row,
+      chapterOrder: row.chapter?.order ?? row.chapterOrder,
+    }));
+    const rawRelations = relationStageRows.map((row) => toCharacterRelationStage({
+      ...row,
+      chapterOrder: row.chapter?.order ?? row.chapterOrder,
+    }));
+    const relations = hasChapterBound
+      ? (() => {
+          const latestByPair = new Map<string, typeof rawRelations[number]>();
+          for (const stage of rawRelations.slice().sort(compareDynamicRows)) {
+            const pairKey = `${stage.sourceCharacterId}:${stage.targetCharacterId}`;
+            if (!latestByPair.has(pairKey)) {
+              latestByPair.set(pairKey, stage);
+            }
+          }
+          return Array.from(latestByPair.values());
+        })()
+      : rawRelations;
 
     const assignmentByCharacterId = new Map(assignments.map((assignment) => [assignment.characterId, assignment]));
     const appearanceOrdersByCharacterId = new Map<string, number[]>();
@@ -169,7 +244,9 @@ export class CharacterDynamicsQueryService {
 
     const characters = novel.characters
       .map((character) => buildOverviewItem({
-        character,
+        character: hasLaterWrittenChapters
+          ? { ...character, currentState: null, currentGoal: null }
+          : character,
         assignment: assignmentByCharacterId.get(character.id) ?? null,
         factionTrack: factionTrackByCharacterId.get(character.id) ?? null,
         appearanceOrders: appearanceOrdersByCharacterId.get(character.id) ?? [],

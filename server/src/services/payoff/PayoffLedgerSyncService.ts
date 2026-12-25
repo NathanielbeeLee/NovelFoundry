@@ -2,6 +2,7 @@ import type { LLMProvider } from "@novelfoundry/shared/types/llm";
 import type { AuditReport, OpenConflict, PayoffLedgerResponse } from "@novelfoundry/shared/types/novel";
 import type { PayoffLedgerItem } from "@novelfoundry/shared/types/payoffLedger";
 import { artifactPrisma as prisma, runWithChapterSource, StaleChapterSourceError, buildContentHash } from "../novel/artifacts/persistence";
+import { findLatestTrustedSnapshot } from "../state/infrastructure/TrustedSnapshotSelector";
 import { runStructuredPrompt } from "../../prompting/core/promptRunner";
 import { payoffLedgerSyncPrompt } from "../../prompting/prompts/payoff/payoffLedgerSync.prompts";
 import {
@@ -20,6 +21,7 @@ import {
   normalizePayoffLedgerPromptChapterRefs,
 } from "./payoffLedgerChapterRefs";
 import { resolveSupersededBookContractLedgerKeys } from "./domain/payoffLedgerSourceLifecycle";
+import { collectPayoffReferencedChapterIds, projectPayoffRowsForChapterOrder } from "./domain/payoffTemporalScope";
 import { buildBookContractPayoffSources } from "./sources/bookContractPayoffSources";
 
 interface PayoffLedgerSyncOptions {
@@ -34,6 +36,7 @@ interface PayoffLedgerSyncOptions {
 
 interface PayoffLedgerReadOptions extends PayoffLedgerSyncOptions {
   syncIfMissing?: boolean;
+  includeCurrentChapter?: boolean;
 }
 
 function compactText(value: string | null | undefined, fallback = "无"): string {
@@ -170,31 +173,38 @@ export class PayoffLedgerSyncService {
           },
         },
       }),
-      prisma.storyStateSnapshot.findFirst({
-        where: { novelId },
-        orderBy: { createdAt: "desc" },
-        include: {
-          sourceChapter: {
-            select: {
-              id: true,
-              order: true,
-              title: true,
-              content: true,
-            },
-          },
-          foreshadowStates: true,
-        },
-      }).then((row) => row && row.sourceContentHash === buildContentHash(row.sourceChapter?.content ?? "") ? row : null),
+      findLatestTrustedSnapshot({
+        novelId,
+        ...(typeof chapterOrder === "number"
+          ? { beforeChapterOrder: chapterOrder, includeCurrentChapter: true }
+          : {}),
+        includeMode: "foreshadow_only",
+        db: prisma,
+      }),
       prisma.openConflict.findMany({
         where: {
           novelId,
           status: "open",
+          ...(typeof chapterOrder === "number"
+            ? {
+                OR: [
+                  { chapter: { is: null } },
+                  { chapter: { is: { order: { lte: chapterOrder } } } },
+                ],
+              }
+            : {}),
         },
         orderBy: [{ updatedAt: "desc" }],
         take: 8,
       }),
       prisma.auditReport.findMany({
-        where: { novelId, auditType: "plot" },
+        where: {
+          novelId,
+          auditType: "plot",
+          ...(typeof chapterOrder === "number"
+            ? { chapter: { is: { order: { lte: chapterOrder } } } }
+            : {}),
+        },
         orderBy: [{ createdAt: "desc" }],
         take: 4,
         include: {
@@ -360,13 +370,27 @@ export class PayoffLedgerSyncService {
     let rows = await this.loadLedgerRows(novelId);
     if (rows.length === 0 && options.syncIfMissing !== false) {
       try {
-        const synced = await this.syncLedger(novelId, options);
-        return synced;
+        await this.syncLedger(novelId, options);
       } catch {
-        rows = await this.loadLedgerRows(novelId);
+        // Fall through to read whatever rows are currently persisted.
       }
+      rows = await this.loadLedgerRows(novelId);
     }
-    return buildPayoffLedgerResponse(rows.map(mapPayoffLedgerRow), options.chapterOrder);
+    let projectedRows = rows;
+    if (typeof options.chapterOrder === "number" && Number.isFinite(options.chapterOrder)) {
+      const maxOrder = options.includeCurrentChapter ? options.chapterOrder : options.chapterOrder - 1;
+      const refChapterIds = collectPayoffReferencedChapterIds(rows);
+      const chapterOrderMap = refChapterIds.length > 0
+        ? new Map(
+            (await prisma.chapter.findMany({
+              where: { novelId, id: { in: refChapterIds } },
+              select: { id: true, order: true },
+            })).map((ch) => [ch.id, ch.order]),
+          )
+        : new Map<string, number>();
+      projectedRows = projectPayoffRowsForChapterOrder(rows, maxOrder, chapterOrderMap);
+    }
+    return buildPayoffLedgerResponse(projectedRows.map(mapPayoffLedgerRow), options.chapterOrder);
   }
 
   async syncLedger(novelId: string, options: PayoffLedgerSyncOptions = {}): Promise<PayoffLedgerResponse> {

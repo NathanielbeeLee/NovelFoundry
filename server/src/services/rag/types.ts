@@ -74,6 +74,8 @@ export interface RetrievedChunk {
   source: "vector" | "keyword" | "reranked";
 }
 
+export type RagRetrievalPurpose = "chapter_writing" | "chapter_planning" | "chapter_audit" | "general";
+
 export interface RagSearchOptions {
   tenantId?: string;
   novelId?: string;
@@ -86,6 +88,12 @@ export interface RagSearchOptions {
   finalTopK?: number;
   rerankerEnabled?: boolean;
   rerankerCandidateLimit?: number;
+  /** 检索用途：章节写作/规划/审校模式自动启用时间与防剧透白名单 */
+  purpose?: RagRetrievalPurpose;
+  /** 允许进入结果的最大章节序号（0 表示第 1 章前无历史章节） */
+  maxChapterOrder?: number;
+  /** 严格限制仅召回显式绑定的知识文档，禁止无绑定时回退全局知识库 */
+  strictKnowledgeBindings?: boolean;
   /** 当前章节序号，用于叙事距离衰减：距离越近的章节权重越高 */
   currentChapterOrder?: number;
   /** 距离衰减系数，默认 0.05，越大衰减越快 */
