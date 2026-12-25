@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { chapterPayoffPlanSchema } from "@novelfoundry/shared/types/canonicalState";
 import type { VolumeCountRange } from "@novelfoundry/shared/types/novel";
 import {
   getVolumeBeatRoleLabel,
@@ -38,12 +39,16 @@ const generatedVolumeSkeletonSchema = z.object({
 const generatedChapterListItemSchema = z.object({
   title: z.string().trim().min(1).max(32),
   summary: z.string().trim().min(1).max(240),
+  payoffRefs: z.array(z.string().trim().min(1).max(160)).max(8).default([]),
+  payoffPlans: z.array(chapterPayoffPlanSchema).max(6).default([]),
 });
 
 const generatedChapterBeatBlockItemSchema = z.preprocess((raw) => normalizeChapterListItemPayload(raw), z.object({
   title: z.string().trim().min(1).max(32),
   summary: z.string().trim().min(1).max(240),
   beatKey: z.string().trim().min(1).max(64),
+  payoffRefs: z.array(z.string().trim().min(1).max(160)).max(8).default([]),
+  payoffPlans: z.array(chapterPayoffPlanSchema).max(6).default([]),
 }));
 
 const generatedVolumeStrategyVolumeSchema = z.object({

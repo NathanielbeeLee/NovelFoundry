@@ -82,19 +82,7 @@ function validatePurposeDistinct(output: { purpose: string }, input: VolumeChapt
   return output;
 }
 
-function validateBoundaryContract(
-  output: {
-    exclusiveEvent: string;
-    endingState: string;
-    nextChapterEntryState: string;
-    conflictLevel: number;
-    revealLevel: number;
-    targetWordCount: number;
-    mustAvoid: string;
-    payoffRefs: string[];
-  },
-  input: VolumeChapterDetailPromptInput,
-): {
+function validateBoundaryContract<T extends {
   exclusiveEvent: string;
   endingState: string;
   nextChapterEntryState: string;
@@ -103,7 +91,10 @@ function validateBoundaryContract(
   targetWordCount: number;
   mustAvoid: string;
   payoffRefs: string[];
-} {
+}>(
+  output: T,
+  input: VolumeChapterDetailPromptInput,
+): T {
   const sortedChapters = input.targetVolume.chapters
     .slice()
     .sort((left, right) => left.chapterOrder - right.chapterOrder);

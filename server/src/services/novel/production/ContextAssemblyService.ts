@@ -4,11 +4,16 @@ import type {
   CanonicalPayoffState,
   CanonicalTimelineEventState,
   ChapterPayoffDirective,
+  ChapterPayoffPlan,
   ChapterStateGoal,
   GenerationNextAction,
   NovelControlPolicy,
 } from "@novelfoundry/shared/types/canonicalState";
 import { canonicalStateService, type CanonicalStateScope } from "../state/CanonicalStateService";
+import {
+  dedupeCanonicalPayoffs,
+  resolveAuthorizedChapterPayoffDirectives,
+} from "./domain/payoffDirectiveAuthorization";
 import { generationDecisionEngine } from "./GenerationDecisionEngine";
 
 export interface BuildStateDrivenContextInput extends CanonicalStateScope {
@@ -17,6 +22,9 @@ export interface BuildStateDrivenContextInput extends CanonicalStateScope {
   pendingReviewProposalCount?: number;
   openAuditIssueCount?: number;
   hasRepairableDraft?: boolean;
+  authorizedPayoffPlans?: ChapterPayoffPlan[];
+  retiredLedgerKeys?: Set<string>;
+  setupAnchorsByLedgerKey?: Map<string, { chapterOrder: number | null; excerpt: string }>;
 }
 
 export interface StateDrivenContextBundle {
@@ -35,87 +43,39 @@ function takeTop<T>(items: T[], limit: number): T[] {
 }
 
 export function dedupePayoffsByIdentity(payoffs: CanonicalPayoffState[]): CanonicalPayoffState[] {
-  const seen = new Set<string>();
-  const unique: CanonicalPayoffState[] = [];
-  for (const payoff of payoffs) {
-    const key = payoff.ledgerKey?.trim()
-      || payoff.id?.trim()
-      || normalizeForBoundaryMatch(payoff.title);
-    if (!key || seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    unique.push(payoff);
-  }
-  return unique;
-}
-
-function normalizeForBoundaryMatch(value: string | null | undefined): string {
-  return (value ?? "").trim().toLowerCase();
-}
-
-function resolveForbiddenReveal(
-  payoff: CanonicalPayoffState,
-  protectedSecrets: string[],
-): string | null {
-  const haystack = normalizeForBoundaryMatch(`${payoff.title}\n${payoff.summary}\n${payoff.statusReason ?? ""}`);
-  return protectedSecrets.find((secret) => {
-    const normalized = normalizeForBoundaryMatch(secret);
-    return normalized.length > 0 && haystack.includes(normalized);
-  }) ?? null;
-}
-
-function buildPayoffDirective(
-  payoff: CanonicalPayoffState,
-  chapterOrder: number,
-  protectedSecrets: string[],
-): ChapterPayoffDirective {
-  const forbiddenReveal = resolveForbiddenReveal(payoff, protectedSecrets);
-  if (forbiddenReveal) {
-    return {
-      title: payoff.title,
-      ledgerKey: payoff.ledgerKey,
-      operation: "forbid",
-      reason: "该 payoff 触及当前受保护信息，本章只能保持压力或铺垫，不得揭开答案。",
-      forbiddenReveal,
-    };
-  }
-
-  const targetStart = payoff.targetStartChapterOrder;
-  const operation: ChapterPayoffDirective["operation"] = payoff.currentStatus === "setup"
-    ? (typeof targetStart === "number" && targetStart <= chapterOrder ? "touch" : "seed")
-    : payoff.currentStatus === "hinted"
-      ? "touch"
-      : payoff.currentStatus === "pending_payoff" || payoff.currentStatus === "overdue"
-        ? "pressure"
-        : "touch";
-  const reason = payoff.statusReason?.trim()
-    || payoff.summary?.trim()
-    || "按当前章节窗口轻触该伏笔，不提前兑现。";
-  return {
-    title: payoff.title,
-    ledgerKey: payoff.ledgerKey,
-    operation,
-    reason,
-    forbiddenReveal: null,
-  };
+  return dedupeCanonicalPayoffs(payoffs);
 }
 
 export function buildChapterPayoffDirectives(
   snapshot: Awaited<ReturnType<typeof canonicalStateService.getSnapshot>>,
   protectedSecrets: string[],
+  options?: {
+    authorizedPayoffPlans?: ChapterPayoffPlan[];
+    retiredLedgerKeys?: Set<string>;
+    setupAnchorsByLedgerKey?: Map<string, { chapterOrder: number | null; excerpt: string }>;
+  },
 ): ChapterPayoffDirective[] {
   const chapterOrder = snapshot.narrative.currentChapterOrder ?? 0;
-  const uniquePayoffs = dedupePayoffsByIdentity([
-    ...snapshot.narrative.overduePayoffs,
-    ...snapshot.narrative.urgentPayoffs,
-    ...snapshot.narrative.pendingPayoffs,
-  ]);
-  return takeTop(uniquePayoffs, 5).map((payoff) => buildPayoffDirective(payoff, chapterOrder, protectedSecrets));
+  return resolveAuthorizedChapterPayoffDirectives({
+    chapterOrder,
+    overduePayoffs: snapshot.narrative.overduePayoffs,
+    urgentPayoffs: snapshot.narrative.urgentPayoffs,
+    pendingPayoffs: snapshot.narrative.pendingPayoffs,
+    protectedSecrets,
+    authorizedPayoffPlans: options?.authorizedPayoffPlans,
+    retiredLedgerKeys: options?.retiredLedgerKeys,
+    setupAnchorsByLedgerKey: options?.setupAnchorsByLedgerKey,
+    limit: 5,
+  });
 }
 
 function buildChapterStateGoal(
   snapshot: Awaited<ReturnType<typeof canonicalStateService.getSnapshot>>,
+  options?: {
+    authorizedPayoffPlans?: ChapterPayoffPlan[];
+    retiredLedgerKeys?: Set<string>;
+    setupAnchorsByLedgerKey?: Map<string, { chapterOrder: number | null; excerpt: string }>;
+  },
 ): ChapterStateGoal | null {
   if (
     !snapshot.narrative.currentChapterId
@@ -125,6 +85,7 @@ function buildChapterStateGoal(
   }
   const allHiddenKnowledge = snapshot.narrative.hiddenKnowledge ?? [];
   const protectedSecrets = takeTop(allHiddenKnowledge, 4);
+  const directives = buildChapterPayoffDirectives(snapshot, allHiddenKnowledge, options);
   const uniquePayoffs = dedupePayoffsByIdentity([
     ...snapshot.narrative.overduePayoffs,
     ...snapshot.narrative.urgentPayoffs,
@@ -139,8 +100,14 @@ function buildChapterStateGoal(
       snapshot.characters.flatMap((item) => item.relationStageLabels.map((label) => `${item.name}: ${label}`)),
       3,
     ),
-    targetPayoffs: takeTop(uniquePayoffs.map((item) => item.title), 3),
-    targetPayoffDirectives: buildChapterPayoffDirectives(snapshot, allHiddenKnowledge),
+    targetPayoffs: takeTop(
+      Array.from(new Set([
+        ...directives.filter((item) => item.operation !== "forbid").map((item) => item.title),
+        ...uniquePayoffs.map((item) => item.title),
+      ])),
+      3,
+    ),
+    targetPayoffDirectives: directives,
     protectedSecrets,
   };
 }
@@ -165,10 +132,15 @@ export class ContextAssemblyService {
       ...snapshot.narrative.urgentPayoffs,
       ...snapshot.narrative.pendingPayoffs,
     ]);
+    const directiveOptions = {
+      authorizedPayoffPlans: input.authorizedPayoffPlans,
+      retiredLedgerKeys: input.retiredLedgerKeys,
+      setupAnchorsByLedgerKey: input.setupAnchorsByLedgerKey,
+    };
     return {
       snapshot,
       nextAction,
-      chapterStateGoal: buildChapterStateGoal(snapshot),
+      chapterStateGoal: buildChapterStateGoal(snapshot, directiveOptions),
       localCharacters: takeTop(snapshot.characters, 6),
       localConflicts: takeTop(snapshot.narrative.openConflicts, 4),
       localPayoffs: takeTop(uniquePayoffs, 6),

@@ -1,4 +1,7 @@
 import {
+  normalizeChapterPayoffPlans,
+} from "@novelfoundry/shared/types/canonicalState";
+import {
   getVolumeBeatRoleLabel,
   getVolumeBeatSlot,
   resolveVolumeBeatSlotKey,
@@ -213,20 +216,25 @@ export function normalizeChapterListItemPayload(raw: unknown, expectedBeatKey?: 
     title: ["chapterTitle", "name"],
     summary: ["description", "content", "outline"],
     beatKey: ["beat", "beat_key", "stageKey", "stage_key"],
+    payoffRefs: ["payoff_refs", "payoffs", "兑现关联"],
+    payoffPlans: ["payoff_plans", "payoffOperations", "payoff_operations", "伏笔安排"],
   });
-  if (
-    expectedBeatKey
-    && normalized
-    && typeof normalized === "object"
-    && !Array.isArray(normalized)
-    && (normalized as Record<string, unknown>).beatKey == null
-  ) {
-    return {
-      ...normalized as Record<string, unknown>,
-      beatKey: expectedBeatKey,
-    };
+  if (!normalized || typeof normalized !== "object" || Array.isArray(normalized)) {
+    return normalized;
   }
-  return normalized;
+  const record = normalized as Record<string, unknown>;
+  const payoffPlans = normalizeChapterPayoffPlans(record.payoffPlans);
+  const rawPayoffRefs = normalizeStringArray(record.payoffRefs);
+  const payoffRefs = Array.from(new Set([
+    ...(Array.isArray(rawPayoffRefs) ? rawPayoffRefs.map((item) => String(item).trim()).filter(Boolean) : []),
+    ...payoffPlans.map((plan) => plan.ledgerKey),
+  ])).slice(0, 8);
+  return {
+    ...record,
+    ...(expectedBeatKey && record.beatKey == null ? { beatKey: expectedBeatKey } : {}),
+    payoffRefs,
+    payoffPlans,
+  };
 }
 
 export function normalizeChapterBeatBlockPayload(

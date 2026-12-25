@@ -1,3 +1,4 @@
+import { normalizeChapterPayoffPlans } from "@novelfoundry/shared/types/canonicalState";
 import type {
   VolumeBeat,
   VolumeBeatSheet,
@@ -415,6 +416,20 @@ export function mergeChapterList(
 
       for (const [chapterIndex, chapter] of generatedBlock.chapters.entries()) {
         const existingChapter = existingBeatChapters[chapterIndex];
+        const generatedPayoffPlans = normalizeChapterPayoffPlans(
+          (chapter as { payoffPlans?: unknown }).payoffPlans,
+        );
+        const generatedPayoffRefs = Array.isArray((chapter as { payoffRefs?: unknown }).payoffRefs)
+          ? ((chapter as { payoffRefs?: unknown[] }).payoffRefs ?? [])
+            .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+          : [];
+        const mergedPayoffPlans = generatedPayoffPlans.length > 0
+          ? generatedPayoffPlans
+          : (existingChapter?.payoffPlans ?? []);
+        const mergedPayoffRefs = Array.from(new Set([
+          ...(generatedPayoffRefs.length > 0 ? generatedPayoffRefs : (existingChapter?.payoffRefs ?? [])),
+          ...mergedPayoffPlans.map((plan) => plan.ledgerKey),
+        ]));
         nextChapters.push({
           id: existingChapter?.id,
           volumeId: volume.id,
@@ -433,7 +448,8 @@ export function mergeChapterList(
           mustAvoid: existingChapter?.mustAvoid ?? null,
           taskSheet: existingChapter?.taskSheet ?? null,
           sceneCards: existingChapter?.sceneCards ?? null,
-          payoffRefs: existingChapter?.payoffRefs ?? [],
+          payoffRefs: mergedPayoffRefs,
+          payoffPlans: mergedPayoffPlans,
           createdAt: existingChapter?.createdAt ?? new Date(0).toISOString(),
           updatedAt: existingChapter?.updatedAt ?? new Date(0).toISOString(),
         });
@@ -537,12 +553,19 @@ export function mergeChapterDetail(params: {
             revealLevel: typeof generatedDetail.revealLevel === "number" ? generatedDetail.revealLevel : chapter.revealLevel,
             targetWordCount: typeof generatedDetail.targetWordCount === "number" ? generatedDetail.targetWordCount : chapter.targetWordCount,
             mustAvoid: typeof generatedDetail.mustAvoid === "string" ? generatedDetail.mustAvoid : chapter.mustAvoid,
-            payoffRefs: Array.isArray(generatedDetail.payoffRefs)
-              ? generatedDetail.payoffRefs.filter((item): item is string => typeof item === "string")
-              : chapter.payoffRefs,
+            payoffRefs: Array.from(new Set([
+              ...(Array.isArray(generatedDetail.payoffRefs)
+                ? generatedDetail.payoffRefs.filter((item): item is string => typeof item === "string")
+                : chapter.payoffRefs),
+              ...normalizeChapterPayoffPlans(generatedDetail.payoffPlans).map((plan) => plan.ledgerKey),
+            ])),
+            payoffPlans: normalizeChapterPayoffPlans(generatedDetail.payoffPlans).length > 0
+              ? normalizeChapterPayoffPlans(generatedDetail.payoffPlans)
+              : (chapter.payoffPlans ?? []),
           };
         }
         const conflictLevelPatch = resolveMergedConflictLevel(chapter, generatedDetail);
+        const detailPayoffPlans = normalizeChapterPayoffPlans(generatedDetail.payoffPlans);
         return {
           ...chapter,
           purpose: typeof generatedDetail.purpose === "string" ? generatedDetail.purpose : chapter.purpose,
@@ -555,9 +578,13 @@ export function mergeChapterDetail(params: {
           revealLevel: typeof generatedDetail.revealLevel === "number" ? generatedDetail.revealLevel : chapter.revealLevel,
           targetWordCount: typeof generatedDetail.targetWordCount === "number" ? generatedDetail.targetWordCount : chapter.targetWordCount,
           mustAvoid: typeof generatedDetail.mustAvoid === "string" ? generatedDetail.mustAvoid : chapter.mustAvoid,
-          payoffRefs: Array.isArray(generatedDetail.payoffRefs)
-            ? generatedDetail.payoffRefs.filter((item): item is string => typeof item === "string")
-            : chapter.payoffRefs,
+          payoffRefs: Array.from(new Set([
+            ...(Array.isArray(generatedDetail.payoffRefs)
+              ? generatedDetail.payoffRefs.filter((item): item is string => typeof item === "string")
+              : chapter.payoffRefs),
+            ...detailPayoffPlans.map((plan) => plan.ledgerKey),
+          ])),
+          payoffPlans: detailPayoffPlans.length > 0 ? detailPayoffPlans : (chapter.payoffPlans ?? []),
           taskSheet: typeof generatedDetail.taskSheet === "string" ? generatedDetail.taskSheet : chapter.taskSheet,
           sceneCards: typeof generatedDetail.sceneCards === "string" ? generatedDetail.sceneCards : chapter.sceneCards,
         };

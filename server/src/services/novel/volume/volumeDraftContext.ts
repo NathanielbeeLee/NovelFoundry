@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { normalizeChapterPayoffPlans } from "@novelfoundry/shared/types/canonicalState";
 import type {
   VolumeChapterPlan,
   VolumePlan,
@@ -79,7 +80,11 @@ function normalizeChapterInput(raw: unknown, fallbackOrder: number): Omit<Volume
     mustAvoid: normalizeText(record.mustAvoid),
     taskSheet: normalizeText(record.taskSheet),
     sceneCards: normalizeText(record.sceneCards),
-    payoffRefs: normalizeStringArray(record.payoffRefs),
+    payoffRefs: Array.from(new Set([
+      ...normalizeStringArray(record.payoffRefs),
+      ...normalizeChapterPayoffPlans(record.payoffPlans).map((plan) => plan.ledgerKey),
+    ])),
+    payoffPlans: normalizeChapterPayoffPlans(record.payoffPlans),
     createdAt: new Date(0).toISOString(),
     updatedAt: new Date(0).toISOString(),
   };

@@ -198,16 +198,30 @@ export function stringifyChapterResourceText(items: Awaited<ReturnType<typeof ch
   ].filter(Boolean).join(" | ")).join("\n");
 }
 
-export function stringifyPayoffText(items: Array<{
-  ledgerKey: string;
-  title: string;
-  currentStatus: string;
-  summary: string;
-  targetStartChapterOrder: number | null;
-  targetEndChapterOrder: number | null;
-  lastTouchedChapterOrder: number | null;
-}>): string {
-  return items.slice(0, 20).map((item) => [
+export function stringifyPayoffText(
+  items: Array<{
+    ledgerKey: string;
+    title: string;
+    currentStatus: string;
+    summary: string;
+    targetStartChapterOrder: number | null;
+    targetEndChapterOrder: number | null;
+    lastTouchedChapterOrder: number | null;
+  }>,
+  prioritizedLedgerKeys?: Iterable<string>,
+): string {
+  const prioritySet = new Set(
+    Array.from(prioritizedLedgerKeys ?? [])
+      .map((key) => key.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const ordered = prioritySet.size > 0
+    ? [
+        ...items.filter((item) => prioritySet.has(item.ledgerKey.trim().toLowerCase())),
+        ...items.filter((item) => !prioritySet.has(item.ledgerKey.trim().toLowerCase())),
+      ]
+    : items;
+  return ordered.slice(0, 20).map((item) => [
     `- ${item.ledgerKey} | ${item.title}`,
     `status=${item.currentStatus}`,
     item.targetStartChapterOrder || item.targetEndChapterOrder

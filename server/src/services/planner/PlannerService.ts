@@ -16,7 +16,9 @@ import { buildPlannerStyleEngineSummary } from "./plannerContextHelpers";
 import {
   buildChapterExecutionContractHash,
   readPlanExecutionContractHash,
+  readPlanPayoffPlans,
 } from "./plannerPersistence";
+import { readActiveLinkedPageChapter } from "../novel/volume/pageContract";
 import { plannerPlanQueryService } from "./query";
 import { plannerReplanService, type ReplanInput } from "./replan";
 import { buildReplanDecision } from "./replanDecision";
@@ -45,26 +47,75 @@ export class PlannerService {
   async ensureChapterPlan(novelId: string, chapterId: string, options: PlannerOptions = {}) {
     const existing = await this.getChapterPlan(novelId, chapterId);
     if (existing && existing.scenes.length > 0) {
-      const chapter = await prisma.chapter.findFirst({
-        where: { id: chapterId, novelId },
-        select: {
-          expectation: true,
-          targetWordCount: true,
-          conflictLevel: true,
-          revealLevel: true,
-          mustAvoid: true,
-          taskSheet: true,
-          sceneCards: true,
-          hook: true,
-        },
-      });
-      const currentContractHash = chapter ? buildChapterExecutionContractHash(chapter) : null;
+      const [chapter, linkedPageChapter] = await Promise.all([
+        prisma.chapter.findFirst({
+          where: { id: chapterId, novelId },
+          select: {
+            order: true,
+            expectation: true,
+            targetWordCount: true,
+            conflictLevel: true,
+            revealLevel: true,
+            mustAvoid: true,
+            taskSheet: true,
+            sceneCards: true,
+            hook: true,
+          },
+        }),
+        readActiveLinkedPageChapter(prisma, novelId, chapterId).catch(() => null),
+      ]);
+      const volumePayoffPlans = linkedPageChapter?.payoffPlans ?? [];
+      const existingPayoffPlans = readPlanPayoffPlans(existing.rawPlanJson);
+      const effectivePayoffPlans = volumePayoffPlans.length > 0
+        ? volumePayoffPlans
+        : existingPayoffPlans;
+      const currentContractHash = chapter
+        ? buildChapterExecutionContractHash({
+            ...chapter,
+            payoffPlans: effectivePayoffPlans,
+          })
+        : null;
       const plannedContractHash = readPlanExecutionContractHash(existing.rawPlanJson);
       if (currentContractHash && plannedContractHash === currentContractHash) {
-        return existing;
+        // For legacy cached plans lacking any payoff authorization decision, re-evaluate once
+        // ONLY when a due/overdue payoff exists for this chapter window.
+        let needsLegacyPayoffDecision = false;
+        if (
+          chapter
+          && effectivePayoffPlans.length === 0
+          && !this.hasEvaluatedPayoffDecision(existing.rawPlanJson)
+          && typeof prisma.payoffLedgerItem?.count === "function"
+        ) {
+          const dueCount = await prisma.payoffLedgerItem.count({
+            where: {
+              novelId,
+              currentStatus: { in: ["overdue", "pending_payoff"] },
+              OR: [
+                { targetEndChapterOrder: { lte: chapter.order } },
+                { currentStatus: "overdue" },
+              ],
+            },
+          }).catch(() => 0);
+          needsLegacyPayoffDecision = dueCount > 0;
+        }
+        if (!needsLegacyPayoffDecision) {
+          return existing;
+        }
       }
     }
     return this.generateChapterPlan(novelId, chapterId, options);
+  }
+
+  private hasEvaluatedPayoffDecision(rawPlanJson: string | null | undefined): boolean {
+    if (!rawPlanJson?.trim()) {
+      return false;
+    }
+    try {
+      const parsed = JSON.parse(rawPlanJson) as { payoffDecisionEvaluated?: unknown };
+      return parsed.payoffDecisionEvaluated === true;
+    } catch {
+      return false;
+    }
   }
 
   async generateBookPlan(novelId: string, options: PlannerOptions = {}) {

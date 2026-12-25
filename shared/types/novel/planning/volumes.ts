@@ -1,3 +1,5 @@
+import type { ChapterPayoffPlan } from "../../state/canonicalState.js";
+
 export type VolumePlanVersionStatus = "draft" | "active" | "frozen";
 
 export type VolumeGenerationScope =
@@ -43,6 +45,7 @@ export interface VolumeChapterPlan {
   sceneCards?: string | null;
   styleContract?: string | null;
   payoffRefs: string[];
+  payoffPlans?: ChapterPayoffPlan[];
   createdAt: string;
   updatedAt: string;
 }

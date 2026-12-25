@@ -97,6 +97,55 @@ export const canonicalPayoffStateSchema = z.object({
   updatedAt: z.string().nullable().optional(),
 });
 
+export const chapterPayoffPlanOperationSchema = z.enum([
+  "seed",
+  "touch",
+  "pressure",
+  "partial_reveal",
+  "payoff",
+]);
+
+export const chapterPayoffPlanSchema = z.object({
+  ledgerKey: z.string().trim().min(1).max(160),
+  operation: chapterPayoffPlanOperationSchema,
+  reason: z.string().trim().min(1).max(240),
+});
+
+export type ChapterPayoffPlanOperation = z.infer<typeof chapterPayoffPlanOperationSchema>;
+export type ChapterPayoffPlan = z.infer<typeof chapterPayoffPlanSchema>;
+
+export function normalizeChapterPayoffPlans(raw: unknown): ChapterPayoffPlan[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const result: ChapterPayoffPlan[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      continue;
+    }
+    const record = item as Record<string, unknown>;
+    const ledgerKey = String(record.ledgerKey ?? record.ledger_key ?? record.key ?? "").trim();
+    const rawOp = String(record.operation ?? record.op ?? record.action ?? "").trim().toLowerCase();
+    const reason = String(record.reason ?? record.note ?? record.summary ?? "").trim() || "按本章规划执行伏笔推进";
+    const parsedOp = chapterPayoffPlanOperationSchema.safeParse(rawOp);
+    if (!ledgerKey || !parsedOp.success) {
+      continue;
+    }
+    const dedupeKey = ledgerKey.toLowerCase();
+    if (seen.has(dedupeKey)) {
+      continue;
+    }
+    seen.add(dedupeKey);
+    result.push({
+      ledgerKey: ledgerKey.slice(0, 160),
+      operation: parsedOp.data,
+      reason: reason.slice(0, 240),
+    });
+  }
+  return result;
+}
+
 export const chapterPayoffDirectiveOperationSchema = z.enum([
   "seed",
   "touch",
@@ -112,6 +161,9 @@ export const chapterPayoffDirectiveSchema = z.object({
   operation: chapterPayoffDirectiveOperationSchema,
   reason: z.string(),
   forbiddenReveal: z.string().nullable().optional(),
+  setupChapterOrder: z.number().int().nullable().optional(),
+  setupAnchorExcerpt: z.string().nullable().optional(),
+  opaqueHandle: z.string().nullable().optional(),
 });
 
 export const canonicalTimelineEventStateSchema = z.object({

@@ -58,6 +58,13 @@ function buildPlannerPlanAsset(input: {
         phaseLabel: "示例阶段",
         mustAdvance: ["示例推进项"],
         mustPreserve: ["示例保留项"],
+        ...(input.planLevel === "chapter" ? {
+          payoffPlans: [{
+            ledgerKey: "example_payoff_key",
+            operation: "touch",
+            reason: "示例：按本章窗口轻触旧伏笔（只有明确在本章兑现才填 partial_reveal 或 payoff）",
+          }],
+        } : {}),
         scenes: input.includeScenes
           ? [{
             title: "示例场景",
@@ -107,9 +114,12 @@ function buildPlannerPlanAsset(input: {
         "7. phaseLabel：用短语概括当前阶段，例如“试探压迫期”“关系绑定期”“身份松动期”，不要太长。",
         "8. mustAdvance：列出本层级绝不能缺席的推进项，必须是动作性、结果性或结构性推进。",
         "9. mustPreserve：列出不能破坏的连续性、世界规则、角色状态、语气边界或模式约束。",
+        input.planLevel === "chapter"
+          ? "10. payoffPlans（可选数组）：仅针对伏笔账本中已真实存在的 ledgerKey，决定本章执行 seed / touch / pressure / partial_reveal / payoff 及一句理由；严禁编造不存在的 ledgerKey，只有本章确实需要阶段揭晓或正式兑现且不违反保密约束时才授权 partial_reveal 或 payoff。"
+          : "",
         input.includeScenes
-          ? "10. scenes 必须按顺序组织，且每一项都要能直接给写作阶段使用，不要写成概念标签。"
-          : "10. 由于当前层级不要求场景细化，scenes 必须为空数组。",
+          ? "11. scenes 必须按顺序组织，且每一项都要能直接给写作阶段使用，不要写成概念标签。"
+          : "11. 由于当前层级不要求场景细化，scenes 必须为空数组。",
         "",
         "故事模式规则：",
         "1. 当上下文存在故事模式约束时，primary mode 视为硬约束，secondary mode 只能作为轻量风味层。",

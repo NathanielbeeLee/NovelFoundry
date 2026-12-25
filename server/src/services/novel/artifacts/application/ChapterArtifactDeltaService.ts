@@ -18,6 +18,8 @@ import { stateCommitService } from "../../state/StateCommitService";
 import { normalizeContentProvenance } from "../../state/stateProposalSourceQuality";
 import { artifactPrisma as prisma, runWithChapterSource } from "../infrastructure/ChapterSourceTransaction";
 
+import { readPlanPayoffPlans } from "../../../planner/plannerPersistence";
+import { readActiveLinkedPageChapter } from "../../volume/pageContract";
 import {
   ARTIFACT_DELTA_SOURCE_STAGE,
   ARTIFACT_DELTA_SOURCE_TYPE,
@@ -110,6 +112,20 @@ export class ChapterArtifactDeltaService {
         currentState: folded?.summary ?? (!hasLaterWrittenChapters ? character.currentState : null),
       };
     });
+    const [chapterStoryPlan, linkedPageChapter] = await Promise.all([
+      typeof prisma.storyPlan?.findFirst === "function"
+        ? prisma.storyPlan.findFirst({
+            where: { novelId: input.novelId, chapterId: input.chapterId, level: "chapter" },
+            select: { rawPlanJson: true },
+          }).catch(() => null)
+        : Promise.resolve(null),
+      readActiveLinkedPageChapter(prisma, input.novelId, input.chapterId).catch(() => null),
+    ]);
+    const prioritizedLedgerKeys = Array.from(new Set([
+      ...readPlanPayoffPlans(chapterStoryPlan?.rawPlanJson).map((item) => item.ledgerKey),
+      ...(linkedPageChapter?.payoffPlans ?? []).map((item) => item.ledgerKey),
+      ...(linkedPageChapter?.payoffRefs ?? []),
+    ]));
     const contentHash = buildContentHash(content);
     const result = await runStructuredPrompt({
       asset: chapterArtifactDeltaPrompt,
@@ -124,7 +140,7 @@ export class ChapterArtifactDeltaService {
         characterRosterText: this.buildCharacterRosterText(promptCharacters),
         previousStateText: stringifyPreviousState(previousSnapshot),
         existingResourceText: stringifyChapterResourceText(existingResources),
-        existingPayoffText: stringifyPayoffText(scopedPayoffRows.slice(0, 30)),
+        existingPayoffText: stringifyPayoffText(scopedPayoffRows, prioritizedLedgerKeys),
         activeCharacterDialogueInfluenceText: stringifyActiveCharacterDialogueInfluenceText(activeCharacterDialogueInfluences),
         chapterContent: content,
       },

@@ -1,3 +1,4 @@
+import { normalizeChapterPayoffPlans, type ChapterPayoffPlan } from "@novelfoundry/shared/types/canonicalState";
 import type { StoryPlanRole } from "@novelfoundry/shared/types/novel";
 
 export interface PlannerOutput {
@@ -11,6 +12,7 @@ export interface PlannerOutput {
   phaseLabel?: string;
   mustAdvance?: string[];
   mustPreserve?: string[];
+  payoffPlans?: ChapterPayoffPlan[];
   scenes?: Array<{
     title?: string;
     objective?: string;
@@ -121,6 +123,7 @@ export function normalizePlannerOutput(output: unknown): PlannerOutput {
     phaseLabel: toPlannerOptionalText(record.phaseLabel) ?? undefined,
     mustAdvance: toPlannerStringArray(record.mustAdvance),
     mustPreserve: toPlannerStringArray(record.mustPreserve),
+    payoffPlans: normalizeChapterPayoffPlans(record.payoffPlans ?? record.payoff_plans),
     scenes: normalizePlannerScenes(record.scenes),
   };
 }

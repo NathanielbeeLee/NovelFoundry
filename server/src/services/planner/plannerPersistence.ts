@@ -1,4 +1,8 @@
 import {
+  normalizeChapterPayoffPlans,
+  type ChapterPayoffPlan,
+} from "@novelfoundry/shared/types/canonicalState";
+import {
   normalizeChapterScenePlan,
   serializeChapterScenePlan,
 } from "@novelfoundry/shared/types/chapterLengthControl";
@@ -28,6 +32,7 @@ interface PersistPlanInput {
   sourceIssueIds: string[];
   replannedFromPlanId: string | null;
   hookTarget: string | null;
+  payoffPlans?: ChapterPayoffPlan[];
   baseExecutionContract?: ChapterExecutionContractHashInput | null;
   scenes: Array<{
     title?: string;
@@ -52,11 +57,28 @@ export interface ChapterExecutionContractHashInput {
   taskSheet?: string | null;
   sceneCards?: string | null;
   hook?: string | null;
+  payoffPlans?: ChapterPayoffPlan[] | null;
 }
 
 function normalizeHashText(value?: string | null): string | null {
   const normalized = value?.replace(/\s+/g, " ").trim();
   return normalized || null;
+}
+
+function canonicalizePayoffPlansForHash(plans?: ChapterPayoffPlan[] | null): Array<{
+  ledgerKey: string;
+  operation: string;
+  reason: string;
+}> {
+  return normalizeChapterPayoffPlans(plans ?? [])
+    .map((item) => ({
+      ledgerKey: item.ledgerKey.trim().toLowerCase(),
+      operation: item.operation,
+      reason: item.reason.replace(/\s+/g, " ").trim(),
+    }))
+    .sort((left, right) => left.ledgerKey.localeCompare(right.ledgerKey)
+      || left.operation.localeCompare(right.operation)
+      || left.reason.localeCompare(right.reason));
 }
 
 export function buildChapterExecutionContractHash(input: ChapterExecutionContractHashInput): string {
@@ -69,8 +91,21 @@ export function buildChapterExecutionContractHash(input: ChapterExecutionContrac
     taskSheet: normalizeHashText(input.taskSheet),
     sceneCards: normalizeHashText(input.sceneCards),
     hook: normalizeHashText(input.hook),
+    payoffPlans: canonicalizePayoffPlansForHash(input.payoffPlans),
   };
   return createHash("sha256").update(JSON.stringify(stablePayload)).digest("hex");
+}
+
+export function readPlanPayoffPlans(rawPlanJson: string | null | undefined): ChapterPayoffPlan[] {
+  if (!rawPlanJson?.trim()) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(rawPlanJson) as { payoffPlans?: unknown };
+    return normalizeChapterPayoffPlans(parsed.payoffPlans);
+  } catch {
+    return [];
+  }
 }
 
 export function readPlanExecutionContractHash(rawPlanJson: string | null | undefined): string | null {
@@ -164,6 +199,9 @@ function buildPlanSceneCards(input: PersistPlanInput): string | undefined {
 export async function persistStoryPlan(input: PersistPlanInput) {
   const taskSheet = buildPlanTaskSheet(input);
   const sceneCards = buildPlanSceneCards(input);
+  const normalizedPayoffPlans = normalizeChapterPayoffPlans(
+    input.payoffPlans ?? input.baseExecutionContract?.payoffPlans ?? [],
+  );
   const executionContractHash = input.level === "chapter"
     ? buildChapterExecutionContractHash({
       ...(input.baseExecutionContract ?? {}),
@@ -172,6 +210,7 @@ export async function persistStoryPlan(input: PersistPlanInput) {
       taskSheet: taskSheet ?? input.baseExecutionContract?.taskSheet ?? null,
       sceneCards: sceneCards ?? input.baseExecutionContract?.sceneCards ?? null,
       hook: sanitizePlanText(input.hookTarget) || null,
+      payoffPlans: normalizedPayoffPlans,
     })
     : null;
   const existing = input.level === "chapter" && input.chapterId
@@ -201,6 +240,8 @@ export async function persistStoryPlan(input: PersistPlanInput) {
     replannedFromPlanId: input.replannedFromPlanId,
     planRole: input.planRole,
     phaseLabel: input.phaseLabel,
+    payoffPlans: normalizedPayoffPlans,
+    payoffDecisionEvaluated: input.level === "chapter",
     executionContractHash,
   });
 

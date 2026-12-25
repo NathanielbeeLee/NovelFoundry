@@ -2,6 +2,8 @@ import { ChapterProseLockedError, ChapterSaveConflictError } from "../coreCrud";
 import { readResearchAnchors } from "../../knowledge/research";
 import { readRecentChapterSummaries } from "../artifacts/persistence";
 import { buildDirectorCompletionProfile } from "@novelfoundry/shared/types/directorCompletion";
+import { normalizeChapterPayoffPlans } from "@novelfoundry/shared/types/canonicalState";
+import { readPlanPayoffPlans } from "../../planner/plannerPersistence";
 import { mapRuntimePlan } from "./context/planning";
 import { loadRecentChapterAuthorEdits } from "./context/authorEditsDiff";
 import type { GenerationContextPackage } from "@novelfoundry/shared/types/chapterRuntime";
@@ -305,6 +307,10 @@ export class GenerationContextAssembler {
       })
       .slice(0, 12);
 
+    const authorizedPayoffPlans = normalizeChapterPayoffPlans([
+      ...readPlanPayoffPlans(ensuredPlan?.rawPlanJson),
+      ...(linkedPageChapter?.payoffPlans ?? []),
+    ]);
     const resolvedStateDrivenContext = await contextAssemblyService.build({
       novelId,
       chapterId,
@@ -314,6 +320,7 @@ export class GenerationContextAssembler {
       pendingReviewProposalCount,
       openAuditIssueCount: openAuditIssues.length,
       hasRepairableDraft: Boolean(chapter.content?.trim()),
+      authorizedPayoffPlans,
     });
     // Phase 2 缺陷5：timelineContext 在写作路径已不消费（PR-B 已移除），
     // 停止每章构建，将 timelineContext 置 null。ChapterQualityGateService

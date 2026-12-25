@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { chapterPayoffPlanSchema, normalizeChapterPayoffPlans } from "@novelfoundry/shared/types/canonicalState";
 import type {
   Chapter,
   VolumeChapterPlan,
@@ -60,6 +61,7 @@ const volumeChapterInputSchema = z.object({
   sceneCards: z.string().trim().nullable().optional(),
   styleContract: z.string().trim().nullable().optional(),
   payoffRefs: z.array(z.string().trim().min(1)).optional(),
+  payoffPlans: z.array(chapterPayoffPlanSchema).optional(),
 }).passthrough();
 
 const volumeInputSchema = z.object({
@@ -240,7 +242,11 @@ function sanitizeVolumeChapter(
     taskSheet: normalizeText(chapter.taskSheet),
     sceneCards: normalizeText(chapter.sceneCards),
     styleContract: normalizeText(chapter.styleContract),
-    payoffRefs: (chapter.payoffRefs ?? []).map((item) => item.trim()).filter(Boolean),
+    payoffRefs: Array.from(new Set([
+      ...(chapter.payoffRefs ?? []).map((item) => item.trim()).filter(Boolean),
+      ...normalizeChapterPayoffPlans(chapter.payoffPlans).map((plan) => plan.ledgerKey),
+    ])),
+    payoffPlans: normalizeChapterPayoffPlans(chapter.payoffPlans),
     createdAt: new Date(0).toISOString(),
     updatedAt: new Date(0).toISOString(),
   };
@@ -335,6 +341,7 @@ function normalizeLegacyChapter(raw: unknown, index: number): VolumeChapterPlan 
     sceneCards,
     styleContract,
     payoffRefs: parseLooseStringArray(raw.payoffRefs ?? raw.payoff_refs),
+    payoffPlans: normalizeChapterPayoffPlans(raw.payoffPlans ?? raw.payoff_plans),
     createdAt: new Date(0).toISOString(),
     updatedAt: new Date(0).toISOString(),
   };

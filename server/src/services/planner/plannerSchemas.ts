@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { chapterPayoffPlanSchema } from "@novelfoundry/shared/types/canonicalState";
 import type { PlannerOutput } from "./plannerOutputNormalization";
 
 // Planner 输出需要尽量宽容：不同模型可能在字段类型上有差异（字符串/数组等）。
@@ -23,6 +24,7 @@ export const plannerOutputSchema = z.object({
   phaseLabel: z.string().trim().optional(),
   mustAdvance: z.array(z.string().trim()).optional(),
   mustPreserve: z.array(z.string().trim()).optional(),
+  payoffPlans: z.array(chapterPayoffPlanSchema).optional(),
   scenes: z.array(plannerSceneSchema).optional(),
 }).passthrough();
 

@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  chapterPayoffPlanSchema,
+  normalizeChapterPayoffPlans,
+} from "@novelfoundry/shared/types/canonicalState";
 import { generatedChapterSceneCardSchema } from "@novelfoundry/shared/types/chapterLengthControl";
 import { generatedReaderExperienceContractSchema } from "@novelfoundry/shared/types/novel/readerExperience";
 
@@ -133,11 +137,18 @@ function normalizeBoundaryPayload(raw: unknown): unknown {
     targetWordCount: ["目标字数", "target_word_count", "wordCount", "字数"],
     mustAvoid: ["禁止事项", "避免事项", "must_avoid"],
     payoffRefs: ["兑现关联", "payoff_refs", "payoffs", "关联兑现"],
+    payoffPlans: ["伏笔安排", "payoff_plans", "payoffOperations", "payoff_operations"],
   });
   if (!normalized || typeof normalized !== "object" || Array.isArray(normalized)) {
     return normalized;
   }
   const record = normalized as Record<string, unknown>;
+  const payoffPlans = normalizeChapterPayoffPlans(record.payoffPlans);
+  const rawPayoffRefs = normalizeStringArray(record.payoffRefs);
+  const payoffRefs = Array.from(new Set([
+    ...(Array.isArray(rawPayoffRefs) ? rawPayoffRefs.map((item) => String(item).trim()).filter(Boolean) : []),
+    ...payoffPlans.map((plan) => plan.ledgerKey),
+  ])).slice(0, 8);
   return {
     ...record,
     conflictLevel: normalizeInteger(record.conflictLevel),
@@ -146,7 +157,8 @@ function normalizeBoundaryPayload(raw: unknown): unknown {
     mustAvoid: Array.isArray(record.mustAvoid)
       ? record.mustAvoid.map((item) => String(item).trim()).filter(Boolean).join("；")
       : record.mustAvoid,
-    payoffRefs: normalizeStringArray(record.payoffRefs),
+    payoffRefs,
+    payoffPlans,
   };
 }
 
@@ -171,6 +183,7 @@ export function createChapterBoundarySchema() {
     targetWordCount: z.number().int().min(200).max(20000),
     mustAvoid: conciseRequiredText,
     payoffRefs: z.array(z.string().trim().min(1).max(160)).max(8).default([]),
+    payoffPlans: z.array(chapterPayoffPlanSchema).max(6).default([]),
   }));
 }
 
@@ -197,6 +210,7 @@ export function createChapterExecutionContractSchema() {
       targetWordCount: z.number().int().min(200).max(20000),
       mustAvoid: conciseRequiredText,
       payoffRefs: z.array(z.string().trim().min(1).max(160)).max(8).default([]),
+      payoffPlans: z.array(chapterPayoffPlanSchema).max(6).default([]),
       taskSheet: z.string().trim().min(1).max(600),
       readerExperience: boundedReaderExperienceSchema,
       sceneCards: z.array(z.preprocess(normalizeSceneCardPayload, boundedSceneCardSchema)).min(3).max(8),

@@ -1,5 +1,7 @@
+import { normalizeChapterPayoffPlans } from "@novelfoundry/shared/types/canonicalState";
 import { prisma } from "../../../db/prisma";
 import { readRecentChapterSummaries } from "../../novel/artifacts/persistence";
+import { readActiveLinkedPageChapter } from "../../novel/volume/pageContract";
 import { hasNonBlankChapterAfter } from "../../state/infrastructure/TrustedSnapshotSelector";
 import { characterDynamicsQueryService } from "../../novel/dynamics/CharacterDynamicsQueryService";
 import { contextAssemblyService } from "../../novel/production/ContextAssemblyService";
@@ -430,6 +432,14 @@ export async function generateChapterPlanDocument(
     chapterOrder: chapter.order,
   });
 
+  const linkedPageChapter = await readActiveLinkedPageChapter(prisma, novelId, chapter.id).catch(() => null);
+  const volumePayoffPlans = normalizeChapterPayoffPlans(linkedPageChapter?.payoffPlans ?? []);
+  const outputPayoffPlans = normalizeChapterPayoffPlans(output.payoffPlans ?? []);
+  const mergedPayoffPlans = normalizeChapterPayoffPlans([
+    ...outputPayoffPlans,
+    ...volumePayoffPlans,
+  ]);
+
   return persistStoryPlan({
     novelId,
     chapterId: chapter.id,
@@ -450,6 +460,7 @@ export async function generateChapterPlanDocument(
         : []),
     ], 8),
     hookTarget: output.hookTarget || chapter.hook?.trim() || null,
+    payoffPlans: mergedPayoffPlans,
     baseExecutionContract: {
       expectation: chapter.expectation,
       targetWordCount: chapter.targetWordCount,
@@ -459,6 +470,7 @@ export async function generateChapterPlanDocument(
       taskSheet: chapter.taskSheet,
       sceneCards: chapter.sceneCards,
       hook: chapter.hook,
+      payoffPlans: mergedPayoffPlans,
     },
     scenes: output.scenes ?? [],
     planRole: metadata.planRole,
