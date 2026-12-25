@@ -1,6 +1,7 @@
 import { toText } from "./novelP0Utils";
 import { StreamOutcomeError, type StrictStreamPolicy } from "../../llm/streamOutcome";
 import { chapterLifecycleService } from "./runtime/lifecycle";
+import { ChapterProseLockedError, ChapterSaveConflictError } from "./coreCrud";
 import { AIMessageChunk, type BaseMessageChunk } from "@langchain/core/messages";
 import type {
   ChapterRuntimePackage,
@@ -74,7 +75,7 @@ interface ChapterGraphDeps {
     chapterId: string,
     content: string,
     generationState: "drafted" | "repaired",
-    options?: { scheduleBackgroundSync?: boolean; syncArtifacts?: boolean },
+    options?: { scheduleBackgroundSync?: boolean; syncArtifacts?: boolean; expectedContent?: string | null },
   ) => Promise<void>;
   logInfo: (message: string, meta?: Record<string, unknown>) => void;
   logWarn: (message: string, meta?: Record<string, unknown>) => void;
@@ -359,12 +360,22 @@ export class ChapterWritingGraph {
     let outputLimitRecovered = false;
     let latestDraft = "";
     let postProcessingStarted = false;
+    const expectedContent = input.chapter.content;
     const saveInterrupted = async (content: string) => {
       if (content.trim()) {
-        await graph.deps.saveDraftAndArtifacts(input.novelId, input.chapter.id, content, "drafted", {
-          scheduleBackgroundSync: false, syncArtifacts: false,
-        });
-        await chapterLifecycleService.markChapterStatus(input.chapter.id, "needs_repair");
+        try {
+          await graph.deps.saveDraftAndArtifacts(input.novelId, input.chapter.id, content, "drafted", {
+            scheduleBackgroundSync: false,
+            syncArtifacts: false,
+            ...(expectedContent !== undefined ? { expectedContent } : {}),
+          });
+          await chapterLifecycleService.markChapterStatus(input.chapter.id, "needs_repair");
+        } catch (saveError) {
+          if (saveError instanceof ChapterSaveConflictError || saveError instanceof ChapterProseLockedError) {
+            return;
+          }
+          throw saveError;
+        }
       } else {
         await chapterLifecycleService.markChapterStatus(input.chapter.id, "pending_generation");
       }
@@ -451,7 +462,9 @@ export class ChapterWritingGraph {
           });
           savingFinalDraft = true;
           await this.deps.saveDraftAndArtifacts(input.novelId, input.chapter.id, safeContent, "drafted", {
-            scheduleBackgroundSync: !input.options.deferArtifactBackgroundSync, syncArtifacts: false,
+            scheduleBackgroundSync: !input.options.deferArtifactBackgroundSync,
+            syncArtifacts: false,
+            ...(expectedContent !== undefined ? { expectedContent } : {}),
           });
           signal.throwIfAborted();
           return {
@@ -464,7 +477,9 @@ export class ChapterWritingGraph {
             latestDraft = `${extensionBase}\n\n${error.partialContent}`;
           }
           if (!savingFinalDraft) await saveInterrupted(latestDraft);
-          else await chapterLifecycleService.markChapterStatus(input.chapter.id, "needs_repair");
+          else if (!(error instanceof ChapterSaveConflictError) && !(error instanceof ChapterProseLockedError)) {
+            await chapterLifecycleService.markChapterStatus(input.chapter.id, "needs_repair");
+          }
           throw error;
         }
       },

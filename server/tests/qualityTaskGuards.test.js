@@ -17,6 +17,12 @@ prismaStub.exports = {
       async findFirst() {
         return activePipelineRow;
       },
+      async findMany() {
+        return activePipelineRow ? [activePipelineRow] : [];
+      },
+      async updateMany() {
+        return { count: 0 };
+      },
     },
     qualityReport: {
       async findMany() {

@@ -332,17 +332,12 @@ are retained in [NOTICE](NOTICE).
 
 ## Latest update
 
-### 2026-12-03
+### 2026-12-25
 
-- Model connection, generation, and streaming errors now explain provider quota limits, rate limits, authentication issues, context-length overflows, and timeouts in clear Chinese with concrete next steps, and surface server error messages during stream setup.
-- Reading or syncing volume plans no longer clears unconfirmed chapter task sheets or scene cards, and concurrent edits to other chapters are preserved when refreshing a chapter's execution plan.
-- Cancelled auto-director runs no longer leave orphaned chapter pipelines in the recovery list, while paused, waiting, and standalone writing jobs remain recoverable.
-- Editing or clearing chapter prose invalidates outdated pending character candidates from that chapter, confirming or merging a candidate prevents duplicate character creation, and automatic character timeline and resource tracking avoids binding ambiguous partial names to the wrong character.
-- Whole-book analysis now covers full long manuscripts without dropping the tail past twelve segments or short prologues, avoids permanently caching failed segment fallbacks, and preserves trailing text when AI-assisted chapter splitting ends early.
-- Chapter writing, polishing, and Creative Hub conversations keep explicit polish instructions separate from review defects, avoid false-positive style-entity blocks on ordinary Chinese phrases, respect final-chapter endings without forcing sequel hooks, keep active workspace bindings across long conversations, and re-verify Qdrant collections after runtime collection switches.
-- Character conversations distinguish book-context size overflows from long-session history overflows, guiding you to switch to a larger-context model instead of starting a new conversation that would immediately hit the same limit.
-- Chapters can now be prose-locked directly from the chapter editor to protect finished text from manual edits, AI rewrites, repairs, batch polish, snapshot restores, and deletion, while batch pipelines and auto-director runs cleanly skip locked chapters without stalling.
-- Character profile editing now includes a read-only pre-save impact preview that scans existing chapters in pages and highlights potentially affected quotes with direct chapter links before you save profile changes.
-- Editing a chapter's visible outline goal, summary, core event, or ending state in volume planning now takes precedence in chapter writing prompts and flags outdated task sheets and scene cards for refresh before generating prose.
+- Author edits made while AI writing, repair, review, or assistant patch approvals are in progress are now protected across the entire chapter workflow: stale AI writes and reviews report a conflict instead of overwriting your newer prose or approving outdated text, rejecting an assistant patch approval never falls back to writing a full draft, and saving manually clears stuck generating status.
+- Chapter pipelines with automatic review turned off now still finalize story timelines before marking a chapter approved, preventing missing timeline updates in fast batch runs.
+- Startup recovery isolates auxiliary book-analysis, image, and style tasks from core novel writing and auto-director startup so auxiliary hiccups never stall writing recovery and retries never pause jobs started after launch.
+- Concurrent recovery and cancellation of batch chapter pipelines now coordinate safely without duplicate runs, resurrecting cancelled jobs, or leaving orphaned child pipelines from cancelled auto-director runs blocking new manual batches.
+- Auto-director status views now accurately keep paused recovery tasks in manual-recovery state and prevent expired background leases or stale runtime snapshots from masking approval or recovery actions.
 
 [Full update history](docs/releases/release-notes.md).

@@ -3,6 +3,7 @@ import { prisma } from "../../../../db/prisma";
 import { AppError } from "../../../../middleware/errorHandler";
 import type { NovelApplicationServices } from "../../../../services/novel/application/NovelApplicationContracts";
 import { findActiveWholeBookReviewRun } from "../../quality/application/wholeBookReviewRunState";
+import { findOrphanCancelledPipelineJobIdsByIds } from "../../../../services/novel/production/orphanPipelineGuard";
 
 type PipelineService = Pick<NovelApplicationServices, "startPipelineJob" | "getPipelineJob">;
 
@@ -31,11 +32,13 @@ async function withNovelStartLock<T>(novelId: string, runner: () => Promise<T>):
 }
 
 async function findActivePipelineRow(novelId: string) {
-  return prisma.generationJob.findFirst({
+  const rows = await prisma.generationJob.findMany({
     where: {
       novelId,
       status: { in: ["queued", "running"] },
       pendingManualRecovery: false,
+      finishedAt: null,
+      cancelRequestedAt: null,
     },
     orderBy: [
       { completedCount: "desc" },
@@ -45,6 +48,30 @@ async function findActivePipelineRow(novelId: string) {
     ],
     select: { id: true, startOrder: true, endOrder: true },
   });
+  if (rows.length === 0) {
+    return null;
+  }
+  const orphanIds = await findOrphanCancelledPipelineJobIdsByIds(rows.map((row) => row.id));
+  if (orphanIds.size > 0) {
+    await prisma.generationJob.updateMany({
+      where: {
+        id: { in: [...orphanIds] },
+        status: { in: ["queued", "running"] },
+        finishedAt: null,
+      },
+      data: {
+        status: "cancelled",
+        pendingManualRecovery: false,
+        heartbeatAt: null,
+        currentStage: null,
+        currentItemKey: null,
+        currentItemLabel: null,
+        cancelRequestedAt: null,
+        finishedAt: new Date(),
+      },
+    });
+  }
+  return rows.find((row) => !orphanIds.has(row.id)) ?? null;
 }
 
 export async function getActiveManualPipelineJob(

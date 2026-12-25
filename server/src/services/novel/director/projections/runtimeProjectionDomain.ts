@@ -28,8 +28,41 @@ export type ActiveRuntimeCommand = {
   id: string;
   commandType: DirectorRunCommandType;
   status: DirectorRunCommandStatus;
+  leaseExpiresAt?: Date | null;
   updatedAt: Date;
 };
+
+export function isActiveRuntimeCommandLive(
+  command: ActiveRuntimeCommand | null | undefined,
+  now = new Date(),
+): command is ActiveRuntimeCommand {
+  if (!command) {
+    return false;
+  }
+  if (
+    (command.status === "leased" || command.status === "running")
+    && command.leaseExpiresAt
+    && command.leaseExpiresAt.getTime() <= now.getTime()
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function applyPendingManualRecoveryProjection(
+  projection: DirectorRuntimeProjection,
+): DirectorRuntimeProjection {
+  return {
+    ...projection,
+    status: "waiting_approval",
+    requiresUserAction: true,
+    waitingReason: "服务重启后任务已暂停，等待手动恢复。",
+    headline: "任务已暂停，等待手动恢复",
+    currentLabel: "服务重启后任务已暂停，需要你确认后再继续推进。",
+    detail: "你可以点击“恢复执行”从上次检查点安全接续，系统不会自动在后台继续执行。",
+    nextAutomaticAction: null,
+  };
+}
 
 export type RuntimeInstanceProjectionRow = {
   id: string;
@@ -185,14 +218,14 @@ export function buildWorkerHealth(runtime: RuntimeInstanceProjectionRow): Direct
     .sort((left, right) => (left.runAfter ?? left.createdAt).getTime() - (right.runAfter ?? right.createdAt).getTime())[0] ?? null;
   const blockedReason = runtime.lastErrorMessage ?? current?.errorMessage ?? activeExecution?.errorMessage ?? null;
   const derivedState = (() => {
+    if (activeExecutionStale || staleCommands.length > 0) {
+      return "auto_recovering" as const;
+    }
     if (activeExecution?.status === "running") {
       return "running_step" as const;
     }
     if (runtime.status === "waiting_gate") {
       return "waiting_gate" as const;
-    }
-    if (activeExecutionStale || staleCommands.length > 0) {
-      return "auto_recovering" as const;
     }
     if (activeExecution?.status === "leased" || leased.length > 0) {
       return "leased_starting" as const;
@@ -247,14 +280,45 @@ export function buildWorkerHealth(runtime: RuntimeInstanceProjectionRow): Direct
   };
 }
 
+function canOverlayLegacyRuntimeInstance(
+  projection: DirectorRuntimeProjection,
+  runtime: RuntimeInstanceProjectionRow | null,
+  activeCommand?: ActiveRuntimeCommand | null,
+): runtime is RuntimeInstanceProjectionRow {
+  if (!runtime) {
+    return false;
+  }
+  if (isActiveRuntimeCommandLive(activeCommand)) {
+    return false;
+  }
+  if (projection.runId && runtime.runId !== projection.runId) {
+    return false;
+  }
+  const projectionUpdatedMs = Date.parse(projection.updatedAt);
+  const runtimeUpdatedMs = runtime.updatedAt.getTime();
+  if (Number.isFinite(projectionUpdatedMs) && runtimeUpdatedMs < projectionUpdatedMs) {
+    return false;
+  }
+  return true;
+}
+
 export function overlayRuntimeInstance(
   projection: DirectorRuntimeProjection,
   runtime: RuntimeInstanceProjectionRow | null,
+  options?: { activeCommand?: ActiveRuntimeCommand | null },
 ): DirectorRuntimeProjection {
-  if (!runtime) {
+  if (!canOverlayLegacyRuntimeInstance(projection, runtime, options?.activeCommand)) {
     return projection;
   }
   const activeExecution = runtime.executions[0] ?? null;
+  const workerHealth = buildWorkerHealth(runtime);
+  const hasExpiredLease = workerHealth?.derivedState === "auto_recovering";
+  if (hasExpiredLease && (projection.status === "waiting_approval" || projection.status === "failed")) {
+    return {
+      ...projection,
+      workerHealth,
+    };
+  }
   const copy = runtimeHeadline(runtime);
   return {
     ...projection,
@@ -278,7 +342,7 @@ export function overlayRuntimeInstance(
     resourceClass: activeExecution?.resourceClass ?? null,
     checkpointSummary: runtime.checkpoints[0]?.summary ?? null,
     nextAutomaticAction: runtime.status === "completed" ? null : "系统会自动接续当前自动导演任务。",
-    workerHealth: buildWorkerHealth(runtime),
+    workerHealth,
     headline: copy.headline,
     currentLabel: copy.currentLabel,
     detail: copy.detail,
@@ -382,7 +446,7 @@ export function overlayActiveCommand(
   projection: DirectorRuntimeProjection,
   command: ActiveRuntimeCommand | null,
 ): DirectorRuntimeProjection {
-  if (!command) {
+  if (!isActiveRuntimeCommandLive(command)) {
     return projection;
   }
   if (command.status === "running" && projection.status === "running") {

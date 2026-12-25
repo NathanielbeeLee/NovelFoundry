@@ -1,4 +1,4 @@
-import { ChapterProseLockedError } from "../coreCrud";
+import { ChapterProseLockedError, ChapterSaveConflictError } from "../coreCrud";
 import { readResearchAnchors } from "../../knowledge/research";
 import { readRecentChapterSummaries } from "../artifacts/persistence";
 import { buildDirectorCompletionProfile } from "@novelfoundry/shared/types/directorCompletion";
@@ -41,7 +41,7 @@ import {
   getRuntimePromptBudgetProfiles,
 } from "../../../prompting/prompts/novel/chapterLayeredContext";
 import { novelFactService } from "../fact/NovelFactService";
-import { batchContextCache } from "./BatchContextCache";
+import { fetchNovelContextRow } from "./context/novelContextLoader";
 import {
   buildRuntimeCharacterHardFactsList,
   parseCharacterProhibitionsJson,
@@ -112,9 +112,8 @@ export class GenerationContextAssembler {
     };
     contextPackage: GenerationContextPackage;
   }> {
-    // Phase 2：novel 稳定层从缓存获取，避免每章重复全量查询
     let [novel, chapter] = await Promise.all([
-      batchContextCache.getNovelRow(novelId),
+      fetchNovelContextRow(novelId),
       prisma.chapter.findFirst({
         where: { id: chapterId, novelId },
         select: runtimeChapterSelect,
@@ -126,6 +125,7 @@ export class GenerationContextAssembler {
     }
 
     if (purpose === "write_prose" && chapter.proseLocked) throw new ChapterProseLockedError(chapter.id);
+    const initialChapterContent = chapter.content;
 
     const completion = buildDirectorCompletionProfile(request.targetEndChapter ?? novel.estimatedChapterCount ?? 80);
 
@@ -151,6 +151,17 @@ export class GenerationContextAssembler {
       throw new Error("Novel or chapter not found.");
     }
     if (purpose === "write_prose" && refreshedChapter.proseLocked) throw new ChapterProseLockedError(chapterId);
+    if (purpose === "write_prose" && refreshedChapter.content !== initialChapterContent) {
+      throw new ChapterSaveConflictError(
+        {
+          code: "CHAPTER_CONTENT_CONFLICT",
+          chapterId,
+          currentContent: refreshedChapter.content,
+          updatedAt: new Date().toISOString(),
+        },
+        "章节正文在准备写作上下文期间已被修改，已中止本次生成并保留你的最新内容。",
+      );
+    }
     chapter = refreshedChapter;
     const linkedPageChapter = await readActiveLinkedPageChapter(prisma, novelId, chapterId);
     const confirmedChapterContract = extractPageChapterContract(linkedPageChapter);

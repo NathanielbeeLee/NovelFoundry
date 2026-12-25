@@ -12,7 +12,9 @@ import { buildDefaultDirectorPolicy } from "../runtime/directorRuntimeDefaults";
 import type { DirectorWorkflowSeedPayload } from "../runtime/novelDirectorHelpers";
 import { directorBookTokenBudgetService } from "../runtime/usage";
 import {
+  applyPendingManualRecoveryProjection,
   buildRuntimeOnlyProjection,
+  isActiveRuntimeCommandLive,
   isDirectorRuntimeTableUnavailable,
   overlayActiveCommand,
   overlayRuntimeInstance,
@@ -85,6 +87,7 @@ export async function loadPersistentDirectorRuntimeProjection(
         id: true,
         commandType: true,
         status: true,
+        leaseExpiresAt: true,
         updatedAt: true,
       },
     }) as Promise<ActiveRuntimeCommand | null>,
@@ -152,7 +155,7 @@ export async function loadPersistentDirectorRuntimeProjection(
     }) as Promise<RuntimeInstanceProjectionRow | null>,
     prisma.novelWorkflowTask.findUnique({
       where: { id: taskId },
-      select: { status: true, seedPayloadJson: true },
+      select: { status: true, pendingManualRecovery: true, seedPayloadJson: true },
     }).catch(() => null),
   ]);
   const startupPreparation = parseJsonOrNull<DirectorWorkflowSeedPayload>(
@@ -162,16 +165,25 @@ export async function loadPersistentDirectorRuntimeProjection(
   const isTaskTerminal = taskRow
     ? TERMINAL_TASK_STATUSES.includes(taskRow.status)
     : false;
+  const isPendingManualRecovery = Boolean(taskRow?.pendingManualRecovery);
+
+  const liveActiveCommand = isActiveRuntimeCommandLive(activeCommand) ? activeCommand : null;
 
   if (!run) {
-    if (!runtime) {
+    if (!runtime || isTaskTerminal) {
       return null;
     }
     const chapterExecutionProgress = runtime.novelId
       ? await new ChapterExecutionProgressInspector().inspectNovel(runtime.novelId).catch(() => null)
       : null;
+    const baseRuntimeOnly = buildRuntimeOnlyProjection(taskId, runtime);
+    const runtimeOnly = isPendingManualRecovery
+      ? applyPendingManualRecoveryProjection(baseRuntimeOnly)
+      : liveActiveCommand
+        ? overlayActiveCommand(baseRuntimeOnly, liveActiveCommand)
+        : baseRuntimeOnly;
     return {
-      ...buildRuntimeOnlyProjection(taskId, runtime),
+      ...runtimeOnly,
       startupPreparation,
       chapterExecutionProgress,
     };
@@ -229,13 +241,21 @@ export async function loadPersistentDirectorRuntimeProjection(
       ? directorBookTokenBudgetService.getBudgetSummary(run.novelId)
       : Promise.resolve(null),
   ]);
-  const commandToOverlay = isTaskTerminal ? null : activeCommand;
-  const runtimeToOverlay = isTaskTerminal ? null : runtime;
+  const commandToOverlay = (isTaskTerminal || isPendingManualRecovery) ? null : liveActiveCommand;
+  const runtimeToOverlay = (isTaskTerminal || isPendingManualRecovery) ? null : runtime;
   const chapterExecutionProgress = run.novelId
     ? await new ChapterExecutionProgressInspector().inspectNovel(run.novelId).catch(() => null)
     : null;
+  const baseOverlay = overlayRuntimeInstance(
+    overlayActiveCommand(projection, commandToOverlay),
+    runtimeToOverlay,
+    { activeCommand: commandToOverlay },
+  );
+  const finalProjection = isPendingManualRecovery && !isTaskTerminal
+    ? applyPendingManualRecoveryProjection(baseOverlay)
+    : baseOverlay;
   return {
-    ...overlayRuntimeInstance(overlayActiveCommand(projection, commandToOverlay), runtimeToOverlay),
+    ...finalProjection,
     startupPreparation,
     chapterExecutionProgress,
     usageSummary: usageTelemetry.summary,

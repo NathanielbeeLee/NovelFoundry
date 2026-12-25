@@ -6,8 +6,11 @@ import { buildContentHash, invalidateManualChapterProjections } from "../../arti
 import { ChapterProseLockedError } from "../ChapterProseLock";
 
 export class ChapterSaveConflictError extends AppError {
-  constructor(readonly conflict: ChapterSaveConflict) {
-    super("章节正文有其他修改。你的草稿已保留，请对照后再保存。", 409);
+  constructor(
+    readonly conflict: ChapterSaveConflict,
+    message = "章节正文有其他修改。你的草稿已保留，请对照后再保存。",
+  ) {
+    super(message, 409, conflict);
   }
 }
 
@@ -42,7 +45,10 @@ export async function persistChapterUpdate(
         updatedAt: chapter.updatedAt.toISOString(),
       });
     }
-    if (changesLock && input.proseLocked && chapter.chapterStatus === "generating") {
+    if (
+      ((changesLock && input.proseLocked) || (writesContent && data.chapterStatus === undefined))
+      && chapter.chapterStatus === "generating"
+    ) {
       chapter = await tx.chapter.update({
         where: { id: chapterId, novelId },
         data: { chapterStatus: chapter.content?.trim() ? "pending_review" : "pending_generation" },

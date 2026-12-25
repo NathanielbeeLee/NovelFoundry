@@ -94,6 +94,7 @@ export class NovelCoreReviewService {
       score: review.score,
       issues: review.issues.filter((issue) => !issue.calibration || issue.calibration.repairEligible),
       source: options.content ? "repair_recheck" : "manual_review",
+      expectedContent: chapter.content ?? null,
       replanRecommendation,
       terminalAction: replanRecommendation.recommended
         && replanRecommendation.action === "stop_for_replan"

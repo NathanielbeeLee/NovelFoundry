@@ -116,6 +116,7 @@ test("executePipeline skips chapters already marked for deferred continue when s
   const original = {
     generationFindUnique: prisma.generationJob.findUnique,
     generationUpdate: prisma.generationJob.update,
+    generationUpdateMany: prisma.generationJob.updateMany,
     novelFindUnique: prisma.novel.findUnique,
     chapterFindMany: prisma.chapter.findMany,
     createQualityReport: reviewService.createQualityReport,
@@ -155,6 +156,10 @@ test("executePipeline skips chapters already marked for deferred continue when s
   prisma.generationJob.update = async (input) => {
     updates.push(input);
     return input;
+  };
+  prisma.generationJob.updateMany = async (input) => {
+    updates.push(input);
+    return { count: 1 };
   };
   prisma.novel.findUnique = async () => ({
     id: "novel-1",
@@ -211,6 +216,7 @@ test("executePipeline skips chapters already marked for deferred continue when s
   } finally {
     prisma.generationJob.findUnique = original.generationFindUnique;
     prisma.generationJob.update = original.generationUpdate;
+    prisma.generationJob.updateMany = original.generationUpdateMany;
     prisma.novel.findUnique = original.novelFindUnique;
     prisma.chapter.findMany = original.chapterFindMany;
     reviewService.createQualityReport = original.createQualityReport;
@@ -258,6 +264,7 @@ test("executePipeline stops remaining chapters after a replan recommendation", a
   const original = {
     generationFindUnique: prisma.generationJob.findUnique,
     generationUpdate: prisma.generationJob.update,
+    generationUpdateMany: prisma.generationJob.updateMany,
     novelFindUnique: prisma.novel.findUnique,
     chapterFindMany: prisma.chapter.findMany,
     createQualityReport: reviewService.createQualityReport,
@@ -297,6 +304,10 @@ test("executePipeline stops remaining chapters after a replan recommendation", a
   prisma.generationJob.update = async (input) => {
     updates.push(input);
     return input;
+  };
+  prisma.generationJob.updateMany = async (input) => {
+    updates.push(input);
+    return { count: 1 };
   };
   prisma.novel.findUnique = async () => ({
     id: "novel-1",
@@ -362,6 +373,7 @@ test("executePipeline stops remaining chapters after a replan recommendation", a
   } finally {
     prisma.generationJob.findUnique = original.generationFindUnique;
     prisma.generationJob.update = original.generationUpdate;
+    prisma.generationJob.updateMany = original.generationUpdateMany;
     prisma.novel.findUnique = original.novelFindUnique;
     prisma.chapter.findMany = original.chapterFindMany;
     reviewService.createQualityReport = original.createQualityReport;
@@ -373,6 +385,7 @@ test("executePipeline records local patch recommendations as quality debt and co
   const original = {
     generationFindUnique: prisma.generationJob.findUnique,
     generationUpdate: prisma.generationJob.update,
+    generationUpdateMany: prisma.generationJob.updateMany,
     novelFindUnique: prisma.novel.findUnique,
     chapterFindMany: prisma.chapter.findMany,
     createQualityReport: reviewService.createQualityReport,
@@ -412,6 +425,10 @@ test("executePipeline records local patch recommendations as quality debt and co
   prisma.generationJob.update = async (input) => {
     updates.push(input);
     return input;
+  };
+  prisma.generationJob.updateMany = async (input) => {
+    updates.push(input);
+    return { count: 1 };
   };
   prisma.novel.findUnique = async () => ({
     id: "novel-1",
@@ -479,6 +496,7 @@ test("executePipeline records local patch recommendations as quality debt and co
   } finally {
     prisma.generationJob.findUnique = original.generationFindUnique;
     prisma.generationJob.update = original.generationUpdate;
+    prisma.generationJob.updateMany = original.generationUpdateMany;
     prisma.novel.findUnique = original.novelFindUnique;
     prisma.chapter.findMany = original.chapterFindMany;
     reviewService.createQualityReport = original.createQualityReport;
@@ -491,6 +509,7 @@ test("executePipeline preserves persisted quality alerts across resume", async (
   const original = {
     generationFindUnique: prisma.generationJob.findUnique,
     generationUpdate: prisma.generationJob.update,
+    generationUpdateMany: prisma.generationJob.updateMany,
     novelFindUnique: prisma.novel.findUnique,
     chapterFindMany: prisma.chapter.findMany,
     createQualityReport: reviewService.createQualityReport,
@@ -530,6 +549,10 @@ test("executePipeline preserves persisted quality alerts across resume", async (
   prisma.generationJob.update = async (input) => {
     updates.push(input);
     return input;
+  };
+  prisma.generationJob.updateMany = async (input) => {
+    updates.push(input);
+    return { count: 1 };
   };
   prisma.novel.findUnique = async () => ({
     id: "novel-1",
@@ -581,6 +604,7 @@ test("executePipeline preserves persisted quality alerts across resume", async (
   } finally {
     prisma.generationJob.findUnique = original.generationFindUnique;
     prisma.generationJob.update = original.generationUpdate;
+    prisma.generationJob.updateMany = original.generationUpdateMany;
     prisma.novel.findUnique = original.novelFindUnique;
     prisma.chapter.findMany = original.chapterFindMany;
     reviewService.createQualityReport = original.createQualityReport;
@@ -592,6 +616,7 @@ test("executePipeline records empty chapter output in failed job notice payload"
   const original = {
     generationFindUnique: prisma.generationJob.findUnique,
     generationUpdate: prisma.generationJob.update,
+    generationUpdateMany: prisma.generationJob.updateMany,
     novelFindUnique: prisma.novel.findUnique,
     chapterFindMany: prisma.chapter.findMany,
     emit: novelEventBus.emit,
@@ -628,6 +653,10 @@ test("executePipeline records empty chapter output in failed job notice payload"
   prisma.generationJob.update = async (input) => {
     updates.push(input);
     return input;
+  };
+  prisma.generationJob.updateMany = async (input) => {
+    updates.push(input);
+    return { count: 1 };
   };
   prisma.novel.findUnique = async () => ({
     id: "novel-1",
@@ -697,6 +726,7 @@ test("executePipeline records empty chapter output in failed job notice payload"
   } finally {
     prisma.generationJob.findUnique = original.generationFindUnique;
     prisma.generationJob.update = original.generationUpdate;
+    prisma.generationJob.updateMany = original.generationUpdateMany;
     prisma.novel.findUnique = original.novelFindUnique;
     prisma.chapter.findMany = original.chapterFindMany;
     novelEventBus.emit = original.emit;

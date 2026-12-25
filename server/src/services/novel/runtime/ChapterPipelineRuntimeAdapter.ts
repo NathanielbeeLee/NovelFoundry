@@ -10,6 +10,7 @@ import {
 } from "./chapterEmptyContentError";
 import type { ChapterContentFinalizationService } from "./ChapterContentFinalizationService";
 import type { ChapterStreamGenerationOrchestrator } from "./ChapterStreamGenerationOrchestrator";
+import type { ChapterTimelineFinalizationService } from "./ChapterTimelineFinalizationService";
 import type { ChapterLifecycleService } from "./lifecycle";
 
 export interface ChapterPipelineRuntimeAdapterDeps {
@@ -19,6 +20,7 @@ export interface ChapterPipelineRuntimeAdapterDeps {
   >;
   artifactSyncService: Pick<ChapterArtifactSyncService, "saveDraftAndArtifacts" | "syncChapterArtifacts">;
   contentFinalizationService: Pick<ChapterContentFinalizationService, "finalizeChapterContent">;
+  timelineFinalizer: Pick<ChapterTimelineFinalizationService, "finalizeCurrentContent">;
   lifecycleService: Pick<ChapterLifecycleService, "markGenerationState">;
   ensureNovelCharacters: (novelId: string, actionName: string, minCount?: number) => Promise<void>;
 }
@@ -37,7 +39,11 @@ export class ChapterPipelineRuntimeAdapter {
     hooks: PipelineRuntimeHooks = {},
   ): Promise<PipelineRuntimeResult> {
     const { request, assembled } = await this.deps.streamOrchestrator.prepareRuntimeChapter(novelId, chapterId, options);
-    await this.deps.streamOrchestrator.markChapterStatus(chapterId, "generating");
+    await this.deps.streamOrchestrator.markChapterStatus(
+      chapterId,
+      "generating",
+      assembled.chapter.content !== undefined ? { novelId, expectedContent: assembled.chapter.content } : undefined,
+    );
     try {
       return await runPipelineChapterWithRuntime(
         {
@@ -79,8 +85,23 @@ export class ChapterPipelineRuntimeAdapter {
               runtimePackage: finalized.runtimePackage,
             };
           },
-          markChapterGenerationState: (targetChapterId, generationState) =>
-            this.markChapterGenerationState(targetChapterId, generationState),
+          finalizeChapterTimeline: async (input) => {
+            const timelineFinalization = await this.deps.timelineFinalizer.finalizeCurrentContent({
+              novelId: input.novelId,
+              chapterId: input.chapterId,
+              content: input.content,
+              contextPackage: input.contextPackage,
+              request: input.request,
+              mode: "stable",
+              sourceStage: "chapter_pipeline_without_review",
+              qualityDebt: false,
+            });
+            if (!timelineFinalization.checkpointWritten) {
+              throw new Error("Chapter timeline finalization is still running");
+            }
+          },
+          markChapterGenerationState: (targetChapterId, generationState, stateOptions) =>
+            this.markChapterGenerationState(targetChapterId, generationState, stateOptions),
           markChapterNeedsRepair: (targetChapterId) =>
             this.deps.streamOrchestrator.markChapterStatus(targetChapterId, "needs_repair"),
         },
@@ -100,7 +121,8 @@ export class ChapterPipelineRuntimeAdapter {
   private async markChapterGenerationState(
     chapterId: string,
     generationState: "reviewed" | "approved",
+    options?: { novelId?: string; expectedContent?: string | null },
   ): Promise<void> {
-    await this.deps.lifecycleService.markGenerationState(chapterId, generationState);
+    await this.deps.lifecycleService.markGenerationState(chapterId, generationState, options);
   }
 }

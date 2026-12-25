@@ -199,7 +199,8 @@ test("runPipelineChapterWithRuntime skips review and repair when autoReview is d
   );
 
   assert.equal(finalizeCalled, false);
-  assert.equal(timelineFinalizationCalls.length, 0);
+  assert.equal(timelineFinalizationCalls.length, 1);
+  assert.equal(timelineFinalizationCalls[0].content, "生成后的正文");
   assert.deepEqual(stages, ["generating_chapters"]);
   assert.deepEqual(savedDrafts, [{
     content: "生成后的正文",
@@ -208,6 +209,7 @@ test("runPipelineChapterWithRuntime skips review and repair when autoReview is d
       scheduleBackgroundSync: false,
       artifactSyncMode: "adaptive",
       syncArtifacts: false,
+      expectedContent: null,
     },
   }]);
   assert.equal(finalSyncs.length, 1);
@@ -612,6 +614,7 @@ test("runPipelineChapterWithRuntime keeps the draft when a light patch cannot be
         scheduleBackgroundSync: false,
         artifactSyncMode: "adaptive",
         syncArtifacts: false,
+        expectedContent: null,
       },
     }]);
   } finally {
@@ -1405,6 +1408,7 @@ test("runPipelineChapterWithRuntime clamps maxRetries to a single repair pass", 
           scheduleBackgroundSync: false,
           artifactSyncMode: "adaptive",
           syncArtifacts: false,
+          expectedContent: null,
         },
       },
       {
@@ -1414,6 +1418,7 @@ test("runPipelineChapterWithRuntime clamps maxRetries to a single repair pass", 
           scheduleBackgroundSync: false,
           artifactSyncMode: "adaptive",
           syncArtifacts: false,
+          expectedContent: "生成后的正文",
         },
       },
     ]);

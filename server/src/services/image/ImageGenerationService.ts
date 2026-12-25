@@ -518,12 +518,15 @@ export class ImageGenerationService {
     };
   }
 
-  async markPendingTasksForManualRecovery(): Promise<void> {
+  async markPendingTasksForManualRecovery(before?: Date): Promise<void> {
     try {
+      const createdAtFilter = before ? { createdAt: { lte: before } } : {};
       const rows = await prisma.imageGenerationTask.findMany({
         where: {
           status: { in: ["queued", "running"] },
           pendingManualRecovery: false,
+          cancelRequestedAt: null,
+          ...createdAtFilter,
         },
         select: { id: true, status: true },
         orderBy: { createdAt: "asc" },
@@ -534,7 +537,13 @@ export class ImageGenerationService {
       const runningIds = rows.filter((item) => item.status === "running").map((item) => item.id);
       if (runningIds.length > 0) {
         await prisma.imageGenerationTask.updateMany({
-          where: { id: { in: runningIds } },
+          where: {
+            id: { in: runningIds },
+            status: "running",
+            pendingManualRecovery: false,
+            cancelRequestedAt: null,
+            ...createdAtFilter,
+          },
           data: {
             status: "queued",
             pendingManualRecovery: true,
@@ -543,19 +552,23 @@ export class ImageGenerationService {
             currentStage: "queued",
             currentItemKey: null,
             currentItemLabel: null,
-            cancelRequestedAt: null,
           },
         });
       }
       const queuedIds = rows.filter((item) => item.status === "queued").map((item) => item.id);
       if (queuedIds.length > 0) {
         await prisma.imageGenerationTask.updateMany({
-          where: { id: { in: queuedIds } },
+          where: {
+            id: { in: queuedIds },
+            status: "queued",
+            pendingManualRecovery: false,
+            cancelRequestedAt: null,
+            ...createdAtFilter,
+          },
           data: {
             pendingManualRecovery: true,
             error: "服务重启后任务已暂停，等待手动恢复。",
             heartbeatAt: null,
-            cancelRequestedAt: null,
           },
         });
       }

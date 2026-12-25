@@ -65,10 +65,15 @@ through explicit facades or module entry points.
 - Infrastructure and domain services that emit domain events should import
   `novelEventBus` from `server/src/events/EventBus.ts` rather than the
   `server/src/events/index.ts` handler barrel, and cross-module port factories
-  should avoid static cycles back into service facades so lower-layer modules
+  and director step runtimes (such as `DirectorCoreStepModuleRuntime` depending
+  on `DirectorPhaseExecutionRuntime` rather than `NovelDirectorPipelineRuntime`)
+  must avoid static cycles back into higher-level facades so lower-layer modules
   remain directly loadable without initialization-order workarounds. The server
   fast test suite enforces zero top-level runtime circular dependencies across
-  `server/dist/` via `moduleCycleGuard.test.js`.
+  `server/dist/` via TypeScript AST analysis in `moduleCycleGuard.test.js`
+  (covering `require()` bindings, re-export helpers, IIFEs, computed property
+  names, static class initializers, and self-cycles while excluding deferred
+  function/method scopes).
 
 ## Client route boundary
 

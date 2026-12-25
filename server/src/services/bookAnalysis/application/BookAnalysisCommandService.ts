@@ -95,8 +95,8 @@ export class BookAnalysisCommandService {
     this.watchdogService.stopWatchdog();
   }
 
-  async markPendingAnalysesForManualRecovery(): Promise<void> {
-    await this.watchdogService.markPendingAnalysesForManualRecovery();
+  async markPendingAnalysesForManualRecovery(before?: Date): Promise<void> {
+    await this.watchdogService.markPendingAnalysesForManualRecovery(before);
   }
 
   async recoverTimedOutAnalyses(): Promise<void> {

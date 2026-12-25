@@ -1,3 +1,4 @@
+import { prisma } from "../../db/prisma";
 import type { AgentRuntimeCallbacks, AgentRuntimeResult, PlannedAction, StructuredIntent, ToolCall, ToolExecutionContext } from "../types";
 import { canAgentUseTool, evaluateApprovalRequirement } from "../approvalPolicy";
 import { AgentTraceStore } from "../traceStore";
@@ -307,11 +308,20 @@ export class RunExecutionService {
           return this.getRunDetailOrThrow(runId, message);
         }
 
-        const approvalDecision = call.approvalSatisfied
+        const isDryRunCall = call.dryRun === true || resolvedInput.dryRun === true;
+        const approvalDecision = (call.approvalSatisfied || isDryRunCall)
           ? { required: false }
           : evaluateApprovalRequirement(call.tool, resolvedInput);
         if (approvalDecision.required) {
           let diffSummary = approvalDecision.summary ?? "高影响写入操作待确认。";
+          let frozenExpectedContent: string | null | undefined;
+          if (
+            (call.tool === "save_chapter_draft" || call.tool === "apply_chapter_patch")
+            && "expectedContent" in resolvedInput
+            && resolvedInput.expectedContent !== undefined
+          ) {
+            frozenExpectedContent = resolvedInput.expectedContent as string | null;
+          }
           if (shouldUseDryRunPreview(call)) {
             const previewCall: ToolCall = {
               ...call,
@@ -337,6 +347,29 @@ export class RunExecutionService {
               return this.getRunDetailOrThrow(runId, previewResult.summary);
             }
             diffSummary = previewResult.summary;
+            if (
+              frozenExpectedContent === undefined
+              && (call.tool === "save_chapter_draft" || call.tool === "apply_chapter_patch")
+              && previewResult.output
+              && typeof previewResult.output === "object"
+              && "baseContent" in previewResult.output
+            ) {
+              frozenExpectedContent = (previewResult.output as { baseContent?: string | null }).baseContent;
+            }
+          }
+          if (
+            frozenExpectedContent === undefined
+            && (call.tool === "save_chapter_draft" || call.tool === "apply_chapter_patch")
+            && typeof resolvedInput.novelId === "string"
+            && typeof resolvedInput.chapterId === "string"
+          ) {
+            const currentChapter = await prisma.chapter.findFirst({
+              where: { id: resolvedInput.chapterId, novelId: resolvedInput.novelId },
+              select: { content: true },
+            });
+            if (currentChapter) {
+              frozenExpectedContent = currentChapter.content;
+            }
           }
 
           const currentCallAfterApproval: ToolCall = {
@@ -345,6 +378,7 @@ export class RunExecutionService {
             dryRun: false,
             input: {
               ...resolvedInput,
+              ...(frozenExpectedContent !== undefined ? { expectedContent: frozenExpectedContent } : {}),
               dryRun: false,
             },
           };
@@ -399,6 +433,17 @@ export class RunExecutionService {
           });
           waitingForApproval = true;
           break;
+        }
+
+        if (
+          call.approvalSatisfied
+          && !isDryRunCall
+          && (call.tool === "save_chapter_draft" || call.tool === "apply_chapter_patch")
+          && (!("expectedContent" in resolvedInput) || resolvedInput.expectedContent === undefined)
+        ) {
+          const message = "审批续跑缺少原文基线，已中止写入以保护最新正文。";
+          await failRun(runId, message, action.agent, callbacks);
+          return this.getRunDetailOrThrow(runId, message);
         }
 
         const result = await this.executeToolWithRetry(

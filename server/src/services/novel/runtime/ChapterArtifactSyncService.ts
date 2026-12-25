@@ -22,6 +22,7 @@ export interface ChapterArtifactSyncOptions {
   model?: string;
   temperature?: number;
   contentProvenance?: ContentProvenance;
+  expectedContent?: string | null;
 }
 
 export class ChapterArtifactSyncService {
@@ -41,6 +42,7 @@ export class ChapterArtifactSyncService {
       chapterId,
       content,
       generationState,
+      ...(options.expectedContent !== undefined ? { expectedContent: options.expectedContent } : {}),
     });
     if (options.syncArtifacts === false) {
       return;

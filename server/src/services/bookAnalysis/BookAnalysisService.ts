@@ -21,8 +21,8 @@ class BookAnalysisServiceFacade {
     this.commandService.stopWatchdog();
   }
 
-  markPendingAnalysesForManualRecovery(): Promise<void> {
-    return this.commandService.markPendingAnalysesForManualRecovery();
+  markPendingAnalysesForManualRecovery(before?: Date): Promise<void> {
+    return this.commandService.markPendingAnalysesForManualRecovery(before);
   }
 
   recoverTimedOutAnalyses(): Promise<void> {

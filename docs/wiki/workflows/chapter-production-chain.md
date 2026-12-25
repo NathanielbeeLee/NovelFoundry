@@ -156,7 +156,16 @@ source-locked transaction; direct character-dynamics extraction also re-checks t
 late embeddings must still validate their current owner before commit and read.
 Newer index revisions queue a successor behind an older running revision.
 
-During pipeline chapter execution, `approved` is persisted only after the required final artifact synchronization settles, keeping saved prose recoverable if synchronization is interrupted. Explicit author batch-polish instructions travel separately from factual audit issues rather than being injected as synthetic review defects. Canonical character attribution requires an unambiguous exact name match and rejects ID/name contradictions. Default chapter-writer ending guidance yields to explicit final-chapter or volume-closing plans instead of forcing a sequel hook.
+During pipeline chapter execution, `approved` is persisted only after the required final artifact synchronization settles, keeping saved prose recoverable if synchronization is interrupted. When `autoReview` is disabled, the pipeline still executes `ChapterTimelineFinalizationService` before persisting `approved`, and blocks approval if the timeline checkpoint is not written. Timeline checkpoint claiming catches only unique-constraint conflicts (propagating real database errors) and binds a per-attempt `claimToken` so an unclaimed failure or concurrent error never marks another active owner's running checkpoint as failed. Explicit author batch-polish instructions travel separately from factual audit issues rather than being injected as synthetic review defects. Canonical character attribution requires an unambiguous exact name match and rejects ID/name contradictions. Default chapter-writer ending guidance yields to explicit final-chapter or volume-closing plans instead of forcing a sequel hook.
+
+### End-to-end AI prose CAS and stateless context assembly
+
+All AI prose-mutating and state-approving paths share the same exact `expectedContent` compare-and-set contract as manual saves (preserving `null` versus empty-string distinctions):
+
+- `GenerationContextAssembler` reads fresh book and chapter rows per assembly (with no cross-request in-memory `BatchContextCache`) and freezes the chapter's initial prose baseline before refreshing chapter plans, aborting with `ChapterSaveConflictError` (`409`, `CHAPTER_CONTENT_CONFLICT`) if prose drifts before writing begins.
+- Streaming generation, chapter repair streams, pipeline draft/repair persistence, interrupted draft saves, manual/pipeline quality-loop assessments, and status transitions (`generating`, `reviewed`, `approved`) carry `expectedContent` CAS; a conflict keeps the author's latest prose, avoids closing open audit issues, and surfaces structured `CHAPTER_CONTENT_CONFLICT` details over both REST responses and SSE error frames.
+- Saving edited prose manually atomically exits any stale `generating` status back to an editable state (`pending_review` or `pending_generation`).
+- Agent chapter write tools (`save_chapter_draft`, `apply_chapter_patch`) skip approval on `dryRun`, freeze `expectedContent` at approval creation (from the dry-run baseline or database snapshot), fail closed if an approved continuation lacks that baseline, and never fall back to writing a full draft when a patch approval is rejected.
 
 ## Chapter prose lock
 

@@ -10,9 +10,12 @@ import { ChapterRuntimeCoordinator } from "./runtime/ChapterRuntimeCoordinator";
 import { selectPrimaryPipelineJob } from "./pipelineJobDedup";
 import { buildPipelineCurrentItemLabel, buildPipelineStageProgress, decoratePipelineJob as decoratePipelineJobRow, isPipelineActiveStage, parsePipelinePayload as parsePipelineJobPayload, stringifyPipelinePayload as stringifyPipelineJobPayload, type DecoratedPipelineJob, type PipelineActiveStage, type PipelineJobLike } from "./pipelineJobState";
 import { NovelPipelineExecutor } from "./production/NovelPipelineExecutor";
+import { findOrphanCancelledPipelineJobIdsByIds } from "./production/orphanPipelineGuard";
 import { buildSkipCompletedChapterWhere, ensurePipelineRoute } from "./production/planning";
 
 export { buildPipelineCurrentItemLabel, buildPipelineStageProgress } from "./pipelineJobState";
+
+const DEFAULT_PIPELINE_STALE_MS = 3 * 60 * 1000;
 
 function clampPipelineMaxRetries(value: number | null | undefined): number {
   return Math.max(0, Math.min(value ?? 1, 1));
@@ -75,7 +78,33 @@ export class NovelCorePipelineService {
     endOrder: number;
     preferredJobId?: string | null;
   }) {
-    const jobs = await this.listActivePipelineJobsForRange(input.novelId, input.startOrder, input.endOrder);
+    const rawJobs = await this.listActivePipelineJobsForRange(input.novelId, input.startOrder, input.endOrder);
+    if (rawJobs.length === 0) {
+      return null;
+    }
+
+    const orphanIds = await findOrphanCancelledPipelineJobIdsByIds(rawJobs.map((job) => job.id));
+    if (orphanIds.size > 0) {
+      await prisma.generationJob.updateMany({
+        where: {
+          id: { in: [...orphanIds] },
+          status: { in: ["queued", "running"] },
+          finishedAt: null,
+        },
+        data: {
+          status: "cancelled",
+          pendingManualRecovery: false,
+          heartbeatAt: null,
+          currentStage: null,
+          currentItemKey: null,
+          currentItemLabel: null,
+          cancelRequestedAt: null,
+          finishedAt: new Date(),
+        },
+      });
+    }
+
+    const jobs = rawJobs.filter((job) => !orphanIds.has(job.id));
     if (jobs.length === 0) {
       return null;
     }
@@ -161,6 +190,28 @@ export class NovelCorePipelineService {
     }));
   }
 
+  async listStalePendingCancellationPipelineJobs(cutoff: Date): Promise<Array<{ id: string; status: string }>> {
+    const rows = await prisma.generationJob.findMany({
+      where: {
+        finishedAt: null,
+        cancelRequestedAt: { not: null },
+        OR: [
+          { heartbeatAt: { lt: cutoff } },
+          { heartbeatAt: null, updatedAt: { lt: cutoff } },
+        ],
+      },
+      select: {
+        id: true,
+        status: true,
+      },
+      orderBy: [{ updatedAt: "asc" }, { createdAt: "asc" }],
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      status: row.status,
+    }));
+  }
+
   async listStaleRecoverablePipelineJobs(cutoff: Date): Promise<Array<{ id: string; status: string }>> {
     const rows = await prisma.generationJob.findMany({
       where: {
@@ -185,52 +236,103 @@ export class NovelCorePipelineService {
     }));
   }
 
-  async markPipelineJobFailed(jobId: string, message: string): Promise<void> {
-    await this.updateJobSafe(jobId, {
-      status: "failed",
-      error: message.trim(),
-      heartbeatAt: null,
-      currentStage: null,
-      currentItemKey: null,
-      currentItemLabel: null,
-      cancelRequestedAt: null,
-      finishedAt: new Date(),
+  async markPipelineJobFailed(
+    jobId: string,
+    message: string,
+    options?: { staleCutoff?: Date },
+  ): Promise<void> {
+    await prisma.generationJob.updateMany({
+      where: {
+        id: jobId,
+        status: { in: ["queued", "running"] },
+        cancelRequestedAt: null,
+        finishedAt: null,
+        ...(options?.staleCutoff
+          ? {
+            pendingManualRecovery: false,
+            OR: [
+              { heartbeatAt: { lt: options.staleCutoff } },
+              { heartbeatAt: null, updatedAt: { lt: options.staleCutoff } },
+            ],
+          }
+          : {}),
+      },
+      data: {
+        status: "failed",
+        pendingManualRecovery: false,
+        error: message.trim(),
+        heartbeatAt: null,
+        currentStage: null,
+        currentItemKey: null,
+        currentItemLabel: null,
+        cancelRequestedAt: null,
+        finishedAt: new Date(),
+      },
     });
   }
 
   async markPipelineJobCancelled(jobId: string): Promise<void> {
-    await this.updateJobSafe(jobId, {
-      status: "cancelled",
-      heartbeatAt: null,
-      currentStage: null,
-      currentItemKey: null,
-      currentItemLabel: null,
-      cancelRequestedAt: null,
-      finishedAt: new Date(),
+    await prisma.generationJob.updateMany({
+      where: {
+        id: jobId,
+        finishedAt: null,
+        OR: [
+          { status: { in: ["queued", "running"] } },
+          { cancelRequestedAt: { not: null } },
+        ],
+      },
+      data: {
+        status: "cancelled",
+        pendingManualRecovery: false,
+        heartbeatAt: null,
+        currentStage: null,
+        currentItemKey: null,
+        currentItemLabel: null,
+        cancelRequestedAt: null,
+        finishedAt: new Date(),
+      },
     });
   }
 
   async markPipelineJobPendingManualRecovery(jobId: string, message: string): Promise<void> {
-    await this.updateJobSafe(jobId, {
-      status: "queued",
-      error: message.trim(),
-      pendingManualRecovery: true,
-      heartbeatAt: null,
-      currentStage: "queued",
-      currentItemKey: null,
-      currentItemLabel: null,
-      cancelRequestedAt: null,
-      finishedAt: null,
+    await prisma.generationJob.updateMany({
+      where: {
+        id: jobId,
+        status: { in: ["queued", "running"] },
+        cancelRequestedAt: null,
+        finishedAt: null,
+      },
+      data: {
+        status: "queued",
+        error: message.trim(),
+        pendingManualRecovery: true,
+        heartbeatAt: null,
+        currentStage: "queued",
+        currentItemKey: null,
+        currentItemLabel: null,
+        finishedAt: null,
+      },
     });
   }
 
-  async resumePipelineJob(jobId: string): Promise<void> {
+  async resumePipelineJob(
+    jobId: string,
+    options?: { requireAutoRecoverable?: boolean; staleCutoff?: Date; skipOrphanCheck?: boolean },
+  ): Promise<void> {
+    if (NovelCorePipelineService.activeJobIds.has(jobId)) {
+      return;
+    }
     const job = await prisma.generationJob.findUnique({
       where: { id: jobId },
       select: {
         id: true,
         novelId: true,
         status: true,
+        pendingManualRecovery: true,
+        cancelRequestedAt: true,
+        finishedAt: true,
+        heartbeatAt: true,
+        updatedAt: true,
         startOrder: true,
         endOrder: true,
         runMode: true,
@@ -246,17 +348,84 @@ export class NovelCorePipelineService {
     if (!job) {
       throw new Error("章节流水线任务不存在。");
     }
-      if (job.status !== "queued" && job.status !== "running") {
+    if (
+      (job.status !== "queued" && job.status !== "running")
+      || job.cancelRequestedAt !== null
+      || job.finishedAt !== null
+      || (options?.requireAutoRecoverable && job.pendingManualRecovery)
+    ) {
+      return;
+    }
+    const freshHeartbeatCutoff = new Date(Date.now() - DEFAULT_PIPELINE_STALE_MS);
+    if (
+      !options?.staleCutoff
+      && job.status === "running"
+      && !job.pendingManualRecovery
+      && job.heartbeatAt !== null
+      && job.heartbeatAt.getTime() >= freshHeartbeatCutoff.getTime()
+    ) {
+      return;
+    }
+    if (!options?.skipOrphanCheck) {
+      const orphanIds = await findOrphanCancelledPipelineJobIdsByIds([job.id]);
+      if (orphanIds.has(job.id)) {
+        await prisma.generationJob.updateMany({
+          where: {
+            id: job.id,
+            status: { in: ["queued", "running"] },
+            finishedAt: null,
+          },
+          data: {
+            status: "cancelled",
+            pendingManualRecovery: false,
+            heartbeatAt: null,
+            currentStage: null,
+            currentItemKey: null,
+            currentItemLabel: null,
+            cancelRequestedAt: null,
+            finishedAt: new Date(),
+          },
+        });
         return;
       }
-      await this.updateJobSafe(job.id, {
+    }
+    // Strictly advance heartbeatAt so two concurrent recovery attempts cannot both match the same claim row.
+    const nextHeartbeatAt = new Date(Math.max(Date.now(), (job.heartbeatAt?.getTime() ?? 0) + 1));
+    const claimed = await prisma.generationJob.updateMany({
+      where: {
+        id: job.id,
+        status: { in: ["queued", "running"] },
+        cancelRequestedAt: null,
+        finishedAt: null,
+        heartbeatAt: job.heartbeatAt,
+        ...(options?.requireAutoRecoverable ? { pendingManualRecovery: false } : {}),
+        ...(options?.staleCutoff
+          ? {
+            OR: [
+              { heartbeatAt: { lt: options.staleCutoff } },
+              { heartbeatAt: null, updatedAt: { lt: options.staleCutoff } },
+            ],
+          }
+          : !job.pendingManualRecovery && job.status === "running"
+            ? {
+              OR: [
+                { heartbeatAt: null },
+                { heartbeatAt: { lt: freshHeartbeatCutoff } },
+              ],
+            }
+            : {}),
+      },
+      data: {
         status: "queued",
         pendingManualRecovery: false,
-        heartbeatAt: null,
-        cancelRequestedAt: null,
-      });
-      const payload = this.parsePipelinePayload(job.payload);
-      this.schedulePipelineExecution(job.id, job.novelId, {
+        heartbeatAt: nextHeartbeatAt,
+      },
+    });
+    if (claimed.count !== 1) {
+      return;
+    }
+    const payload = this.parsePipelinePayload(job.payload);
+    this.schedulePipelineExecution(job.id, job.novelId, {
         startOrder: job.startOrder,
         endOrder: job.endOrder,
         controlPolicy: payload.controlPolicy,
@@ -447,10 +616,11 @@ export class NovelCorePipelineService {
       throw new Error("仅排队中或运行中的任务可取消。");
     }
     if (job.status === "queued") {
-      return prisma.generationJob.update({
-        where: { id: jobId },
+      const updated = await prisma.generationJob.updateMany({
+        where: { id: jobId, status: "queued", finishedAt: null },
         data: {
           status: "cancelled",
+          pendingManualRecovery: false,
           cancelRequestedAt: null,
           heartbeatAt: null,
           error: null,
@@ -460,16 +630,24 @@ export class NovelCorePipelineService {
           finishedAt: new Date(),
         },
       });
+      if (updated.count === 1) {
+        return (await prisma.generationJob.findUnique({ where: { id: jobId } }))!;
+      }
     }
-    return prisma.generationJob.update({
-      where: { id: jobId },
+    const updatedRunning = await prisma.generationJob.updateMany({
+      where: { id: jobId, status: { in: ["queued", "running"] }, finishedAt: null },
       data: {
         status: "cancelled",
+        pendingManualRecovery: false,
         cancelRequestedAt: new Date(),
         heartbeatAt: new Date(),
         finishedAt: null,
       },
     });
+    if (updatedRunning.count !== 1) {
+      throw new Error("仅排队中或运行中的任务可取消。");
+    }
+    return (await prisma.generationJob.findUnique({ where: { id: jobId } }))!;
   }
 
   private parsePipelinePayload(payload: string | null | undefined) {

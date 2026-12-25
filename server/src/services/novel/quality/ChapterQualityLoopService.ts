@@ -24,6 +24,7 @@ interface RecordChapterQualityLoopInput {
   terminalAction?: "defer_and_continue" | null;
   taskId?: string | null;
   runId?: string | null;
+  expectedContent?: string | null;
   /** 阶段0 归因数据：仅在 terminalAction=defer_and_continue 时有意义 */
   qualityDebtAttribution?: QualityDebtAttribution | null;
 }
@@ -231,8 +232,11 @@ export class ChapterQualityLoopService {
       : null;
     const terminalAction = assessment.recommendedAction === "continue" && assessment.scoreAvailability !== "unavailable"
       ? null : input.terminalAction ?? null;
+    const expectedContent = input.expectedContent !== undefined ? input.expectedContent : chapter.content;
     await chapterLifecycleService.applyQualityAssessmentState({
+      novelId: input.novelId,
       chapterId: input.chapterId,
+      expectedContent,
       data: buildChapterQualityLoopChapterUpdate(
         chapter,
         assessment,

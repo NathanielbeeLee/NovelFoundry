@@ -75,6 +75,7 @@ export class TimelineFinalizationCheckpointStore {
     contentHash: string;
     syncMode: ChapterTimelineFinalizationMode;
     sourceStage: string;
+    claimToken?: string;
     metadata: Record<string, unknown>;
   }): Promise<TimelineFinalizationClaimStatus> {
     const where = {
@@ -86,7 +87,10 @@ export class TimelineFinalizationCheckpointStore {
         syncMode: input.syncMode,
       },
     };
-    const metadataJson = JSON.stringify(input.metadata);
+    const metadataJson = JSON.stringify({
+      ...input.metadata,
+      ...(input.claimToken ? { claimToken: input.claimToken } : {}),
+    });
     try {
       await prisma.chapterArtifactSyncCheckpoint.create({
         data: {
@@ -102,11 +106,19 @@ export class TimelineFinalizationCheckpointStore {
         },
       });
       return "claimed";
-    } catch {
+    } catch (error) {
+      const prismaCode = error && typeof error === "object" && "code" in error
+        ? String((error as { code?: unknown }).code)
+        : "";
+      const message = error instanceof Error ? error.message : String(error);
+      const isUniqueConflict = prismaCode === "P2002" || /UNIQUE constraint failed/i.test(message);
+      if (!isUniqueConflict) {
+        throw error;
+      }
       const existing = await prisma.chapterArtifactSyncCheckpoint.findUnique({
         where,
         select: { status: true, updatedAt: true },
-      }).catch(() => null);
+      });
       if (existing?.status === "succeeded") {
         return "already_done";
       }
@@ -133,7 +145,7 @@ export class TimelineFinalizationCheckpointStore {
           metadataJson,
           updatedAt: new Date(),
         },
-      }).catch(() => ({ count: 0 }));
+      });
       return claimed.count > 0 ? "claimed" : "running";
     }
   }
@@ -144,6 +156,7 @@ export class TimelineFinalizationCheckpointStore {
     contentHash: string;
     syncMode: ChapterTimelineFinalizationMode;
     sourceStage: string;
+    claimToken?: string;
     metadata: Record<string, unknown>;
   }): Promise<void> {
     await prisma.chapterArtifactSyncCheckpoint.updateMany({
@@ -154,14 +167,18 @@ export class TimelineFinalizationCheckpointStore {
         artifactType: "timeline_finalization",
         syncMode: input.syncMode,
         status: "running",
+        ...(input.claimToken ? { metadataJson: { contains: `"claimToken":"${input.claimToken}"` } } : {}),
       },
       data: {
         status: "failed",
         sourceType: "chapter_runtime",
         sourceStage: input.sourceStage,
-        metadataJson: JSON.stringify(input.metadata),
+        metadataJson: JSON.stringify({
+          ...input.metadata,
+          ...(input.claimToken ? { claimToken: input.claimToken } : {}),
+        }),
         updatedAt: new Date(),
       },
-    }).catch(() => null);
+    });
   }
 }

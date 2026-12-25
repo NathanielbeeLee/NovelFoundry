@@ -78,16 +78,7 @@ export class ChapterTimelineFinalizationService {
 
   async finalizeCurrentContent(input: FinalizeCurrentContentInput): Promise<ChapterTimelineFinalizationResult> {
     input.request?.signal?.throwIfAborted();
-    try {
-      return await this.finalizePreparedContent(input);
-    } catch (error) {
-      await this.checkpoints.markCheckpointFailed({
-        novelId: input.novelId, chapterId: input.chapterId,
-        contentHash: hashContent(input.content.trim()), syncMode: "stable", sourceStage: input.sourceStage,
-        metadata: { reason: error instanceof Error ? error.message : String(error) },
-      });
-      throw error;
-    }
+    return this.finalizePreparedContent(input);
   }
 
   private async persistCurrentSource<T>(input: FinalizeCurrentContentInput, persist: () => Promise<T>): Promise<T> {
@@ -157,12 +148,14 @@ export class ChapterTimelineFinalizationService {
     }
 
     input.request?.signal?.throwIfAborted();
+    const claimToken = `claim-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const stableClaim = await this.checkpoints.claimCheckpoint({
       novelId: input.novelId,
       chapterId: input.chapterId,
       contentHash,
       syncMode: "stable",
       sourceStage: input.sourceStage,
+      claimToken,
       metadata: {
         reason: input.reason ?? "stable_timeline_finalization_started",
         sourceStage: input.sourceStage,
@@ -191,116 +184,133 @@ export class ChapterTimelineFinalizationService {
       };
     }
 
-    const reusableGate = input.timelineGate?.sourceContentHash === buildContentHash(content) ? input.timelineGate : null;
-    const gate = reusableGate ?? await this.extractAndCheck({
-      novelId: input.novelId,
-      chapterId: input.chapterId,
-      chapterIndex,
-      chapterTitle: chapter?.title ?? `第 ${chapterIndex} 章`,
-      novelTitle: input.contextPackage?.bookContract?.title ?? "当前小说",
-      chapterGoal: chapterGoalFromContext(input.contextPackage),
-      content,
-      timelineContext,
-      request: input.request,
-    });
-
-    input.request?.signal?.throwIfAborted();
-    if (!gate.timelineContext || !gate.extractorSucceeded || gate.result.status === "failed") {
-      await this.checkpoints.markCheckpointFailed({
+    try {
+      const reusableGate = input.timelineGate?.sourceContentHash === buildContentHash(content) ? input.timelineGate : null;
+      const gate = reusableGate ?? await this.extractAndCheck({
         novelId: input.novelId,
         chapterId: input.chapterId,
-        contentHash,
-        syncMode: "stable",
-        sourceStage: input.sourceStage,
-        metadata: {
-          reason: input.reason ?? gate.extractorError ?? `timeline_${gate.result.status}`,
-          sourceStage: input.sourceStage,
-          extractorSucceeded: gate.extractorSucceeded,
-        },
-      });
-      return this.finalizeDegraded({
-        ...input,
+        chapterIndex,
+        chapterTitle: chapter?.title ?? `第 ${chapterIndex} 章`,
+        novelTitle: input.contextPackage?.bookContract?.title ?? "当前小说",
+        chapterGoal: chapterGoalFromContext(input.contextPackage),
         content,
-        contentHash,
-        timelineContext: gate.timelineContext ?? timelineContext,
-        checkResult: gate.result,
-        extractorSucceeded: gate.extractorSucceeded,
-        eventCount: gate.extractedEvents.length,
-        hookCount: gate.extractedHooks.length,
-        anchorFallbackUsed: !gate.timeAnchor,
-        reason: input.reason ?? gate.extractorError ?? `timeline_${gate.result.status}`,
+        timelineContext,
+        request: input.request,
       });
-    }
 
-    try {
-      await this.persistCurrentSource(input, async () => {
-        input.request?.signal?.throwIfAborted();
-        await storyTimelineService.saveCheckReport({ novelId: input.novelId, chapterId: input.chapterId, chapterIndex, result: gate.result });
-        await storyTimelineService.commitChapterTimeline({
-          novelId: input.novelId,
-          chapterId: input.chapterId,
-          chapterIndex,
-          timeAnchor: gate.timeAnchor ?? null,
-          extractedEvents: gate.extractedEvents,
-          extractedHooks: gate.extractedHooks,
-          addressedHookIds: gate.addressedHookIds,
-          resolvedHookIds: gate.resolvedHookIds,
-          timelineContext: gate.timelineContext!,
-        });
-        await this.checkpoints.markCheckpoint({
+      input.request?.signal?.throwIfAborted();
+      if (!gate.timelineContext || !gate.extractorSucceeded || gate.result.status === "failed") {
+        await this.checkpoints.markCheckpointFailed({
           novelId: input.novelId,
           chapterId: input.chapterId,
           contentHash,
           syncMode: "stable",
           sourceStage: input.sourceStage,
+          claimToken,
           metadata: {
-            reason: input.reason ?? "stable_timeline_finalized",
+            reason: input.reason ?? gate.extractorError ?? `timeline_${gate.result.status}`,
             sourceStage: input.sourceStage,
-            extractorSucceeded: true,
-            eventCount: gate.extractedEvents.length,
-            hookCount: gate.extractedHooks.length,
-            anchorFallbackUsed: !gate.timeAnchor,
-            qualityDebt: Boolean(input.qualityDebt),
+            extractorSucceeded: gate.extractorSucceeded,
           },
         });
-      });
+        return this.finalizeDegraded({
+          ...input,
+          content,
+          contentHash,
+          timelineContext: gate.timelineContext ?? timelineContext,
+          checkResult: gate.result,
+          extractorSucceeded: gate.extractorSucceeded,
+          eventCount: gate.extractedEvents.length,
+          hookCount: gate.extractedHooks.length,
+          anchorFallbackUsed: !gate.timeAnchor,
+          reason: input.reason ?? gate.extractorError ?? `timeline_${gate.result.status}`,
+        });
+      }
+
+      try {
+        await this.persistCurrentSource(input, async () => {
+          input.request?.signal?.throwIfAborted();
+          await storyTimelineService.saveCheckReport({ novelId: input.novelId, chapterId: input.chapterId, chapterIndex, result: gate.result });
+          await storyTimelineService.commitChapterTimeline({
+            novelId: input.novelId,
+            chapterId: input.chapterId,
+            chapterIndex,
+            timeAnchor: gate.timeAnchor ?? null,
+            extractedEvents: gate.extractedEvents,
+            extractedHooks: gate.extractedHooks,
+            addressedHookIds: gate.addressedHookIds,
+            resolvedHookIds: gate.resolvedHookIds,
+            timelineContext: gate.timelineContext!,
+          });
+          await this.checkpoints.markCheckpoint({
+            novelId: input.novelId,
+            chapterId: input.chapterId,
+            contentHash,
+            syncMode: "stable",
+            sourceStage: input.sourceStage,
+            metadata: {
+              reason: input.reason ?? "stable_timeline_finalized",
+              sourceStage: input.sourceStage,
+              extractorSucceeded: true,
+              eventCount: gate.extractedEvents.length,
+              hookCount: gate.extractedHooks.length,
+              anchorFallbackUsed: !gate.timeAnchor,
+              qualityDebt: Boolean(input.qualityDebt),
+            },
+          });
+        });
+      } catch (error) {
+        input.request?.signal?.throwIfAborted();
+        if (error instanceof StaleChapterSourceError || (error instanceof Error && error.name === "AbortError")) throw error;
+        await this.checkpoints.markCheckpointFailed({
+          novelId: input.novelId,
+          chapterId: input.chapterId,
+          contentHash,
+          syncMode: "stable",
+          sourceStage: input.sourceStage,
+          claimToken,
+          metadata: {
+            reason: `stable_commit_failed: ${error instanceof Error ? error.message : String(error)}`,
+            sourceStage: input.sourceStage,
+            extractorSucceeded: gate.extractorSucceeded,
+          },
+        });
+        return this.finalizeDegraded({
+          ...input,
+          content,
+          contentHash,
+          timelineContext: gate.timelineContext,
+          checkResult: gate.result,
+          extractorSucceeded: gate.extractorSucceeded,
+          eventCount: gate.extractedEvents.length,
+          hookCount: gate.extractedHooks.length,
+          anchorFallbackUsed: !gate.timeAnchor,
+          reason: `stable_commit_failed: ${error instanceof Error ? error.message : String(error)}`,
+        });
+      }
+
+      return {
+        syncMode: "stable",
+        contentHash,
+        extractorSucceeded: true,
+        eventCount: gate.extractedEvents.length,
+        hookCount: gate.extractedHooks.length,
+        checkpointWritten: true,
+      };
     } catch (error) {
-      input.request?.signal?.throwIfAborted();
-      if (error instanceof StaleChapterSourceError || (error instanceof Error && error.name === "AbortError")) throw error;
       await this.checkpoints.markCheckpointFailed({
         novelId: input.novelId,
         chapterId: input.chapterId,
         contentHash,
         syncMode: "stable",
         sourceStage: input.sourceStage,
-        metadata: {
-          reason: `stable_commit_failed: ${error instanceof Error ? error.message : String(error)}`,
-          sourceStage: input.sourceStage,
-          extractorSucceeded: gate.extractorSucceeded,
-        },
+        claimToken,
+        metadata: { reason: error instanceof Error ? error.message : String(error) },
+      }).catch((markError) => {
+        console.warn("[timeline] failed to mark claimed checkpoint failed", markError);
       });
-      return this.finalizeDegraded({
-        ...input,
-        content,
-        contentHash,
-        timelineContext: gate.timelineContext,
-        checkResult: gate.result,
-        extractorSucceeded: gate.extractorSucceeded,
-        eventCount: gate.extractedEvents.length,
-        hookCount: gate.extractedHooks.length,
-        anchorFallbackUsed: !gate.timeAnchor,
-        reason: `stable_commit_failed: ${error instanceof Error ? error.message : String(error)}`,
-      });
+      throw error;
     }
-
-    return {
-      syncMode: "stable",
-      contentHash,
-      extractorSucceeded: true,
-      eventCount: gate.extractedEvents.length,
-      hookCount: gate.extractedHooks.length,
-      checkpointWritten: true,
-    };
   }
 
   private async extractAndCheck(input: {

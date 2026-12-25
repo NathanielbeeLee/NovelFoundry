@@ -29,6 +29,7 @@ function loadFixture({ estimate = 1000, savedTarget = 2, advanceMode = "full_boo
       } : { status: "running", cancelRequestedAt: null },
       create: async ({ data }) => { created = { ...data, id: "j1", progress: 0, completedCount: 0, retryCount: 0 }; return created; },
       update: async ({ data }) => { updates.push(data); return data; },
+      updateMany: async ({ data }) => { updates.push(data); return { count: 1 }; },
     },
   };
   class RouteWindow {

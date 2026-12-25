@@ -255,14 +255,51 @@ function scheduleLogRetentionCleanup(): void {
 }
 
 function initializeBackgroundServices(): BackgroundServicesHandle {
+  let stopped = false;
+  let auxiliaryRetryTimer: NodeJS.Timeout | null = null;
   ragServices.ragWorker.start();
   ragServices.ragRetrievalTraceRetention.start();
   novelSideEffectWorker.start();
   const directorWorker = new DirectorWorker();
-  const recoveryInitialization = recoveryTaskService.initializePendingRecoveries();
-  void recoveryInitialization.then(() => directorWorker.start()).catch((error) => {
-    console.error("[director.worker] recovery initialization or worker failed", error);
-  });
+  const coreRecoveryInitialization = recoveryTaskService.initializeCorePendingRecoveries();
+  void coreRecoveryInitialization
+    .then(() => {
+      if (stopped) {
+        return;
+      }
+      novelPipelineRuntimeService.startWatchdog();
+      return directorWorker.start();
+    })
+    .catch((error) => {
+      console.error("[director.worker] core recovery initialization or worker failed; core workers withheld.", error);
+    });
+
+  const runAuxiliaryStartup = (remainingRetries: number): void => {
+    void recoveryTaskService.initializeAuxiliaryPendingRecoveries()
+      .then(({ failedDomains }) => {
+        if (stopped) {
+          return;
+        }
+        if (!failedDomains.includes("book_analysis")) {
+          bookAnalysisService.startWatchdog();
+        }
+        if (failedDomains.length > 0 && remainingRetries > 0) {
+          auxiliaryRetryTimer = setTimeout(() => {
+            auxiliaryRetryTimer = null;
+            if (!stopped) {
+              runAuxiliaryStartup(remainingRetries - 1);
+            }
+          }, 15_000);
+          auxiliaryRetryTimer.unref?.();
+        } else if (failedDomains.includes("book_analysis")) {
+          console.warn("[server] book analysis watchdog withheld after auxiliary startup recovery retries failed.");
+        }
+      })
+      .catch((error) => {
+        console.warn("Failed to run auxiliary startup recovery.", error);
+      });
+  };
+  runAuxiliaryStartup(3);
   void shortStoryProductionService.recoverPending().catch((error) => {
     console.warn("[short-story] failed to resume pending production.", error);
   });
@@ -281,19 +318,13 @@ function initializeBackgroundServices(): BackgroundServicesHandle {
       console.warn("Failed to bootstrap built-in creative resources.", error);
     });
 
-  void recoveryInitialization
-    .then(() => {
-      bookAnalysisService.startWatchdog();
-      novelPipelineRuntimeService.startWatchdog();
-    })
-    .catch((error) => {
-      console.warn("Failed to prepare pending recovery candidates.", error);
-      bookAnalysisService.startWatchdog();
-      novelPipelineRuntimeService.startWatchdog();
-    });
-
   return {
     stop: async () => {
+      stopped = true;
+      if (auxiliaryRetryTimer) {
+        clearTimeout(auxiliaryRetryTimer);
+        auxiliaryRetryTimer = null;
+      }
       directorWorker.stop();
       novelSideEffectWorker.stop();
       ragServices.ragWorker.stop();

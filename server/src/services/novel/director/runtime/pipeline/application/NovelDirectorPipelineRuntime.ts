@@ -292,14 +292,6 @@ export class NovelDirectorPipelineRuntime extends DirectorPhaseExecutionRuntime 
     });
   }
 
-  async loadVolumeWorkspaceForOutline(novelId: string): Promise<VolumePlanDocument | null> {
-    const workspace = await this.deps.volumeService.getVolumes(novelId).catch(() => null);
-    if (!workspace?.volumes.length || !workspace.strategyPlan) {
-      return null;
-    }
-    return workspace;
-  }
-
   private async maybeRunAutoApprovedChapters(input: DirectorPipelineRunInput): Promise<void> {
     const shouldAutoApproveCheckpoint = this.shouldAutoApproveCheckpoint(input.input, "chapter_batch_ready");
     if (!input.approveAutoExecutionScope && !shouldAutoApproveCheckpoint) {

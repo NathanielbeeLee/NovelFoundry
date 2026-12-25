@@ -232,6 +232,7 @@ function createAssembledContextPackage() {
 test("manual review and manual audit pass assembled chapter review context into audit service", async () => {
   const originalChapterFindFirst = prisma.chapter.findFirst;
   const originalChapterUpdate = prisma.chapter.update;
+  const originalChapterUpdateMany = prisma.chapter.updateMany;
   const originalQualityReportCreate = prisma.qualityReport.create;
   const originalShouldTriggerReplanFromAudit = plannerService.shouldTriggerReplanFromAudit;
   const originalAuditChapter = auditService.auditChapter;
@@ -249,6 +250,10 @@ test("manual review and manual audit pass assembled chapter review context into 
   prisma.chapter.update = async (payload) => {
     chapterUpdateCalls.push(payload);
     return null;
+  };
+  prisma.chapter.updateMany = async (payload) => {
+    chapterUpdateCalls.push(payload);
+    return { count: 1 };
   };
   prisma.qualityReport.create = async () => null;
   plannerService.shouldTriggerReplanFromAudit = () => false;
@@ -281,8 +286,9 @@ test("manual review and manual audit pass assembled chapter review context into 
       ["full", "shared-review-context"],
       ["plot", "shared-review-context"],
     ]);
-    // Manual review records its result through the shared chapter quality loop.
+    // Manual review records its result through the shared chapter quality loop with prose CAS.
     assert.equal(chapterUpdateCalls[0].where.id, "chapter-1");
+    assert.equal(chapterUpdateCalls[0].where.content, "章节正文");
     assert.equal(chapterUpdateCalls[0].data.chapterStatus, "completed");
     assert.equal(chapterUpdateCalls[0].data.generationState, "approved");
     const qualityLoop = JSON.parse(chapterUpdateCalls[0].data.riskFlags).qualityLoop;
@@ -291,6 +297,7 @@ test("manual review and manual audit pass assembled chapter review context into 
   } finally {
     prisma.chapter.findFirst = originalChapterFindFirst;
     prisma.chapter.update = originalChapterUpdate;
+    prisma.chapter.updateMany = originalChapterUpdateMany;
     prisma.qualityReport.create = originalQualityReportCreate;
     plannerService.shouldTriggerReplanFromAudit = originalShouldTriggerReplanFromAudit;
     auditService.auditChapter = originalAuditChapter;

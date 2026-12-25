@@ -28,14 +28,17 @@ export class BookAnalysisWatchdogService {
     this.watchdogTimer = null;
   }
 
-  async markPendingAnalysesForManualRecovery(): Promise<void> {
+  async markPendingAnalysesForManualRecovery(before?: Date): Promise<void> {
     try {
+      const createdAtFilter = before ? { createdAt: { lte: before } } : {};
       const rows = await prisma.bookAnalysis.findMany({
         where: {
           status: {
             in: ["queued", "running"],
           },
           pendingManualRecovery: false,
+          cancelRequestedAt: null,
+          ...createdAtFilter,
         },
         select: { id: true, status: true },
       });
@@ -47,6 +50,10 @@ export class BookAnalysisWatchdogService {
         await prisma.bookAnalysis.updateMany({
           where: {
             id: { in: runningIds },
+            status: "running",
+            pendingManualRecovery: false,
+            cancelRequestedAt: null,
+            ...createdAtFilter,
           },
           data: {
             status: "queued",
@@ -56,7 +63,6 @@ export class BookAnalysisWatchdogService {
             currentStage: null,
             currentItemKey: null,
             currentItemLabel: null,
-            cancelRequestedAt: null,
           },
         });
       }
@@ -65,12 +71,15 @@ export class BookAnalysisWatchdogService {
         await prisma.bookAnalysis.updateMany({
           where: {
             id: { in: queuedIds },
+            status: "queued",
+            pendingManualRecovery: false,
+            cancelRequestedAt: null,
+            ...createdAtFilter,
           },
           data: {
             pendingManualRecovery: true,
             lastError: "服务重启后任务已暂停，等待手动恢复。",
             heartbeatAt: null,
-            cancelRequestedAt: null,
           },
         });
       }

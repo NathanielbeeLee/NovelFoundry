@@ -8,15 +8,35 @@ const DEFAULT_STALE_THRESHOLD_MS = 3 * 60 * 1000;
 
 interface PipelineRecoveryPort {
   listPendingCancellationPipelineJobs(): Promise<Array<{ id: string; status: string }>>;
+  listStalePendingCancellationPipelineJobs?(cutoff: Date): Promise<Array<{ id: string; status: string }>>;
   listRecoverablePipelineJobs(): Promise<Array<{ id: string; status: string }>>;
   listStaleRecoverablePipelineJobs(cutoff: Date): Promise<Array<{ id: string; status: string }>>;
   markPipelineJobCancelled(jobId: string): Promise<void>;
-  markPipelineJobFailed(jobId: string, message: string): Promise<void>;
+  markPipelineJobFailed(jobId: string, message: string, options?: { staleCutoff?: Date }): Promise<void>;
   markPipelineJobPendingManualRecovery(jobId: string, message: string): Promise<void>;
 }
 
 interface PipelineResumePort {
-  resumePipelineJob(jobId: string): Promise<void>;
+  resumePipelineJob(
+    jobId: string,
+    options?: { requireAutoRecoverable?: boolean; staleCutoff?: Date; skipOrphanCheck?: boolean },
+  ): Promise<void>;
+}
+
+function isInfrastructureDbError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+  const code = "code" in error ? String((error as { code?: unknown }).code ?? "") : "";
+  if (/^P1\d{3}$/.test(code) || code === "P2024" || code === "SQLITE_BUSY" || code === "SQLITE_LOCKED") {
+    return true;
+  }
+  const name = "name" in error ? String((error as { name?: unknown }).name ?? "") : "";
+  if (name.includes("PrismaClientInitializationError") || name.includes("PrismaClientRustPanicError")) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return /database is locked|SQLITE_BUSY|connection|ECONNREFUSED|timeout/i.test(message);
 }
 
 function createPipelineService(): PipelineRecoveryPort & PipelineResumePort {
@@ -29,6 +49,7 @@ export class NovelPipelineRuntimeService {
 
   constructor(
     private readonly pipelineService: PipelineRecoveryPort & PipelineResumePort = createPipelineService(),
+    private readonly resolveOrphanJobIds: (jobIds: string[]) => Promise<Set<string>> = findOrphanCancelledPipelineJobIdsByIds,
   ) {}
 
   async resumePendingPipelineJobs(): Promise<void> {
@@ -41,7 +62,7 @@ export class NovelPipelineRuntimeService {
       await this.finalizeCancelledJobs(orphanRows);
     }
     const recoverableRows = rows.filter((row) => !orphanIds.has(row.id));
-    await this.recoverJobs(recoverableRows, SERVER_RESTART_RECOVERY_MESSAGE);
+    await this.recoverJobs(recoverableRows, SERVER_RESTART_RECOVERY_MESSAGE, { skipOrphanCheck: true });
   }
 
   async markPendingPipelineJobsForManualRecovery(): Promise<void> {
@@ -60,8 +81,22 @@ export class NovelPipelineRuntimeService {
 
   async recoverStalePipelineJobs(now = new Date(), staleThresholdMs = DEFAULT_STALE_THRESHOLD_MS): Promise<void> {
     const cutoff = new Date(now.getTime() - Math.max(10000, staleThresholdMs));
+    const staleCancellationRows = this.pipelineService.listStalePendingCancellationPipelineJobs
+      ? await this.pipelineService.listStalePendingCancellationPipelineJobs(cutoff)
+      : [];
+    await this.finalizeCancelledJobs(staleCancellationRows);
     const rows = await this.pipelineService.listStaleRecoverablePipelineJobs(cutoff);
-    await this.recoverJobs(rows, STALE_PIPELINE_RECOVERY_MESSAGE);
+    const orphanIds = await this.resolveOrphanCancelledJobIds(rows);
+    const orphanRows = rows.filter((row) => orphanIds.has(row.id));
+    if (orphanRows.length > 0) {
+      await this.finalizeCancelledJobs(orphanRows);
+    }
+    const recoverableRows = rows.filter((row) => !orphanIds.has(row.id));
+    await this.recoverJobs(recoverableRows, STALE_PIPELINE_RECOVERY_MESSAGE, {
+      requireAutoRecoverable: true,
+      staleCutoff: cutoff,
+      skipOrphanCheck: true,
+    });
   }
 
   startWatchdog(input: {
@@ -92,13 +127,21 @@ export class NovelPipelineRuntimeService {
   private async recoverJobs(
     rows: Array<{ id: string; status: string }>,
     recoveryMessage: string,
+    resumeOptions?: { requireAutoRecoverable?: boolean; staleCutoff?: Date; skipOrphanCheck?: boolean },
   ): Promise<void> {
     for (const row of rows) {
       try {
-        await this.pipelineService.resumePipelineJob(row.id);
+        await this.pipelineService.resumePipelineJob(row.id, resumeOptions);
       } catch (error) {
+        if (isInfrastructureDbError(error)) {
+          throw error;
+        }
         const message = error instanceof Error ? error.message : "章节流水线任务恢复失败。";
-        await this.pipelineService.markPipelineJobFailed(row.id, `${recoveryMessage} 恢复失败：${message}`);
+        await this.pipelineService.markPipelineJobFailed(
+          row.id,
+          `${recoveryMessage} 恢复失败：${message}`,
+          resumeOptions?.staleCutoff ? { staleCutoff: resumeOptions.staleCutoff } : undefined,
+        );
       }
     }
   }
@@ -107,21 +150,12 @@ export class NovelPipelineRuntimeService {
     if (rows.length === 0) {
       return new Set();
     }
-    try {
-      return await findOrphanCancelledPipelineJobIdsByIds(rows.map((row) => row.id));
-    } catch {
-      return new Set();
-    }
+    return this.resolveOrphanJobIds(rows.map((row) => row.id));
   }
 
   private async finalizeCancelledJobs(rows: Array<{ id: string; status: string }>): Promise<void> {
     for (const row of rows) {
-      try {
-        await this.pipelineService.markPipelineJobCancelled(row.id);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "章节流水线任务取消收尾失败。";
-        await this.pipelineService.markPipelineJobFailed(row.id, `${SERVER_RESTART_RECOVERY_MESSAGE} 取消收尾失败：${message}`);
-      }
+      await this.pipelineService.markPipelineJobCancelled(row.id);
     }
   }
 }

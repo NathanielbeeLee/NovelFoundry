@@ -1,6 +1,7 @@
 import type { Response } from "express";
 import type { BaseMessageChunk } from "@langchain/core/messages";
 import type { SSEFrame } from "@novelfoundry/shared/types/api";
+import { AppError } from "../middleware/errorHandler";
 import { formatProviderErrorMessage } from "./providerErrorDiagnostics";
 
 export type WritableSSEFrame = Extract<
@@ -107,10 +108,9 @@ export async function streamToSSE(
     cancelSource();
     return;
   }
-  disposeHeartbeat = initSSE(res);
-  res.once("close", onClose);
-
   try {
+    disposeHeartbeat = initSSE(res);
+    res.once("close", onClose);
     while (true) {
       const next = await Promise.race([iterator.next(), disconnectedPromise]);
       if (next.done) break;
@@ -143,10 +143,20 @@ export async function streamToSSE(
     }
     writeSSEFrame(res, { type: "done", fullContent });
   } catch (error) {
-    if (!disconnected) writeSSEFrame(res, {
-      type: "error",
-      error: formatProviderErrorMessage(error, "流式输出失败。"),
-    });
+    if (!disconnected) {
+      const structuredData = error instanceof AppError
+        && error.details
+        && typeof error.details === "object"
+        && !Array.isArray(error.details)
+        && typeof (error.details as { code?: unknown }).code === "string"
+        ? (error.details as { code: string; [key: string]: unknown })
+        : undefined;
+      writeSSEFrame(res, {
+        type: "error",
+        error: formatProviderErrorMessage(error, "流式输出失败。"),
+        ...(structuredData ? { code: structuredData.code, data: structuredData } : {}),
+      });
+    }
   } finally {
     res.removeListener("close", onClose);
     disposeHeartbeat();

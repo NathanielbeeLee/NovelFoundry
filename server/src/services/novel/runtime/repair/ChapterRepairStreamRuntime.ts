@@ -58,6 +58,7 @@ export class ChapterRepairStreamRuntime {
     }
 
     if (chapter.proseLocked) throw new ChapterProseLockedError(chapter.id);
+    const expectedContent = chapter.content ?? null;
 
     const assembledContextPackage = await assembleChapterAuditContextPackage({
       assembler: this.deps.assembler,
@@ -113,6 +114,7 @@ export class ChapterRepairStreamRuntime {
             chapterId,
             options,
             content: prepared.content.trim() || fullContent,
+            expectedContent,
             contextPackage: assembledContextPackage,
             helpers,
           });
@@ -130,6 +132,7 @@ export class ChapterRepairStreamRuntime {
           chapterId,
           options,
           content: completed.output.trim() || fullContent,
+          expectedContent,
           contextPackage: assembledContextPackage,
           helpers,
         });
@@ -195,6 +198,7 @@ export class ChapterRepairStreamRuntime {
     chapterId: string;
     options: RepairOptions;
     content: string;
+    expectedContent: string | null;
     contextPackage: GenerationContextPackage;
     helpers: StreamDoneHelpers;
   }): Promise<void> {
@@ -217,6 +221,7 @@ export class ChapterRepairStreamRuntime {
       chapterId: input.chapterId,
       content: repairedContent,
       generationState: "repaired",
+      expectedContent: input.expectedContent,
     });
     const finalized = await this.deps.contentFinalizationService.finalizeChapterContent({
       novelId: input.novelId,
@@ -250,7 +255,10 @@ export class ChapterRepairStreamRuntime {
     );
 
     if (pass) {
-      await this.deps.lifecycleService.markGenerationState(input.chapterId, "approved");
+      await this.deps.lifecycleService.markGenerationState(input.chapterId, "approved", {
+        novelId: input.novelId,
+        expectedContent: repairedContent,
+      });
       if (input.options.auditIssueIds?.length) {
         const resolveAuditIssues = this.deps.resolveAuditIssues
           ?? ((novelId: string, issueIds: string[]) => auditService.resolveIssues(novelId, issueIds));

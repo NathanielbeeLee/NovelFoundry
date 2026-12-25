@@ -1,4 +1,5 @@
 import { prisma } from "../../db/prisma";
+import { ChapterSaveConflictError } from "../../services/novel/coreCrud";
 import type { AgentToolName } from "../types";
 import type { AgentToolDefinition } from "./toolTypes";
 import {
@@ -67,11 +68,13 @@ export const writeToolDefinitions: Partial<
           updatedAt: null,
           dryRun: true,
           summary: "dryRun: 章节草稿将被写入，但未实际落库。",
+          baseContent: chapter.content,
         });
       }
+      const expectedContent = input.expectedContent !== undefined ? input.expectedContent : chapter.content;
       const updated = await novelService.updateChapter(input.novelId, input.chapterId, {
         content: input.content,
-        expectedContent: chapter.content,
+        expectedContent,
         ...(input.title ? { title: input.title } : {}),
       });
       return saveChapterDraftOutputSchema.parse({
@@ -98,6 +101,18 @@ export const writeToolDefinitions: Partial<
     execute: async (_context, rawInput) => {
       const input = applyChapterPatchInputSchema.parse(rawInput);
       const chapter = await getChapter(input.novelId, input.chapterId);
+      const expectedContent = input.expectedContent !== undefined ? input.expectedContent : chapter.content;
+      if (!input.dryRun && input.expectedContent !== undefined && chapter.content !== input.expectedContent) {
+        throw new ChapterSaveConflictError(
+          {
+            code: "CHAPTER_CONTENT_CONFLICT",
+            chapterId: input.chapterId,
+            currentContent: chapter.content,
+            updatedAt: chapter.updatedAt ? chapter.updatedAt.toISOString() : new Date().toISOString(),
+          },
+          "审批等待期间章节正文已被修改，已阻止应用旧补丁并保留最新正文。",
+        );
+      }
       const before = chapter.content ?? "";
       const after = buildPatchedContent(before, input);
       const diff = makeDiffSummary(before, after);
@@ -112,11 +127,12 @@ export const writeToolDefinitions: Partial<
           summary: `dryRun: ${diff.summary}`,
           beforePreview: diff.beforePreview,
           afterPreview: diff.afterPreview,
+          baseContent: chapter.content,
         });
       }
       const updated = await novelService.updateChapter(input.novelId, input.chapterId, {
         content: after,
-        expectedContent: chapter.content,
+        expectedContent,
       });
       return applyChapterPatchOutputSchema.parse({
         novelId: input.novelId,

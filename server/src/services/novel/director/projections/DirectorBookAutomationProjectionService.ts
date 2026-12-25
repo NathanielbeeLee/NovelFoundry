@@ -85,18 +85,15 @@ function buildWorkerHealth(input: {
   status: DirectorBookAutomationStatus;
   now: Date;
 }): DirectorWorkerHealthSummary {
+  const isExpiredLease = (command: ProjectionCommandRow): boolean => Boolean(
+    (command.status === "leased" || command.status === "running")
+    && command.leaseExpiresAt
+    && command.leaseExpiresAt.getTime() < input.now.getTime(),
+  );
   const queuedCommands = input.commands.filter((command) => command.status === "queued");
-  const leasedCommands = input.commands.filter((command) => command.status === "leased");
-  const runningCommands = input.commands.filter((command) => command.status === "running");
-  const staleCommands = input.commands.filter((command) => {
-    if (command.status === "stale") {
-      return true;
-    }
-    if ((command.status === "leased" || command.status === "running") && command.leaseExpiresAt) {
-      return command.leaseExpiresAt.getTime() < input.now.getTime();
-    }
-    return false;
-  });
+  const leasedCommands = input.commands.filter((command) => command.status === "leased" && !isExpiredLease(command));
+  const runningCommands = input.commands.filter((command) => command.status === "running" && !isExpiredLease(command));
+  const staleCommands = input.commands.filter((command) => command.status === "stale" || isExpiredLease(command));
   const oldestQueuedAt = minDate(queuedCommands.map((command) => command.runAfter ?? command.createdAt));
   const activeCommand = runningCommands[0] ?? leasedCommands[0] ?? queuedCommands[0] ?? input.commands[0] ?? null;
   const activeOwner = splitLeaseOwner(activeCommand?.leaseOwner);
@@ -108,6 +105,9 @@ function buildWorkerHealth(input: {
     if (input.status === "waiting_approval") {
       return "waiting_gate";
     }
+    if (input.status === "waiting_recovery") {
+      return "failed_recoverable";
+    }
     if (staleCommands.length > 0) {
       return "auto_recovering";
     }
@@ -117,7 +117,7 @@ function buildWorkerHealth(input: {
     if (queuedCommands.length > 0) {
       return "queued_waiting_worker";
     }
-    if (input.status === "waiting_recovery" || input.status === "failed" || input.status === "blocked") {
+    if (input.status === "failed" || input.status === "blocked") {
       return "failed_recoverable";
     }
     if (input.status === "cancelled") {

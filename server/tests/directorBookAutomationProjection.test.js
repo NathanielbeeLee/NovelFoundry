@@ -327,8 +327,9 @@ test("book automation projection explains queued commands waiting for a worker",
   const harness = createHarness({
     runtimeProjection: null,
     latestTask: {
-      pendingManualRecovery: true,
-      lastError: "后台执行中断，点击恢复后继续。",
+      status: "queued",
+      pendingManualRecovery: false,
+      lastError: null,
     },
     commands: [
       {
@@ -362,6 +363,46 @@ test("book automation projection explains queued commands waiting for a worker",
     assert.match(projection.detail, /后台执行器接手/);
     assert.match(projection.currentLabel, /后台执行器接手/);
     assert.match(projection.automationSummary, /后台执行器接手/);
+  } finally {
+    harness.restore();
+  }
+});
+
+test("book automation projection keeps pendingManualRecovery in waiting_recovery even when an unleasable queued command remains", async () => {
+  const harness = createHarness({
+    runtimeProjection: null,
+    latestTask: {
+      status: "queued",
+      pendingManualRecovery: true,
+      lastError: "后台执行中断，点击恢复后继续。",
+    },
+    commands: [
+      {
+        id: "command-queued-paused",
+        taskId: "task-1",
+        novelId: "novel-1",
+        commandType: "continue",
+        status: "queued",
+        errorMessage: null,
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        runAfter: new Date("2026-04-30T08:59:00.000Z"),
+        createdAt: new Date("2026-04-30T08:58:00.000Z"),
+        updatedAt: new Date("2026-04-30T08:59:00.000Z"),
+        startedAt: null,
+        finishedAt: null,
+      },
+    ],
+  });
+  try {
+    const projection = await harness.service.getProjection("novel-1");
+
+    assert.equal(projection.status, "waiting_recovery");
+    assert.equal(projection.dashboardView.mode, "recovering");
+    assert.equal(projection.displayState, "paused");
+    assert.equal(projection.requiresUserAction, true);
+    assert.equal(projection.workerHealth.derivedState, "failed_recoverable");
+    assert.equal(projection.primaryAction.label, "从进度点继续");
   } finally {
     harness.restore();
   }

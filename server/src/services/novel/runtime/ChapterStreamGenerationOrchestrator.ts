@@ -54,7 +54,14 @@ export class ChapterStreamGenerationOrchestrator {
     onDone: (fullContent: string, helpers: StreamDoneHelpers) => Promise<void | StreamDonePayload>;
   }> {
     const { request, assembled } = await this.prepareRuntimeChapter(novelId, chapterId, options);
-    await this.markChapterStatus(chapterId, "generating");
+    if (assembled.chapter.content !== undefined) {
+      await this.markChapterStatus(chapterId, "generating", {
+        novelId,
+        expectedContent: assembled.chapter.content,
+      });
+    } else {
+      await this.markChapterStatus(chapterId, "generating");
+    }
 
     let traceRunId: string | null = null;
     try {
@@ -196,8 +203,9 @@ export class ChapterStreamGenerationOrchestrator {
   markChapterStatus(
     chapterId: string,
     chapterStatus: "pending_generation" | "generating" | "pending_review" | "needs_repair",
+    options?: { novelId?: string; expectedContent?: string | null },
   ): Promise<void> {
-    return this.deps.contentFinalizationService.markChapterStatus(chapterId, chapterStatus);
+    return this.deps.contentFinalizationService.markChapterStatus(chapterId, chapterStatus, options);
   }
 
   private assertStateDrivenReady(contextPackage: GenerationContextPackage, request: ChapterRuntimeRequestInput): void {

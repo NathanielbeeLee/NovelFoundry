@@ -226,6 +226,14 @@ export class DirectorPhaseExecutionRuntime {
     await this.executeBookContractStep(taskId, novelId, input);
   }
 
+  async loadVolumeWorkspaceForOutline(novelId: string): Promise<VolumePlanDocument | null> {
+    const workspace = await this.deps.volumeService.getVolumes(novelId).catch(() => null);
+    if (!workspace?.volumes.length || !workspace.strategyPlan) {
+      return null;
+    }
+    return workspace;
+  }
+
   private async runStructuredOutlinePhase(
     taskId: string,
     novelId: string,

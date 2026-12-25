@@ -16,11 +16,11 @@ import { NovelWorkflowRuntimeService } from "../novel/workflow/NovelWorkflowRunt
 import { styleExtractionTaskService } from "../styleEngine/StyleExtractionTaskService";
 
 interface RecoveryInitializationDeps {
-  markPendingBookAnalysesForManualRecovery(): Promise<unknown>;
-  markPendingImageTasksForManualRecovery(): Promise<unknown>;
+  markPendingBookAnalysesForManualRecovery(before?: Date): Promise<unknown>;
+  markPendingImageTasksForManualRecovery(before?: Date): Promise<unknown>;
   markPendingAutoDirectorTasksForManualRecovery(): Promise<unknown>;
   markPendingPipelineJobsForManualRecovery(): Promise<unknown>;
-  markPendingStyleTasksForManualRecovery(): Promise<unknown>;
+  markPendingStyleTasksForManualRecovery(before?: Date): Promise<unknown>;
 }
 
 interface AutoDirectorRecoveryCommandPort {
@@ -62,8 +62,21 @@ function buildImagePresentation(row: {
   };
 }
 
+type CoreRecoveryState = "idle" | "running" | "ready" | "failed";
+export type AuxiliaryRecoveryDomain = "book_analysis" | "image_generation" | "style_extraction";
+type AuxiliaryDomainState = "idle" | "running" | "ready" | "failed";
+
 export class RecoveryTaskService {
-  private initializationPromise: Promise<void> | null = null;
+  private coreState: CoreRecoveryState = "idle";
+  private coreInitError: unknown = null;
+  private coreInFlightPromise: Promise<void> | null = null;
+  private readonly auxiliaryStates: Record<AuxiliaryRecoveryDomain, AuxiliaryDomainState> = {
+    book_analysis: "idle",
+    image_generation: "idle",
+    style_extraction: "idle",
+  };
+  private readonly auxiliaryInFlight: Partial<Record<AuxiliaryRecoveryDomain, Promise<void>>> = {};
+  private auxiliaryStartupCutoff: Date | null = null;
 
   constructor(
     private readonly novelWorkflowRuntimeService = new NovelWorkflowRuntimeService(),
@@ -71,30 +84,107 @@ export class RecoveryTaskService {
     private readonly directorCommandService: AutoDirectorRecoveryCommandPort = new DirectorCommandService(),
     private readonly novelService: Pick<NovelApplicationServices, "resumePipelineJob"> = getSharedNovelServices(),
     private readonly initializationDeps: RecoveryInitializationDeps = {
-      markPendingBookAnalysesForManualRecovery: () => bookAnalysisService.markPendingAnalysesForManualRecovery(),
-      markPendingImageTasksForManualRecovery: () => imageGenerationService.markPendingTasksForManualRecovery(),
+      markPendingBookAnalysesForManualRecovery: (before) => bookAnalysisService.markPendingAnalysesForManualRecovery(before),
+      markPendingImageTasksForManualRecovery: (before) => imageGenerationService.markPendingTasksForManualRecovery(before),
       markPendingAutoDirectorTasksForManualRecovery: () => this.novelWorkflowRuntimeService.markPendingAutoDirectorTasksForManualRecovery(),
       markPendingPipelineJobsForManualRecovery: () => this.novelPipelineRuntimeService.markPendingPipelineJobsForManualRecovery(),
-      markPendingStyleTasksForManualRecovery: () => styleExtractionTaskService.markPendingTasksForManualRecovery(),
+      markPendingStyleTasksForManualRecovery: (before) => styleExtractionTaskService.markPendingTasksForManualRecovery(before),
     },
   ) {}
 
-  initializePendingRecoveries(): Promise<void> {
-    if (!this.initializationPromise) {
-      this.initializationPromise = Promise.all([
-        this.initializationDeps.markPendingBookAnalysesForManualRecovery(),
-        this.initializationDeps.markPendingImageTasksForManualRecovery(),
-        this.initializationDeps.markPendingAutoDirectorTasksForManualRecovery(),
-        this.initializationDeps.markPendingPipelineJobsForManualRecovery(),
-        this.initializationDeps.markPendingStyleTasksForManualRecovery(),
-      ]).then(() => undefined);
+  initializeCorePendingRecoveries(): Promise<void> {
+    if (this.coreState === "ready") {
+      return Promise.resolve();
     }
-    return this.initializationPromise;
+    if (this.coreInFlightPromise) {
+      return this.coreInFlightPromise;
+    }
+    this.coreState = "running";
+    this.coreInitError = null;
+    // Wait for both core initializers to settle before releasing the in-flight barrier
+    // so a retry never overlaps a still-running sibling initializer.
+    const inFlight = Promise.allSettled([
+      this.initializationDeps.markPendingAutoDirectorTasksForManualRecovery(),
+      this.initializationDeps.markPendingPipelineJobsForManualRecovery(),
+    ]).then((results) => {
+      const rejected = results.find((item): item is PromiseRejectedResult => item.status === "rejected");
+      if (rejected) {
+        this.coreState = "failed";
+        this.coreInitError = rejected.reason;
+        throw rejected.reason;
+      }
+      this.coreState = "ready";
+      this.coreInitError = null;
+    }).finally(() => {
+      if (this.coreInFlightPromise === inFlight) {
+        this.coreInFlightPromise = null;
+      }
+    });
+    this.coreInFlightPromise = inFlight;
+    return inFlight;
+  }
+
+  private runAuxiliaryDomain(domain: AuxiliaryRecoveryDomain): Promise<void> {
+    if (this.auxiliaryStates[domain] === "ready") {
+      return Promise.resolve();
+    }
+    if (this.auxiliaryInFlight[domain]) {
+      return this.auxiliaryInFlight[domain]!;
+    }
+    const cutoff = this.auxiliaryStartupCutoff ?? (this.auxiliaryStartupCutoff = new Date());
+    const runners: Record<AuxiliaryRecoveryDomain, () => Promise<unknown>> = {
+      book_analysis: () => this.initializationDeps.markPendingBookAnalysesForManualRecovery(cutoff),
+      image_generation: () => this.initializationDeps.markPendingImageTasksForManualRecovery(cutoff),
+      style_extraction: () => this.initializationDeps.markPendingStyleTasksForManualRecovery(cutoff),
+    };
+    this.auxiliaryStates[domain] = "running";
+    const task = Promise.resolve()
+      .then(() => runners[domain]())
+      .then(() => {
+        this.auxiliaryStates[domain] = "ready";
+      })
+      .catch((error) => {
+        this.auxiliaryStates[domain] = "failed";
+        console.warn(`[recovery] auxiliary startup recovery failed for ${domain}`, error);
+        throw error;
+      })
+      .finally(() => {
+        if (this.auxiliaryInFlight[domain] === task) {
+          delete this.auxiliaryInFlight[domain];
+        }
+      });
+    this.auxiliaryInFlight[domain] = task;
+    return task;
+  }
+
+  async initializeAuxiliaryPendingRecoveries(
+    domains: AuxiliaryRecoveryDomain[] = ["book_analysis", "image_generation", "style_extraction"],
+  ): Promise<{ failedDomains: AuxiliaryRecoveryDomain[] }> {
+    const results = await Promise.allSettled(
+      domains.map((domain) => this.runAuxiliaryDomain(domain)),
+    );
+    const failedDomains = results.flatMap((result, index) => (
+      result.status === "rejected" ? [domains[index]] : []
+    ));
+    return { failedDomains };
+  }
+
+  async initializePendingRecoveries(): Promise<void> {
+    const corePromise = this.initializeCorePendingRecoveries();
+    const auxiliaryPromise = this.initializeAuxiliaryPendingRecoveries();
+    await corePromise;
+    await auxiliaryPromise;
   }
 
   async waitUntilReady(): Promise<void> {
-    if (this.initializationPromise) {
-      await this.initializationPromise;
+    if (this.coreInFlightPromise) {
+      await this.coreInFlightPromise;
+      return;
+    }
+    if (this.coreState === "failed") {
+      throw this.coreInitError instanceof Error
+        ? this.coreInitError
+        : new Error("核心启动恢复未完成，请稍后重试。");
     }
   }
 
@@ -366,6 +456,7 @@ export class RecoveryTaskService {
   }
 
   async startResumeAllRecoveryCandidates(): Promise<Array<{ kind: TaskKind; id: string }>> {
+    await this.waitUntilReady();
     const { items } = await this.listRecoveryCandidates();
     const selected: Array<{ kind: TaskKind; id: string }> = [];
     let highMemoryWorkflowStartedCount = 0;
@@ -391,6 +482,7 @@ export class RecoveryTaskService {
   }
 
   async resumeAllRecoveryCandidates(): Promise<Array<{ kind: TaskKind; id: string }>> {
+    await this.waitUntilReady();
     const { items } = await this.listRecoveryCandidates();
     const resumed: Array<{ kind: TaskKind; id: string }> = [];
     let highMemoryWorkflowStartedCount = 0;

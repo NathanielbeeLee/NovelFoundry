@@ -93,11 +93,40 @@ export class NovelPipelineExecutor {
   private async ensurePipelineNotCancelled(jobId: string): Promise<void> {
     const job = await prisma.generationJob.findUnique({
       where: { id: jobId },
-      select: { status: true, cancelRequestedAt: true },
+      select: { status: true, cancelRequestedAt: true, finishedAt: true },
     });
-    if (!job || job.status === "cancelled" || job.cancelRequestedAt) {
+    if (!job || job.status === "cancelled" || job.cancelRequestedAt || job.finishedAt) {
       throw new Error("PIPELINE_CANCELLED");
     }
+  }
+
+  private async transitionActiveJobStatus(
+    jobId: string,
+    data: {
+      status: "running" | "succeeded" | "failed";
+      pendingManualRecovery?: boolean;
+      startedAt?: Date | null;
+      heartbeatAt?: Date | null;
+      currentStage?: string | null;
+      currentItemKey?: string | null;
+      currentItemLabel?: string | null;
+      cancelRequestedAt?: Date | null;
+      error?: string | null;
+      finishedAt?: Date | null;
+      payload?: string | null;
+    },
+    allowedFromStatuses: Array<"queued" | "running"> = ["queued", "running"],
+  ): Promise<boolean> {
+    const updated = await prisma.generationJob.updateMany({
+      where: {
+        id: jobId,
+        status: { in: allowedFromStatuses },
+        cancelRequestedAt: null,
+        finishedAt: null,
+      },
+      data,
+    });
+    return updated.count === 1;
   }
 
   private async updateJobSafe(jobId: string, data: {
@@ -197,13 +226,20 @@ export class NovelPipelineExecutor {
           ? directorTelemetryTask?.directorRun?.id ?? runtimePayload.workflowTaskId ?? null
           : null,
       }, async () => {
-        await this.updateJobSafe(jobId, {
-          status: "running",
-          pendingManualRecovery: false,
-          startedAt: existingJob?.startedAt ?? new Date(),
-          heartbeatAt: new Date(),
-          currentStage: "generating_chapters",
-        });
+        const claimedRunning = await this.transitionActiveJobStatus(
+          jobId,
+          {
+            status: "running",
+            pendingManualRecovery: false,
+            startedAt: existingJob?.startedAt ?? new Date(),
+            heartbeatAt: new Date(),
+            currentStage: "generating_chapters",
+          },
+          ["queued"],
+        );
+        if (!claimedRunning) {
+          return;
+        }
         logPipelineInfo("任务开始执行", {
           jobId,
           novelId,
@@ -402,6 +438,7 @@ export class NovelPipelineExecutor {
                   || chapterResult.runtimePackage?.replanRecommendation?.action === "stop_for_replan"
                   ? null : "defer_and_continue",
                 taskId: runtimePayload.workflowTaskId,
+                expectedContent: chapterResult.finalContent,
                 qualityDebtAttribution: chapterResult.qualityDebtAttribution ?? null,
               });
             }
@@ -575,8 +612,9 @@ export class NovelPipelineExecutor {
             stage: "finalizing",
           }),
         });
-        await this.updateJobSafe(jobId, {
+        const finalized = await this.transitionActiveJobStatus(jobId, {
           status: finalStatus,
+          pendingManualRecovery: false,
           error: null,
           heartbeatAt: null,
           currentStage: null,
@@ -591,6 +629,9 @@ export class NovelPipelineExecutor {
             recoverableRepairDetails,
           }),
         });
+        if (!finalized) {
+          throw new Error("PIPELINE_CANCELLED");
+        }
         logPipelineInfo("任务执行结束", {
           jobId,
           status: finalStatus,
@@ -603,20 +644,24 @@ export class NovelPipelineExecutor {
       });
     } catch (error) {
       if (error instanceof Error && error.message === "PIPELINE_CANCELLED") {
-        await this.updateJobSafe(jobId, {
-          status: "cancelled",
-          heartbeatAt: null,
-          currentStage: null,
-          currentItemKey: null,
-          currentItemLabel: null,
-          cancelRequestedAt: null,
-          finishedAt: new Date(),
-          payload: this.stringifyPipelinePayload({
-            ...runtimePayload,
-            qualityAlertDetails,
-            replanAlertDetails,
-            recoverableRepairDetails,
-          }),
+        await prisma.generationJob.updateMany({
+          where: { id: jobId, finishedAt: null },
+          data: {
+            status: "cancelled",
+            pendingManualRecovery: false,
+            heartbeatAt: null,
+            currentStage: null,
+            currentItemKey: null,
+            currentItemLabel: null,
+            cancelRequestedAt: null,
+            finishedAt: new Date(),
+            payload: this.stringifyPipelinePayload({
+              ...runtimePayload,
+              qualityAlertDetails,
+              replanAlertDetails,
+              recoverableRepairDetails,
+            }),
+          },
         });
         void novelEventBus.emit({
           type: "pipeline:completed",
@@ -639,8 +684,9 @@ export class NovelPipelineExecutor {
           rawContentLength: error.details.rawLength,
         });
       }
-      await this.updateJobSafe(jobId, {
+      await this.transitionActiveJobStatus(jobId, {
         status: "failed",
+        pendingManualRecovery: false,
         error: message,
         finishedAt: new Date(),
         payload: this.stringifyPipelinePayload({

@@ -36,6 +36,7 @@ export const saveChapterDraftInputSchema = z.object({
   chapterId: toolRequiredIdSchema,
   content: toolRequiredTextSchema,
   title: toolOptionalTextSchema,
+  expectedContent: z.string().nullable().optional(),
   dryRun: toolDryRunSchema,
 });
 
@@ -46,6 +47,7 @@ export const saveChapterDraftOutputSchema = z.object({
   updatedAt: toolNullableTimestampSchema,
   dryRun: z.boolean(),
   summary: toolSummarySchema,
+  baseContent: z.string().nullable().optional(),
 });
 
 export const applyChapterPatchInputSchema = z.object({
@@ -54,6 +56,7 @@ export const applyChapterPatchInputSchema = z.object({
   mode: chapterPatchModeSchema.default("append"),
   content: toolRequiredTextSchema,
   marker: toolOptionalTextSchema,
+  expectedContent: z.string().nullable().optional(),
   chapterIds: z.array(toolRequiredIdSchema).optional(),
   worldRuleChange: z.boolean().optional(),
   worldId: toolOptionalIdSchema,
@@ -70,6 +73,7 @@ export const applyChapterPatchOutputSchema = z.object({
   summary: toolSummarySchema,
   beforePreview: z.string(),
   afterPreview: z.string(),
+  baseContent: z.string().nullable().optional(),
 });
 
 export const previewPipelineRunInputSchema = z.object({

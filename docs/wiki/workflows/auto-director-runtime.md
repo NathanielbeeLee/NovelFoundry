@@ -89,11 +89,23 @@ attempt again before requeueing; an old scan cannot reset a newer claim. Lease
 loss is runtime ownership safety, not chapter quality debt or user cancellation.
 Saved usable prose remains available to the rightful owner's recovery.
 
-Startup recovery, recovery-candidate listing, and manual pipeline resume also
-inspect each active pipeline job's `workflowTaskId`. If the owning auto-director
-workflow task is `cancelled` or no longer exists, the orphaned child pipeline
-job is finalized as cancelled rather than surfaced for recovery. Standalone
-pipeline jobs and jobs owned by paused, waiting, or retryable failed parent
-tasks remain recoverable.
+Startup recovery, recovery-candidate listing, manual pipeline start guards, range reconciliation, and manual pipeline resume inspect each active pipeline job's `workflowTaskId`. If the owning auto-director workflow task is `cancelled` or no longer exists, the orphaned child pipeline job is finalized as cancelled (clearing `pendingManualRecovery`) rather than returned, reused, or surfaced for recovery. Standalone pipeline jobs and jobs owned by paused, waiting, or retryable failed parent tasks remain recoverable.
+
+## Startup recovery barrier and pipeline claim atomicity
+
+Server startup separates core novel-production recovery (auto-director tasks and chapter pipeline jobs) from auxiliary domains (`book_analysis`, `image_generation`, `style_extraction`):
+
+- Core recovery runs through an explicit state barrier (`idle` / `running` / `ready` / `failed`) that settles all core initializers before allowing retries, gates starting the director worker and pipeline watchdog, and rejects single or batch recovery actions if core startup initialization failed.
+- Auxiliary domains initialize independently with per-domain state tracking and a frozen startup timestamp cutoff (`createdAt <= before`, `cancelRequestedAt: null`), so bounded retries never stall core director startup and never pause jobs created after boot or already pending cancellation. Server shutdown clears any pending retry timers.
+- Pipeline recovery claims (`resumePipelineJob`) advance `heartbeatAt` monotonically inside a conditional `updateMany` predicate, rejecting fresh `running` jobs when no stale cutoff is supplied and guaranteeing exclusive claims across concurrent connections.
+- Stale pipeline watchdogs settle only expired pending cancellations, check `finishedAt` alongside `cancelRequestedAt`, clear `pendingManualRecovery` on cancel/terminal transitions, and propagate infrastructure database errors rather than misclassifying healthy jobs as failed.
+
+## Projection authority and paused recovery precedence
+
+Runtime and book-automation projections treat persisted `DirectorRun`, live `DirectorRunCommand`, and `NovelWorkflowTask` state as authoritative over legacy caches:
+
+- Legacy `DirectorRuntimeInstance` records overlay a projection only when `runId` matches, `runtime.updatedAt` is at least as recent as the run projection, the task is neither terminal nor paused for manual recovery, and no live command owns execution.
+- Expired `DirectorRunCommand` leases (`leaseExpiresAt <= now`) are not treated as active running commands in runtime overlays or worker health, and cannot mask `waiting_approval`, `failed`, or `waiting_recovery` states.
+- Because the director worker only leases queued commands when `task.pendingManualRecovery` is `false`, a task with `pendingManualRecovery: true` and no live leased/running command remains in `waiting_recovery` / `recovering` (`requiresUserAction: true`) even if an unleasable `queued` command row remains from before restart.
 
 See [execution-scoped persistence](../../../server/src/platform/db/README.md).

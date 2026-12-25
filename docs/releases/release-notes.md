@@ -6,6 +6,14 @@ below; their source evidence is retained in local maintainer archives.
 
 ## History
 
+### 2026-12-25
+
+- Author edits made while AI writing, repair, review, or assistant patch approvals are in progress are now protected across the entire chapter workflow: stale AI writes and reviews report a conflict instead of overwriting your newer prose or approving outdated text, rejecting an assistant patch approval never falls back to writing a full draft, and saving manually clears stuck generating status.
+- Chapter pipelines with automatic review turned off now still finalize story timelines before marking a chapter approved, preventing missing timeline updates in fast batch runs.
+- Startup recovery isolates auxiliary book-analysis, image, and style tasks from core novel writing and auto-director startup so auxiliary hiccups never stall writing recovery and retries never pause jobs started after launch.
+- Concurrent recovery and cancellation of batch chapter pipelines now coordinate safely without duplicate runs, resurrecting cancelled jobs, or leaving orphaned child pipelines from cancelled auto-director runs blocking new manual batches.
+- Auto-director status views now accurately keep paused recovery tasks in manual-recovery state and prevent expired background leases or stale runtime snapshots from masking approval or recovery actions.
+
 ### 2026-12-03
 
 - Model connection, generation, and streaming errors now explain provider quota limits, rate limits, authentication issues, context-length overflows, and timeouts in clear Chinese with concrete next steps, and surface server error messages during stream setup.

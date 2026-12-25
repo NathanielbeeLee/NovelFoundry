@@ -100,17 +100,17 @@ function buildMode(input: {
   if (input.task.status === "failed" || input.task.status === "cancelled") {
     return "failed";
   }
-  if (workerState === "queued_waiting_worker") {
-    return "queued";
-  }
-  if (workerState === "auto_recovering" && !liveRunning) {
-    return "recovering";
-  }
   if (
     input.task.pendingManualRecovery
     && workerState !== "running_step"
     && workerState !== "leased_starting"
   ) {
+    return "recovering";
+  }
+  if (workerState === "queued_waiting_worker") {
+    return "queued";
+  }
+  if (workerState === "auto_recovering" && !liveRunning) {
     return "recovering";
   }
   if (input.task.pendingManualRecovery && !liveRunning) {

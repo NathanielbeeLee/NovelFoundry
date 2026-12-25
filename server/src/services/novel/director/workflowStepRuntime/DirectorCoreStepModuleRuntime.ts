@@ -18,7 +18,7 @@ import { NovelVolumeService } from "../../volume/NovelVolumeService";
 import { NovelWorkflowService } from "../../workflow/NovelWorkflowService";
 import { buildDirectorWorkflowSeedPayload } from "../runtime/novelDirectorHelpers";
 import { NovelDirectorAutoExecutionRuntime } from "../automation/novelDirectorAutoExecutionRuntime";
-import { NovelDirectorPipelineRuntime } from "../novelDirectorPipelineRuntime";
+import { DirectorPhaseExecutionRuntime } from "../runtime/pipeline/application/DirectorPhaseExecutionRuntime";
 import { NovelDirectorRuntimeOrchestrator } from "../runtime/novelDirectorRuntimeOrchestrator";
 import { DirectorRuntimeService } from "../runtime/DirectorRuntimeService";
 import { directorBookTokenBudgetService } from "../runtime/usage";
@@ -50,7 +50,7 @@ export interface DirectorCoreStepModuleRuntimeDeps {
   chapterProgressInspector: ChapterExecutionProgressInspector;
   autoExecutionRuntime: NovelDirectorAutoExecutionRuntime;
   runtimeOrchestrator: NovelDirectorRuntimeOrchestrator;
-  pipelineRuntime: NovelDirectorPipelineRuntime;
+  pipelineRuntime: DirectorPhaseExecutionRuntime;
 }
 
 export function buildDefaultDirectorCoreStepModuleRuntimeDeps(): DirectorCoreStepModuleRuntimeDeps {
@@ -94,7 +94,7 @@ export function buildDefaultDirectorCoreStepModuleRuntimeDeps(): DirectorCoreSte
     workflowService,
     autoExecutionRuntime,
   });
-  const pipelineRuntime = new NovelDirectorPipelineRuntime({
+  const pipelineRuntime = new DirectorPhaseExecutionRuntime({
     workflowService,
     novelContextService,
     characterDynamicsService,
@@ -154,7 +154,7 @@ export class DirectorCoreStepModuleRuntime {
   private readonly chapterProgressInspector: ChapterExecutionProgressInspector;
   private readonly autoExecutionRuntime: NovelDirectorAutoExecutionRuntime;
   private readonly runtimeOrchestrator: NovelDirectorRuntimeOrchestrator;
-  private readonly pipelineRuntime: NovelDirectorPipelineRuntime;
+  private readonly pipelineRuntime: DirectorPhaseExecutionRuntime;
 
   constructor(deps: DirectorCoreStepModuleRuntimeDeps = buildDefaultDirectorCoreStepModuleRuntimeDeps()) {
     this.workflowService = deps.workflowService;

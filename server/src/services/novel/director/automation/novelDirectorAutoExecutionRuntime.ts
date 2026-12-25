@@ -283,7 +283,7 @@ export class NovelDirectorAutoExecutionRuntime {
         if (!job) {
           throw new Error("自动执行章节批次时未能找到对应的批量任务。");
         }
-        if (job.pendingManualRecovery) {
+        if (job.pendingManualRecovery && (job.status === "queued" || job.status === "running")) {
           await pauseAutoExecutionForManualRecovery(this.deps, { ...input, range, autoExecution, job });
           return;
         }

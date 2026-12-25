@@ -233,8 +233,9 @@ export class ChapterContentFinalizationService {
   async markChapterStatus(
     chapterId: string,
     chapterStatus: "pending_generation" | "generating" | "pending_review" | "needs_repair",
+    options?: { novelId?: string; expectedContent?: string | null },
   ): Promise<void> {
-    await this.lifecycleService.markChapterStatus(chapterId, chapterStatus);
+    await this.lifecycleService.markChapterStatus(chapterId, chapterStatus, options);
   }
 
   /**

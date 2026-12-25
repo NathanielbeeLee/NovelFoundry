@@ -377,27 +377,9 @@ export function buildAlternativePathFromRejectedApproval(
     return [];
   }
 
-  if (firstCall.tool === "apply_chapter_patch") {
-    const novelId = typeof firstCall.input.novelId === "string" ? firstCall.input.novelId : undefined;
-    const chapterId = typeof firstCall.input.chapterId === "string" ? firstCall.input.chapterId : undefined;
-    const content = typeof firstCall.input.content === "string" ? firstCall.input.content : "";
-    if (novelId && chapterId && content.trim()) {
-      return [{
-        agent: "Writer",
-        reasoning: "审批拒绝后改为草稿保存，避免直接覆盖正文。",
-        calls: [{
-          tool: "save_chapter_draft",
-          reason: `审批拒绝，转草稿保存。${note ? `备注: ${note}` : ""}`.trim(),
-          idempotencyKey: `fallback_draft_${chapterId}_${Date.now()}`,
-          input: {
-            novelId,
-            chapterId,
-            content,
-            dryRun: false,
-          },
-        }],
-      }];
-    }
+  // Rejected chapter edits must stop instead of falling back to another write path.
+  if (firstCall.tool === "apply_chapter_patch" || firstCall.tool === "save_chapter_draft") {
+    return [];
   }
 
   if (firstCall.tool === "queue_pipeline_run") {

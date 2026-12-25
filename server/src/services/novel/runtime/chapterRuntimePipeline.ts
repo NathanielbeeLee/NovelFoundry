@@ -81,6 +81,7 @@ export interface PipelineRuntimeResult {
   issues: ReviewIssue[];
   runtimePackage: ChapterRuntimePackage | null;
   retryCountUsed: number;
+  finalContent?: string;
   recoverableRepairFailure?: PipelineRecoverableRepairFailure | null;
   /** 仅在章节最终未通过时填充，供 defer_and_continue 路径记录根因 */
   qualityDebtAttribution?: QualityDebtAttribution | null;
@@ -124,7 +125,12 @@ interface RunPipelineChapterDeps {
     chapterId: string,
     content: string,
     generationState: "drafted" | "repaired",
-    options?: { scheduleBackgroundSync?: boolean; artifactSyncMode?: PipelineRuntimeInput["artifactSyncMode"]; syncArtifacts?: boolean },
+    options?: {
+      scheduleBackgroundSync?: boolean;
+      artifactSyncMode?: PipelineRuntimeInput["artifactSyncMode"];
+      syncArtifacts?: boolean;
+      expectedContent?: string | null;
+    },
   ) => Promise<void>;
   syncFinalChapterArtifacts: (
     novelId: string,
@@ -146,9 +152,17 @@ interface RunPipelineChapterDeps {
     startMs: number | null;
     qualityRequestBudget?: LlmRequestBudget;
   }) => Promise<FinalizedRuntimeResult>;
+  finalizeChapterTimeline?: (input: {
+    novelId: string;
+    chapterId: string;
+    request: ChapterRuntimeRequestInput;
+    contextPackage: GenerationContextPackage;
+    content: string;
+  }) => Promise<void>;
   markChapterGenerationState: (
     chapterId: string,
     generationState: "reviewed" | "approved",
+    options?: { novelId?: string; expectedContent?: string | null },
   ) => Promise<void>;
   markChapterNeedsRepair: (chapterId: string) => Promise<void>;
 }
@@ -193,6 +207,7 @@ export async function runPipelineChapterWithRuntime(
 
   const assembled = await deps.assemble(novelId, chapterId, request);
   let content = assembled.chapter.content?.trim() ? assembled.chapter.content : "";
+  let expectedSavedContent: string | null | undefined = assembled.chapter.content;
   let retryCountUsed = 0;
   let latestResult: FinalizedRuntimeResult | null = null;
   let latestIssues: ReviewIssue[] = [];
@@ -226,13 +241,27 @@ export async function runPipelineChapterWithRuntime(
           scheduleBackgroundSync: false,
           artifactSyncMode,
           syncArtifacts: false,
+          ...(expectedSavedContent !== undefined ? { expectedContent: expectedSavedContent } : {}),
         });
       }
+      expectedSavedContent = content;
     }
 
     if (!autoReview) {
+      if (content.trim()) {
+        await deps.finalizeChapterTimeline?.({
+          novelId,
+          chapterId,
+          request,
+          contextPackage: assembled.contextPackage,
+          content,
+        });
+      }
       await syncFinalRetainedChapterArtifacts(deps, novelId, chapterId, content, artifactSyncMode, "confirmed");
-      await deps.markChapterGenerationState(chapterId, "approved");
+      await deps.markChapterGenerationState(chapterId, "approved", {
+        novelId,
+        expectedContent: content,
+      });
       return {
         reviewExecuted: false,
         pass: true,
@@ -242,6 +271,7 @@ export async function runPipelineChapterWithRuntime(
         issues: [],
         runtimePackage: null,
         retryCountUsed,
+        finalContent: content,
         recoverableRepairFailure: null,
       };
     }
@@ -272,7 +302,10 @@ export async function runPipelineChapterWithRuntime(
       ...styleLeakageIssues,
     ];
     content = latestResult.finalContent;
-    await deps.markChapterGenerationState(chapterId, "reviewed");
+    await deps.markChapterGenerationState(chapterId, "reviewed", {
+      novelId,
+      expectedContent: content,
+    });
 
     const acceptanceStatus = latestResult.runtimePackage.meta?.acceptanceStatus;
     const continuePolicy = latestResult.runtimePackage.meta?.continuePolicy;
@@ -335,7 +368,9 @@ export async function runPipelineChapterWithRuntime(
       scheduleBackgroundSync: false,
       artifactSyncMode,
       syncArtifacts: false,
+      ...(expectedSavedContent !== undefined ? { expectedContent: expectedSavedContent } : {}),
     });
+    expectedSavedContent = content;
   }
 
   if (!latestResult) {
@@ -352,7 +387,10 @@ export async function runPipelineChapterWithRuntime(
     contentProvenance,
   );
   if (pass) {
-    await deps.markChapterGenerationState(chapterId, "approved");
+    await deps.markChapterGenerationState(chapterId, "approved", {
+      novelId,
+      expectedContent: latestResult.finalContent,
+    });
   }
 
   // 章节未通过时构建归因对象
@@ -376,6 +414,7 @@ export async function runPipelineChapterWithRuntime(
     issues: latestIssues,
     runtimePackage: latestResult.runtimePackage,
     retryCountUsed,
+    finalContent: latestResult.finalContent,
     recoverableRepairFailure,
     qualityDebtAttribution,
   };

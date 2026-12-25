@@ -190,12 +190,15 @@ export class StyleExtractionTaskService {
     return prisma.styleExtractionTask.findUniqueOrThrow({ where: { id: taskId } });
   }
 
-  async markPendingTasksForManualRecovery(): Promise<void> {
+  async markPendingTasksForManualRecovery(before?: Date): Promise<void> {
     try {
+      const createdAtFilter = before ? { createdAt: { lte: before } } : {};
       const rows = await prisma.styleExtractionTask.findMany({
         where: {
           status: { in: ["queued", "running"] },
           pendingManualRecovery: false,
+          cancelRequestedAt: null,
+          ...createdAtFilter,
         },
         select: { id: true, status: true },
         orderBy: { createdAt: "asc" },
@@ -207,7 +210,13 @@ export class StyleExtractionTaskService {
       const runningIds = rows.filter((item) => item.status === "running").map((item) => item.id);
       if (runningIds.length > 0) {
         await prisma.styleExtractionTask.updateMany({
-          where: { id: { in: runningIds } },
+          where: {
+            id: { in: runningIds },
+            status: "running",
+            pendingManualRecovery: false,
+            cancelRequestedAt: null,
+            ...createdAtFilter,
+          },
           data: {
             status: "queued",
             pendingManualRecovery: true,
@@ -215,7 +224,6 @@ export class StyleExtractionTaskService {
             heartbeatAt: null,
             currentStage: "queued",
             currentItemKey: null,
-            cancelRequestedAt: null,
           },
         });
       }
@@ -223,12 +231,17 @@ export class StyleExtractionTaskService {
       const queuedIds = rows.filter((item) => item.status === "queued").map((item) => item.id);
       if (queuedIds.length > 0) {
         await prisma.styleExtractionTask.updateMany({
-          where: { id: { in: queuedIds } },
+          where: {
+            id: { in: queuedIds },
+            status: "queued",
+            pendingManualRecovery: false,
+            cancelRequestedAt: null,
+            ...createdAtFilter,
+          },
           data: {
             pendingManualRecovery: true,
             error: "服务重启后，写法提取任务已暂停，等待手动恢复。",
             heartbeatAt: null,
-            cancelRequestedAt: null,
           },
         });
       }

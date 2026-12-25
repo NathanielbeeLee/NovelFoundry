@@ -79,12 +79,13 @@ export class ChapterRuntimeCoordinator {
     this.qualityGateService = new ChapterQualityGateService({
       acceptanceAssessmentService,
     });
+    const timelineFinalizer = deps.timelineFinalizer ?? chapterTimelineFinalizationService;
     this.contentFinalizationService = new ChapterContentFinalizationService({
       qualityGateService: this.qualityGateService,
       artifactSyncService,
       plannerService: plannerRuntime,
       agentRuntime,
-      timelineFinalizer: deps.timelineFinalizer ?? chapterTimelineFinalizationService,
+      timelineFinalizer,
       lifecycleService,
     });
     this.streamOrchestrator = new ChapterStreamGenerationOrchestrator({
@@ -100,6 +101,7 @@ export class ChapterRuntimeCoordinator {
       streamOrchestrator: this.streamOrchestrator,
       artifactSyncService,
       contentFinalizationService: this.contentFinalizationService,
+      timelineFinalizer,
       lifecycleService,
       ensureNovelCharacters,
     });

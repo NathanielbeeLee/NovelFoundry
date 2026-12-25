@@ -43,6 +43,7 @@ test("pipeline does not regenerate a chapter when正文 persistence is uncertain
   const originals = {
     generationFindUnique: prisma.generationJob.findUnique,
     generationUpdate: prisma.generationJob.update,
+    generationUpdateMany: prisma.generationJob.updateMany,
     novelFindUnique: prisma.novel.findUnique,
     chapterFindMany: prisma.chapter.findMany,
     chapterCount: prisma.chapter.count,
@@ -84,6 +85,10 @@ test("pipeline does not regenerate a chapter when正文 persistence is uncertain
   prisma.generationJob.update = async (input) => {
     updates.push(input);
     return input;
+  };
+  prisma.generationJob.updateMany = async (input) => {
+    updates.push(input);
+    return { count: 1 };
   };
   prisma.novel.findUnique = async () => ({
     id: "novel-1",
@@ -130,6 +135,7 @@ test("pipeline does not regenerate a chapter when正文 persistence is uncertain
   } finally {
     prisma.generationJob.findUnique = originals.generationFindUnique;
     prisma.generationJob.update = originals.generationUpdate;
+    prisma.generationJob.updateMany = originals.generationUpdateMany;
     prisma.novel.findUnique = originals.novelFindUnique;
     prisma.chapter.findMany = originals.chapterFindMany;
     prisma.chapter.count = originals.chapterCount;

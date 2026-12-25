@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const ts = require("typescript");
 
 const distRoot = path.resolve(__dirname, "..", "dist");
 const srcRoot = path.resolve(__dirname, "..", "src");
@@ -31,6 +32,89 @@ function resolveRelativeModule(fromFile, specifier, fileSet, extension) {
   return null;
 }
 
+function unwrapParens(node) {
+  let current = node;
+  while (ts.isParenthesizedExpression(current)) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function isStaticMember(node) {
+  return Boolean(node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.StaticKeyword));
+}
+
+function extractTopLevelRequireSpecifiers(fileName, sourceText) {
+  const sourceFile = ts.createSourceFile(
+    fileName,
+    sourceText,
+    ts.ScriptTarget.Latest,
+    false,
+    ts.ScriptKind.JS,
+  );
+  const specifiers = new Set();
+
+  function visit(node) {
+    if (ts.isCallExpression(node)) {
+      const callee = unwrapParens(node.expression);
+      if (
+        ts.isIdentifier(callee)
+        && callee.text === "require"
+        && node.arguments.length === 1
+        && ts.isStringLiteralLike(node.arguments[0])
+      ) {
+        specifiers.add(node.arguments[0].text);
+        return;
+      }
+      // Immediately-invoked function expressions execute at module load time.
+      if (ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)) {
+        for (const arg of node.arguments) {
+          visit(arg);
+        }
+        if (callee.body) {
+          visit(callee.body);
+        }
+        return;
+      }
+    }
+
+    if (
+      ts.isFunctionDeclaration(node)
+      || ts.isFunctionExpression(node)
+      || ts.isArrowFunction(node)
+      || ts.isConstructorDeclaration(node)
+    ) {
+      return;
+    }
+
+    if (
+      ts.isMethodDeclaration(node)
+      || ts.isGetAccessorDeclaration(node)
+      || ts.isSetAccessorDeclaration(node)
+    ) {
+      if (node.name && ts.isComputedPropertyName(node.name)) {
+        visit(node.name.expression);
+      }
+      return;
+    }
+
+    if (ts.isPropertyDeclaration(node)) {
+      if (node.name && ts.isComputedPropertyName(node.name)) {
+        visit(node.name.expression);
+      }
+      if (isStaticMember(node) && node.initializer) {
+        visit(node.initializer);
+      }
+      return;
+    }
+
+    ts.forEachChild(node, visit);
+  }
+
+  ts.forEachChild(sourceFile, visit);
+  return [...specifiers];
+}
+
 function findTopLevelRuntimeCycles(rootDir) {
   const files = walkFiles(rootDir, ".js");
   const fileSet = new Set(files);
@@ -39,14 +123,8 @@ function findTopLevelRuntimeCycles(rootDir) {
   for (const file of files) {
     const source = fs.readFileSync(file, "utf8");
     const deps = [];
-    for (const match of source.matchAll(/^const\s+\w+\s*=\s*require\(["'](\.[^"']+)["']\);/gm)) {
-      const target = resolveRelativeModule(file, match[1], fileSet, ".js");
-      if (target) {
-        deps.push(target);
-      }
-    }
-    for (const match of source.matchAll(/^__exportStar\(require\(["'](\.[^"']+)["']\)/gm)) {
-      const target = resolveRelativeModule(file, match[1], fileSet, ".js");
+    for (const specifier of extractTopLevelRequireSpecifiers(file, source)) {
+      const target = resolveRelativeModule(file, specifier, fileSet, ".js");
       if (target) {
         deps.push(target);
       }
@@ -87,7 +165,7 @@ function findTopLevelRuntimeCycles(rootDir) {
           break;
         }
       }
-      if (component.length > 1) {
+      if (component.length > 1 || (component.length === 1 && (graph.get(node) ?? []).includes(node))) {
         cycles.push(component.map((file) => path.relative(rootDir, file)));
       }
     }
@@ -101,6 +179,41 @@ function findTopLevelRuntimeCycles(rootDir) {
 
   return { moduleCount: files.length, cycles };
 }
+
+test("AST extractor detects top-level requires including IIFEs, computed properties, static blocks, and ignores deferred scopes", () => {
+  const sample = `
+    "use strict";
+    var bar_1 = require("./bar");
+    const baz_1 = __importDefault(require("./baz"));
+    __exportStar(require("./qux"), exports);
+    (require)("./paren");
+    require("./side-effect");
+    (() => require("./iife-arrow"))();
+    (function() { require("./iife-fn"); })();
+    class Sample {
+      static eager = require("./static-field");
+      static { require("./static-block"); }
+      [require("./computed-method")]() { return require("./lazy-method"); }
+      instanceField = require("./instance-field-deferred");
+    }
+    function lazyLoader() {
+      return require("./lazy-only");
+    }
+  `;
+  const specifiers = extractTopLevelRequireSpecifiers("sample.js", sample).sort();
+  assert.deepEqual(specifiers, [
+    "./bar",
+    "./baz",
+    "./computed-method",
+    "./iife-arrow",
+    "./iife-fn",
+    "./paren",
+    "./qux",
+    "./side-effect",
+    "./static-block",
+    "./static-field",
+  ]);
+});
 
 test("compiled server runtime graph has zero top-level circular dependencies", () => {
   const { moduleCount, cycles } = findTopLevelRuntimeCycles(distRoot);
