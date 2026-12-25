@@ -231,6 +231,7 @@ export const chapterWriteContextSchema = z.object({
   ragFacts: z.array(z.string()).default([]),
   completedMilestones: z.array(z.string()).default([]),
   recentScenePatterns: z.array(z.string()).default([]),
+  authorEditsNote: z.string().nullable().optional(),
 });
 
 export const chapterReviewContextSchema = chapterWriteContextSchema.extend({

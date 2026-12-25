@@ -503,6 +503,16 @@ export function buildChapterWriterContextBlocks(
         content: toListBlock("Recent chapter summaries", writeContext.recentChapterSummaries),
       })
       : null,
+    writeContext.authorEditsNote?.trim()
+      ? createContextBlock({
+        id: "author_edits",
+        group: "author_edits",
+        priority: 92,
+        required: mode === "full",
+        cacheTier: "chapter_dynamic",
+        content: writeContext.authorEditsNote.trim(),
+      })
+      : null,
     mode === "full"
       ? createContextBlock({
         id: "opening_constraints",

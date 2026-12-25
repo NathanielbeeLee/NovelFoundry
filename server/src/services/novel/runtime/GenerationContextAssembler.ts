@@ -3,6 +3,7 @@ import { readResearchAnchors } from "../../knowledge/research";
 import { readRecentChapterSummaries } from "../artifacts/persistence";
 import { buildDirectorCompletionProfile } from "@novelfoundry/shared/types/directorCompletion";
 import { mapRuntimePlan } from "./context/planning";
+import { loadRecentChapterAuthorEdits } from "./context/authorEditsDiff";
 import type { GenerationContextPackage } from "@novelfoundry/shared/types/chapterRuntime";
 import { buildCompressionLog } from "../../../prompting/core/contextBudget";
 import { prisma } from "../../../db/prisma";
@@ -540,6 +541,10 @@ export class GenerationContextAssembler {
     });
 
     chapterWriteContext.researchAnchors = await readResearchAnchors(novelId);
+    chapterWriteContext.authorEditsNote = await loadRecentChapterAuthorEdits(prisma, {
+      novelId,
+      recentChapters,
+    }).catch(() => null);
 
     // 填充事实账本：读取已发生不可逆事实，注入 completedMilestones
     try {

@@ -30,6 +30,8 @@ export interface ChapterEditorSessionState extends Partial<ChapterEditorAiRevisi
 export interface ChapterEditorShellProps {
   novelId: string;
   chapter: Chapter | undefined;
+  chapterLoadError?: string | null;
+  onReloadChapter?: () => void;
   workspace: ChapterEditorWorkspaceResponse | null;
   workspaceStatus: "loading" | "ready" | "error";
   onBack?: () => void;

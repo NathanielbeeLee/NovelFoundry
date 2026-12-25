@@ -30,6 +30,7 @@ export interface ChapterAcceptanceAssessmentInput {
   provider?: LLMProvider;
   model?: string;
   temperature?: number;
+  reviewTier?: "light" | "deep";
 }
 
 export interface ChapterAcceptanceAssessmentResult {

@@ -15,25 +15,36 @@ export const chapterPatchOperationSchema = z.object({
   issueIds: z.array(z.string().trim().min(1)).max(8).default([]),
 });
 
+export const chapterSpanEditOperationSchema = z.object({
+  id: z.string().trim().min(1).optional(),
+  op: z.enum(["replace", "delete", "insert_after"]),
+  para: z.number().int().min(1),
+  text: z.string().trim().optional(),
+  reason: z.string().trim().min(1).optional(),
+  issueIds: z.array(z.string().trim().min(1)).max(8).default([]),
+});
+
 export const chapterPatchRepairPlanSchema = z.object({
   strategy: z.enum(CHAPTER_PATCH_REPAIR_STRATEGIES).default("patch_first"),
   summary: z.string().trim().min(1),
   patches: z.array(chapterPatchOperationSchema).max(8).default([]),
+  spanEdits: z.array(chapterSpanEditOperationSchema).max(16).default([]),
   requiresFullRewrite: z.boolean().default(false),
   escalationReason: z.string().trim().nullable().optional(),
 });
 
 export type ChapterPatchOperation = z.infer<typeof chapterPatchOperationSchema>;
-
+export type ChapterSpanEditOperation = z.infer<typeof chapterSpanEditOperationSchema>;
 export type ChapterPatchRepairPlan = z.infer<typeof chapterPatchRepairPlanSchema>;
 
 export type ChapterPatchApplyFailureType =
   | "requires_full_rewrite"
   | "missing_target"
   | "ambiguous_target"
-  | "no_effect";
+  | "no_effect"
+  | "invalid_span";
 
-export type ChapterPatchMatchStrategy = "exact" | "normalized_whitespace";
+export type ChapterPatchMatchStrategy = "exact" | "normalized_whitespace" | "paragraph_span";
 
 export interface ChapterPatchApplyFailure {
   patchId: string;
@@ -54,6 +65,65 @@ export interface ChapterPatchApplyResult {
   appliedPatchIds: string[];
   appliedPatches: ChapterPatchAppliedPatch[];
   failures: ChapterPatchApplyFailure[];
+}
+
+export interface IndexedParagraphLine {
+  para: number;
+  lineIndex: number;
+  text: string;
+}
+
+const SPAN_MARKER_PATTERN = /^\s*⟦P\d+⟧\s*/gmu;
+
+export function stripSpanEditMarkers(text: string): string {
+  return text.replace(SPAN_MARKER_PATTERN, "").trim();
+}
+
+export function scanParagraphLines(content: string): {
+  lines: string[];
+  paragraphs: IndexedParagraphLine[];
+} {
+  const lines = content.split(/\r?\n/u);
+  const paragraphs: IndexedParagraphLine[] = [];
+  let para = 0;
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const raw = lines[lineIndex] ?? "";
+    if (!raw.trim()) {
+      continue;
+    }
+    para += 1;
+    paragraphs.push({
+      para,
+      lineIndex,
+      text: raw,
+    });
+  }
+  return { lines, paragraphs };
+}
+
+/**
+ * Transiently annotates non-empty paragraphs with `⟦P01⟧`..`⟦Pnn⟧` markers
+ * strictly for prompt rendering (markers are never persisted to storage).
+ */
+export function annotateParagraphsForSpanEdit(content: string): {
+  annotatedContent: string;
+  paragraphs: IndexedParagraphLine[];
+} {
+  const { lines, paragraphs } = scanParagraphLines(content);
+  const padWidth = Math.max(2, String(paragraphs.length).length);
+  const paraByLine = new Map(paragraphs.map((item) => [item.lineIndex, item.para]));
+  const annotatedLines = lines.map((line, lineIndex) => {
+    const para = paraByLine.get(lineIndex);
+    if (para === undefined) {
+      return line;
+    }
+    const label = String(para).padStart(padWidth, "0");
+    return `⟦P${label}⟧ ${line}`;
+  });
+  return {
+    annotatedContent: annotatedLines.join("\n"),
+    paragraphs,
+  };
 }
 
 function countOccurrences(content: string, target: string): number {
@@ -169,6 +239,121 @@ function findSafePatchMatch(content: string, target: string): {
   };
 }
 
+function applySpanEditsToContent(
+  content: string,
+  spanEdits: ChapterSpanEditOperation[],
+): {
+  content: string;
+  appliedPatchIds: string[];
+  appliedPatches: ChapterPatchAppliedPatch[];
+  failures: ChapterPatchApplyFailure[];
+} {
+  const { lines, paragraphs } = scanParagraphLines(content);
+  const paraMap = new Map(paragraphs.map((item) => [item.para, item]));
+  const appliedPatchIds: string[] = [];
+  const appliedPatches: ChapterPatchAppliedPatch[] = [];
+  const failures: ChapterPatchApplyFailure[] = [];
+
+  const mutatedParas = new Set<number>();
+  const validated: Array<{
+    patchId: string;
+    op: ChapterSpanEditOperation["op"];
+    para: number;
+    lineIndex: number;
+    cleanedText: string;
+  }> = [];
+
+  spanEdits.forEach((edit, idx) => {
+    const patchId = edit.id?.trim() || `span-${idx + 1}`;
+    const target = paraMap.get(edit.para);
+    if (!target) {
+      failures.push({
+        patchId,
+        reason: `段落编号 P${edit.para} 超出当前正文范围（共 ${paragraphs.length} 段）。`,
+        failureType: "invalid_span",
+        matchedBy: "paragraph_span",
+      });
+      return;
+    }
+    if ((edit.op === "replace" || edit.op === "delete") && mutatedParas.has(edit.para)) {
+      failures.push({
+        patchId,
+        reason: `段落编号 P${edit.para} 存在重复的替换/删除冲突。`,
+        failureType: "ambiguous_target",
+        matchedBy: "paragraph_span",
+      });
+      return;
+    }
+    const cleanedText = typeof edit.text === "string" ? stripSpanEditMarkers(edit.text) : "";
+    if ((edit.op === "replace" || edit.op === "insert_after") && !cleanedText) {
+      failures.push({
+        patchId,
+        reason: `段落操作 ${edit.op}（P${edit.para}）缺少有效替换文本。`,
+        failureType: "invalid_span",
+        matchedBy: "paragraph_span",
+      });
+      return;
+    }
+    if (edit.op === "replace" && cleanedText === target.text.trim()) {
+      failures.push({
+        patchId,
+        reason: `段落 P${edit.para} 替换内容与原文相同，未产生变化。`,
+        failureType: "no_effect",
+        matchedBy: "paragraph_span",
+      });
+      return;
+    }
+    if (edit.op === "replace" || edit.op === "delete") {
+      mutatedParas.add(edit.para);
+    }
+    validated.push({
+      patchId,
+      op: edit.op,
+      para: edit.para,
+      lineIndex: target.lineIndex,
+      cleanedText,
+    });
+  });
+
+  if (failures.length > 0 || validated.length === 0) {
+    return { content, appliedPatchIds, appliedPatches, failures };
+  }
+
+  // Apply in descending lineIndex order (insert_after before replace/delete at the same lineIndex)
+  // so earlier line indices never shift.
+  const opPriority: Record<ChapterSpanEditOperation["op"], number> = {
+    insert_after: 2,
+    replace: 1,
+    delete: 0,
+  };
+  const ordered = [...validated].sort((a, b) =>
+    b.lineIndex - a.lineIndex || opPriority[b.op] - opPriority[a.op],
+  );
+  const nextLines = [...lines];
+  for (const item of ordered) {
+    if (item.op === "insert_after") {
+      nextLines.splice(item.lineIndex + 1, 0, "", item.cleanedText);
+    } else if (item.op === "replace") {
+      nextLines[item.lineIndex] = item.cleanedText;
+    } else if (item.op === "delete") {
+      nextLines.splice(item.lineIndex, 1);
+      if (nextLines[item.lineIndex] === "" && nextLines[item.lineIndex - 1] === "") {
+        nextLines.splice(item.lineIndex, 1);
+      }
+    }
+    appliedPatchIds.push(item.patchId);
+    appliedPatches.push({ patchId: item.patchId, matchedBy: "paragraph_span" });
+  }
+
+  const nextContent = nextLines.join("\n").replace(/\n{3,}/gu, "\n\n").trim();
+  return {
+    content: nextContent,
+    appliedPatchIds,
+    appliedPatches,
+    failures,
+  };
+}
+
 export function applyChapterPatchRepairPlan(
   content: string,
   plan: ChapterPatchRepairPlan,
@@ -193,9 +378,17 @@ export function applyChapterPatchRepairPlan(
     };
   }
 
+  if (normalizedPlan.spanEdits.length > 0) {
+    const spanResult = applySpanEditsToContent(nextContent, normalizedPlan.spanEdits);
+    nextContent = spanResult.content;
+    appliedPatchIds.push(...spanResult.appliedPatchIds);
+    appliedPatches.push(...spanResult.appliedPatches);
+    failures.push(...spanResult.failures);
+  }
+
   for (const patch of normalizedPlan.patches) {
     const target = patch.targetExcerpt.trim();
-    const replacement = patch.replacement.trim();
+    const replacement = stripSpanEditMarkers(patch.replacement.trim());
     const matchResult = findSafePatchMatch(nextContent, target);
     if (!matchResult.match) {
       failures.push({

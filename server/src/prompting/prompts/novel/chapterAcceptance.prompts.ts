@@ -220,12 +220,15 @@ export const chapterAcceptanceAssessmentSchema = z.object({
 
 export type ChapterAcceptanceAssessmentOutput = z.infer<typeof chapterAcceptanceAssessmentSchema>;
 
+export type ChapterAcceptanceReviewTier = "light" | "deep";
+
 export interface ChapterAcceptancePromptInput {
   novelTitle: string;
   chapterOrder: number;
   chapterTitle: string;
   targetWordCount?: number | null;
   content: string;
+  reviewTier?: ChapterAcceptanceReviewTier;
 }
 
 const CHAPTER_ACCEPTANCE_EXAMPLE: ChapterAcceptanceAssessmentOutput = {
@@ -344,6 +347,9 @@ export const chapterAcceptanceAssessmentPrompt: PromptAsset<
       "15. status 只能使用 accepted、repairable、needs_manual_review、continue_with_risk；不得输出 acceptable、pass、passed、ok、approved 等别名。",
       "16. reader_experience 是本章读者体验合同。检查 promisedReward 是否在正文中可见、主角是否围绕 protagonistWant 主动行动并遭遇 primaryResistance、keyTurn 与 netChange 是否成立、inheritedHookResponsibilities 是否得到回应，以及 endingHook 是否产生追读力。",
       "17. 普通读者体验缺口应输出可执行的 blockingIssues / repairDirectives，并优先使用 repairable 或 continue_with_risk；不得仅因爽点、钩子或情绪强度不足升级为 needs_manual_review 或全局重规划。",
+      (input.reviewTier ?? "light") === "light"
+        ? "18. 【当前档位：轻审门禁（light）】只把硬连续性断裂、硬义务遗漏、禁区越界、字数严重不足和明显参考实体泄露视为需要修复的问题；文笔打磨、情绪张力微调和修辞优化只记录在 riskTags，不要因此触发 repairable 或打断全书连载。"
+        : "18. 【当前档位：深度审校（deep）】在守住硬连续性与硬义务的基础上，同步深度审视阅读吸引力、节奏张力、人物声口辨识度、结尾钩子与反 AI 套话质量，并给出可落地的局部修文建议。",
     ].join("\n")),
     new HumanMessage([
       `小说：${input.novelTitle}`,

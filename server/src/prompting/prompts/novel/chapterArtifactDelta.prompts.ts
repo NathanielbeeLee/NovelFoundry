@@ -639,6 +639,7 @@ export const chapterArtifactDeltaPrompt: PromptAsset<
       "23. 输出必须保持增量和精简：角色状态最多 8 条、关系状态最多 8 条、信息状态最多 12 条、伏笔状态最多 12 条、payoffDeltas 最多 12 条；同一事实不要在多个数组重复展开。",
       "24. 每个 summary、reason、evidence 只保留完成后续一致性判断所需的最短证据，不复述整段正文，不输出分析过程。",
       "25. characterMindDeltas 每项必须给出 0 到 1 的数字 confidence；不要用字符串、百分比或模糊评价代替。stateDeltas.foreshadowStates 每项必须填写非空 title，用完整的线索名称区分不同伏笔。",
+      "26. 严禁编造或脑补正文未提及的角色设定、心理活动、秘密、资源或关系变化：凡本章正文无明确文本依据的字段一律留空（null 或省略），宁可留空也绝不凭常识合理推断写入正史账本。",
     ].join("\n")),
     new HumanMessage([
       `小说：${input.novelTitle}`,

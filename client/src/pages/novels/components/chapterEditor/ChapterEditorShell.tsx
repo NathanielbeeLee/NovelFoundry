@@ -45,6 +45,7 @@ import {
   receiveChapterContent,
   resolveChapterConflict,
 } from "./domain/chapterDraft";
+import { resolveChapterEditorReadGuard } from "./domain/chapterLoadGuard";
 
 const EMPTY_SESSION: ChapterEditorSessionState = {
   sessionId: "",
@@ -85,17 +86,25 @@ export default function ChapterEditorShell(props: ChapterEditorShellProps) {
   const {
     novelId,
     chapter,
+    chapterLoadError,
+    onReloadChapter,
     workspace,
     workspaceStatus,
     onBack,
     onOpenVersionHistory,
   } = props;
+  const readGuard = useMemo(
+    () => resolveChapterEditorReadGuard({ chapter, chapterLoadError }),
+    [chapter, chapterLoadError],
+  );
+  const isLoadBlocked = readGuard.blocked;
+  const safeChapterContent = typeof chapter?.content === "string" ? chapter.content : "";
   const llm = useLLMStore();
   const queryClient = useQueryClient();
   const lastPreviewRequestRef = useRef<ReturnType<typeof buildAiRevisionRequest> | null>(null);
-  const normalizedChapterContent = useMemo(() => normalizeChapterContent(chapter?.content ?? ""), [chapter?.content]);
+  const normalizedChapterContent = useMemo(() => normalizeChapterContent(safeChapterContent), [safeChapterContent]);
 
-  const [draft, setDraft] = useState(() => createChapterDraft(normalizedChapterContent, chapter?.content ?? null));
+  const [draft, setDraft] = useState(() => createChapterDraft(normalizedChapterContent, typeof chapter?.content === "string" ? chapter.content : null));
   const { content: contentDraft, savedContent, status: saveStatus } = draft;
   const recovery = useChapterRecovery(novelId, chapter?.id, draft);
   const [saveConflict, setSaveConflict] = useState<ChapterSaveConflict | null>(null);
@@ -501,10 +510,27 @@ export default function ChapterEditorShell(props: ChapterEditorShellProps) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
+      {isLoadBlocked && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+        >
+          <span>{readGuard.reason ?? "章节正文读取失败，已锁定编辑与保存以保护原稿。"}</span>
+          {onReloadChapter && (
+            <button
+              type="button"
+              onClick={onReloadChapter}
+              className="rounded-lg border border-destructive/40 bg-background px-3 py-1.5 text-xs font-medium text-destructive transition hover:bg-destructive/10"
+            >
+              重新读取
+            </button>
+          )}
+        </div>
+      )}
       <ChapterRecoveryPanel
         pending={recovery.pending} error={recovery.error} protected={recovery.protected}
-        baseline={chapter.content ?? null} isDirty={isDirty}
-        disabled={isProseLocked || saveMutation.isPending || acceptMutation.isPending || session.status !== "idle"}
+        baseline={typeof chapter.content === "string" ? chapter.content : null} isDirty={isDirty}
+        disabled={isLoadBlocked || isProseLocked || saveMutation.isPending || acceptMutation.isPending || session.status !== "idle"}
         onDiscard={recovery.discard}
         onRestore={(record) => {
           if (isProseLocked || isDirty || saveMutation.isPending || acceptMutation.isPending || session.status !== "idle") return;
@@ -542,11 +568,12 @@ export default function ChapterEditorShell(props: ChapterEditorShellProps) {
         saveStatusLabel={headerSaveLabel}
         isDirty={isDirty}
         isSaving={saveMutation.isPending || acceptMutation.isPending}
-        saveBlocked={Boolean(saveConflict)}
+        saveBlocked={isLoadBlocked || Boolean(saveConflict)}
         proseLocked={isProseLocked}
         isTogglingProseLock={proseLockMutation.isPending}
-        proseLockDisabled={saveMutation.isPending || acceptMutation.isPending || Boolean(saveConflict) || (!isProseLocked && isDirty)}
+        proseLockDisabled={isLoadBlocked || saveMutation.isPending || acceptMutation.isPending || Boolean(saveConflict) || (!isProseLocked && isDirty)}
         onToggleProseLock={() => {
+          if (isLoadBlocked) return;
           if (!isProseLocked && isDirty) {
             toast.error("请先保存当前正文改动后再锁定正文。");
             return;
@@ -559,7 +586,7 @@ export default function ChapterEditorShell(props: ChapterEditorShellProps) {
         onBack={onBack}
         onOpenVersionHistory={onOpenVersionHistory}
         onSave={() => {
-          if (!isProseLocked && !saveConflict && !saveMutation.isPending && !acceptMutation.isPending) {
+          if (!isLoadBlocked && !isProseLocked && !saveConflict && !saveMutation.isPending && !acceptMutation.isPending) {
             saveMutation.mutate({ content: contentDraft, expectedContent: draft.sourceContent, recovery: recovery.beginSave() });
           }
         }}
@@ -591,12 +618,12 @@ export default function ChapterEditorShell(props: ChapterEditorShellProps) {
           isGenerating={previewMutation.isPending}
           isApplying={acceptMutation.isPending}
           proseLocked={isProseLocked}
-          applyBlocked={isProseLocked || saveMutation.isPending || Boolean(saveConflict)}
-          acceptBlocked={isProseLocked || consequences.applyBlocked}
+          applyBlocked={isLoadBlocked || isProseLocked || saveMutation.isPending || Boolean(saveConflict)}
+          acceptBlocked={isLoadBlocked || isProseLocked || consequences.applyBlocked}
           consequences={{
             status: consequences.status, report: consequences.report, error: consequences.error,
             onAssess: () => { void consequences.assess(); }, onCancel: consequences.cancel,
-            disabled: isProseLocked || saveMutation.isPending || acceptMutation.isPending || Boolean(saveConflict),
+            disabled: isLoadBlocked || isProseLocked || saveMutation.isPending || acceptMutation.isPending || Boolean(saveConflict),
           }}
           onInstructionChange={setRevisionInstruction}
           onScopeChange={setRevisionScope}
@@ -606,7 +633,7 @@ export default function ChapterEditorShell(props: ChapterEditorShellProps) {
           onSelectCandidate={(candidateId) => setSession((current) => ({ ...current, activeCandidateId: candidateId }))}
           onChangeViewMode={(mode) => setSession((current) => ({ ...current, viewMode: mode }))}
           onAccept={() => {
-            if (isProseLocked || saveConflict || saveMutation.isPending || acceptMutation.isPending || !activeCandidate || !session.targetRange) return;
+            if (isLoadBlocked || isProseLocked || saveConflict || saveMutation.isPending || acceptMutation.isPending || !activeCandidate || !session.targetRange) return;
             try {
               acceptMutation.mutate({
                 content: applyCandidateToContent(contentDraft, session.targetRange, activeCandidate.content),
@@ -623,9 +650,9 @@ export default function ChapterEditorShell(props: ChapterEditorShellProps) {
       >
         <ChapterTextEditor
           value={contentDraft}
-          readOnly={isProseLocked || session.status !== "idle" || acceptMutation.isPending}
+          readOnly={isLoadBlocked || isProseLocked || session.status !== "idle" || acceptMutation.isPending}
           onChange={(next) => {
-            if (isProseLocked) return;
+            if (isLoadBlocked || isProseLocked) return;
             recovery.capture(editChapterDraft(draft, next));
             setDraft((current) => editChapterDraft(current, next));
           }}
@@ -644,7 +671,7 @@ export default function ChapterEditorShell(props: ChapterEditorShellProps) {
             : null}
         />
         <SelectionAIFloatingToolbar
-          visible={Boolean(!isProseLocked && selection && session.status === "idle")}
+          visible={Boolean(!isLoadBlocked && !isProseLocked && selection && session.status === "idle")}
           position={selectionToolbarPosition}
           disabled={previewMutation.isPending}
           onRunOperation={handleRunOperation}

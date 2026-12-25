@@ -5,10 +5,19 @@ import { getChapterEditorWorkspace, getNovelDetail } from "@/api/novel";
 import { queryKeys } from "@/api/queryKeys";
 import ChapterEditorShell from "./components/chapterEditor/ChapterEditorShell";
 
-function PageStateCard(props: { message: string }) {
+function PageStateCard(props: { message: string; actionLabel?: string; onAction?: () => void }) {
   return (
-    <div className="rounded-3xl border border-border/70 bg-background p-10 text-center text-sm text-muted-foreground shadow-sm">
-      {props.message}
+    <div className="flex flex-col items-center gap-3 rounded-3xl border border-border/70 bg-background p-10 text-center text-sm text-muted-foreground shadow-sm">
+      <p>{props.message}</p>
+      {props.actionLabel && props.onAction && (
+        <button
+          type="button"
+          onClick={props.onAction}
+          className="rounded-xl border border-border bg-muted/40 px-4 py-1.5 text-xs font-medium text-foreground transition hover:bg-muted"
+        >
+          {props.actionLabel}
+        </button>
+      )}
     </div>
   );
 }
@@ -45,7 +54,14 @@ export default function NovelChapterEdit() {
   if (novelDetailQuery.isError) {
     return (
       <div className="flex h-full min-h-0 flex-col gap-4">
-        <PageStateCard message="章节数据加载失败，请刷新后重试。" />
+        <PageStateCard
+          message="章节正文读取失败，已阻止编辑与保存以保护原稿，请重新读取。"
+          actionLabel="重新读取"
+          onAction={() => {
+            void novelDetailQuery.refetch();
+            void chapterEditorWorkspaceQuery.refetch();
+          }}
+        />
       </div>
     );
   }
@@ -64,6 +80,11 @@ export default function NovelChapterEdit() {
         key={`${id}:${chapter.id}`}
         novelId={id}
         chapter={chapter}
+        chapterLoadError={novelDetailQuery.isRefetchError ? "章节正文刷新失败，为保护原稿已暂停保存，请点击“重新读取”。" : null}
+        onReloadChapter={() => {
+          void novelDetailQuery.refetch();
+          void chapterEditorWorkspaceQuery.refetch();
+        }}
         workspace={chapterEditorWorkspaceQuery.data?.data ?? null}
         workspaceStatus={chapterEditorWorkspaceQuery.isLoading
           ? "loading"
