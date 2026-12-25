@@ -1,7 +1,12 @@
 import type { BookAnalysisSectionKey } from "@novelfoundry/shared/types/bookAnalysis";
 import type { LLMProvider } from "@novelfoundry/shared/types/llm";
+import type { LlmTokenUsageSnapshot } from "../../../llm/usageTracking";
 import { prisma } from "../../../db/prisma";
 import { AppError } from "../../../middleware/errorHandler";
+import {
+  BookAnalysisBudgetGuard,
+  estimateBookAnalysisCallTokens,
+} from "../caching/bookAnalysis.budget";
 import type { BookAnalysisSourceCacheService } from "../caching/bookAnalysis.cache";
 import type { BookAnalysisSectionWriter } from "../writing/bookAnalysis.sectionWriter";
 import {
@@ -49,7 +54,9 @@ export async function optimizeSectionPreview(
   const temperature = normalizeTemperature(section.analysis.temperature);
   const maxTokens = normalizeMaxTokens(section.analysis.maxTokens);
   const sourceScope = buildBookAnalysisSourceScope(section.analysis);
+  const budgetGuard = new BookAnalysisBudgetGuard(input.analysisId);
   const notes = await deps.sourceCacheService.getOrBuildSourceNotes({
+    analysisId: input.analysisId,
     documentVersionId: section.analysis.documentVersionId,
     content: sourceScope.content,
     provider,
@@ -57,18 +64,39 @@ export async function optimizeSectionPreview(
     temperature,
     sectionMaxTokens: maxTokens,
     sourceScopeKey: sourceScope.sourceScopeKey,
+    startChapterIndex: sourceScope.startChapterIndex,
+    endChapterIndex: sourceScope.endChapterIndex,
+    budgetGuard,
   });
   const baseDraft =
     input.currentDraft.trim() || section.editedContent?.trim() || section.aiContent?.trim() || "";
-  const optimized = await deps.sectionWriter.generateOptimizedDraft({
-    sectionKey: input.sectionKey,
-    currentDraft: baseDraft,
-    instruction: input.instruction,
-    notes: notes.notes,
-    provider,
-    model,
-    temperature,
+  const estimatedTokens = estimateBookAnalysisCallTokens(
+    baseDraft.length + input.instruction.length + 2_000,
     maxTokens,
-  });
-  return optimized.trim() || baseDraft;
+  );
+  const reservedTokens = await budgetGuard.reserveBeforeSection(estimatedTokens);
+  let capturedUsage: LlmTokenUsageSnapshot | null = null;
+  try {
+    const optimized = await deps.sectionWriter.generateOptimizedDraft({
+      sectionKey: input.sectionKey,
+      currentDraft: baseDraft,
+      instruction: input.instruction,
+      notes: notes.notes,
+      openingNotes: notes.openingNotes,
+      leafNotes: notes.leafNotes,
+      coversOpeningChapters: notes.coversOpeningChapters,
+      provider,
+      model,
+      temperature,
+      maxTokens,
+      onUsage: (usage) => {
+        capturedUsage = usage;
+      },
+    });
+    await budgetGuard.onSectionFinished(capturedUsage, reservedTokens, estimatedTokens);
+    return optimized.trim() || baseDraft;
+  } catch (error) {
+    budgetGuard.releaseReservation(reservedTokens);
+    throw error;
+  }
 }

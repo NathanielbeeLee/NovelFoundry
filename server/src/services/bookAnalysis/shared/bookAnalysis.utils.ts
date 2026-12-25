@@ -6,20 +6,13 @@ import type {
 import { BOOK_ANALYSIS_SECTIONS, BOOK_ANALYSIS_STRUCTURED_FIELD_SPECS } from "@novelfoundry/shared/types/bookAnalysis";
 import { normalizeBookAnalysisTimelineNodes } from "@novelfoundry/shared/utils/bookAnalysisTimeline";
 import {
-  CHAPTER_HEADING_REGEX,
-  CHUNK_OVERLAP_CHARS,
   DEFAULT_ANALYSIS_TEMPERATURE,
   MAX_ANALYSIS_MAX_TOKENS,
-  MAX_SEGMENT_CHARS,
-  MAX_SEGMENT_COUNT,
   MIN_ANALYSIS_MAX_TOKENS,
-  MIN_CHAPTER_DETECTION_COUNT,
-  MIN_SEGMENT_BODY_LENGTH,
-  MIN_SEGMENT_CHARS,
-  TARGET_SEGMENT_CHARS,
   UNLIMITED_NOTES_MAX_TOKENS_CACHE_KEY,
 } from "./bookAnalysis.constants";
 import type { SourceNote, SourceSegment } from "./bookAnalysis.types";
+import { buildBoundedLeafSegments } from "../tree/leafSegmentation";
 
 export const BOOK_ANALYSIS_STRUCTURED_ARRAY_LIMIT = 12;
 export const BOOK_ANALYSIS_TIMELINE_NODE_LIMIT = 30;
@@ -197,135 +190,11 @@ export function normalizeBookAnalysisEvidence(
   });
 }
 
-function detectChapterSegments(content: string): SourceSegment[] {
-  const lines = content.replace(/\r\n?/g, "\n").split("\n");
-  const headings: Array<{ lineIndex: number; heading: string }> = [];
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index].trim();
-    if (!line || line.length > 80) {
-      continue;
-    }
-    if (CHAPTER_HEADING_REGEX.test(line)) {
-      headings.push({ lineIndex: index, heading: line });
-    }
-  }
-  if (headings.length < MIN_CHAPTER_DETECTION_COUNT) {
-    return [];
-  }
-
-  const rawSegments: SourceSegment[] = [];
-  const prologueText = lines.slice(0, headings[0].lineIndex).join("\n").trim();
-  if (prologueText) {
-    rawSegments.push({
-      label: "开篇序文",
-      content: prologueText,
-    });
-  }
-  for (let index = 0; index < headings.length; index += 1) {
-    const start = headings[index].lineIndex;
-    const end = index + 1 < headings.length ? headings[index + 1].lineIndex : lines.length;
-    const body = lines.slice(start, end).join("\n").trim();
-    if (!body) {
-      continue;
-    }
-    rawSegments.push({
-      label: headings[index].heading,
-      content: body,
-    });
-  }
-
-  // Merge short prologues/chapters into an adjacent segment instead of dropping them.
-  const segments: SourceSegment[] = [];
-  let pendingShort: SourceSegment[] = [];
-  const mergeGroup = (items: SourceSegment[]): SourceSegment => {
-    if (items.length === 1) {
-      return items[0];
-    }
-    return {
-      label: `${items[0].label} ~ ${items[items.length - 1].label}`,
-      content: items.map((item) => item.content).join("\n\n"),
-    };
-  };
-  for (const seg of rawSegments) {
-    if (seg.content.length < MIN_SEGMENT_BODY_LENGTH) {
-      if (segments.length > 0) {
-        const prev = segments[segments.length - 1];
-        segments[segments.length - 1] = mergeGroup([prev, seg]);
-      } else {
-        pendingShort.push(seg);
-      }
-      continue;
-    }
-    if (pendingShort.length > 0) {
-      segments.push(mergeGroup([...pendingShort, seg]));
-      pendingShort = [];
-    } else {
-      segments.push(seg);
-    }
-  }
-  if (pendingShort.length > 0) {
-    segments.push(mergeGroup(pendingShort));
-  }
-  return segments;
-}
-
-function mergeSegments(segments: SourceSegment[]): SourceSegment[] {
-  if (segments.length <= MAX_SEGMENT_COUNT) {
-    return segments;
-  }
-  const groupSize = Math.ceil(segments.length / MAX_SEGMENT_COUNT);
-  const merged: SourceSegment[] = [];
-  for (let index = 0; index < segments.length; index += groupSize) {
-    const group = segments.slice(index, index + groupSize);
-    if (group.length === 0) {
-      continue;
-    }
-    const first = group[0];
-    const last = group[group.length - 1];
-    merged.push({
-      label: `${first.label} ~ ${last.label}`,
-      content: group.map((item) => item.content).join("\n\n"),
-    });
-  }
-  return merged;
-}
-
-function splitIntoChunkSegments(content: string): SourceSegment[] {
-  const normalized = normalizeText(content);
-  const segments: SourceSegment[] = [];
-  let start = 0;
-  let order = 1;
-  while (start < normalized.length) {
-    const end = Math.min(start + TARGET_SEGMENT_CHARS, normalized.length);
-    let boundary = end;
-    if (end < normalized.length) {
-      const candidate = normalized.lastIndexOf("\n", Math.min(start + MAX_SEGMENT_CHARS, normalized.length));
-      if (candidate > start + MIN_SEGMENT_CHARS) {
-        boundary = candidate;
-      }
-    }
-    const chunk = normalized.slice(start, boundary).trim();
-    if (chunk) {
-      segments.push({
-        label: `片段 ${order}`,
-        content: chunk,
-      });
-      order += 1;
-    }
-    if (boundary >= normalized.length) {
-      break;
-    }
-    start = Math.max(boundary - CHUNK_OVERLAP_CHARS, start + 1);
-  }
-  return segments;
-}
-
 export function buildSourceSegments(content: string): SourceSegment[] {
-  const chapterSegments = detectChapterSegments(content);
-  if (chapterSegments.length >= MIN_CHAPTER_DETECTION_COUNT) {
-    return mergeSegments(chapterSegments);
-  }
-  return splitIntoChunkSegments(content);
+  return buildBoundedLeafSegments(content).map((segment) => ({
+    label: segment.label,
+    content: segment.content,
+  }));
 }
 
 function renderNoteField(label: string, values: string[]): string {

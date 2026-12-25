@@ -76,6 +76,10 @@ export const promptAssetLoaderEntries: PromptAssetLoaderEntry[] = [
     load: () => require("../prompts/bookAnalysis/bookAnalysis.prompts").bookAnalysisSourceNotePrompt as UnknownPromptAsset,
   },
   {
+    key: "bookAnalysis.source.rollup@v1",
+    load: () => require("../prompts/bookAnalysis/bookAnalysis.prompts").bookAnalysisNoteRollupPrompt as UnknownPromptAsset,
+  },
+  {
     key: "bookAnalysis.section.generate@v1",
     load: () => require("../prompts/bookAnalysis/bookAnalysis.prompts").bookAnalysisSectionPrompt as UnknownPromptAsset,
   },

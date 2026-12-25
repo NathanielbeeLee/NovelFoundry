@@ -15,8 +15,12 @@ import {
   bookAnalysisCharacterAppearanceSnapshotPrompt,
 } from "../../../prompting/prompts/bookAnalysis/bookAnalysisCharacter.prompts";
 import { DocumentChapterService } from "../../knowledge/DocumentChapterService";
-import { BookAnalysisBudgetGuard } from "../caching/bookAnalysis.budget";
+import {
+  BookAnalysisBudgetGuard,
+  estimateBookAnalysisCallTokens,
+} from "../caching/bookAnalysis.budget";
 import { BookAnalysisSourceCacheService } from "../caching/bookAnalysis.cache";
+import { buildBookAnalysisSourceScope } from "../generation/sourceScope";
 import { runWithConcurrency } from "../infrastructure/bookAnalysis.concurrent";
 import {
   getBookAnalysisAppearanceChapterConcurrency,
@@ -226,25 +230,36 @@ export class BookAnalysisCharacterAppearanceService {
       if (current?.manuallyEdited) {
         return;
       }
-      const result = await this.promptRunner({
-        asset: bookAnalysisCharacterAppearanceSnapshotPrompt,
-        promptInput: {
-          character: {
-            name: character.name,
-            role: character.role,
-            profile: { ...profile },
+      const snapshotEstimatedTokens = estimateBookAnalysisCallTokens(
+        chapter.content.length + characterNotesText.length,
+        context.maxTokens,
+      );
+      const snapshotReserved = await budgetGuard.reserveBeforeSection(snapshotEstimatedTokens);
+      let result;
+      try {
+        result = await this.promptRunner({
+          asset: bookAnalysisCharacterAppearanceSnapshotPrompt,
+          promptInput: {
+            character: {
+              name: character.name,
+              role: character.role,
+              profile: { ...profile },
+            },
+            chapter,
+            notesText: characterNotesText,
           },
-          chapter,
-          notesText: characterNotesText,
-        },
-        options: {
-          provider: context.provider,
-          model: context.model,
-          temperature: context.temperature,
-          maxTokens: context.maxTokens,
-        },
-      });
-      await budgetGuard.onSectionFinished(result.meta.tokenUsage);
+          options: {
+            provider: context.provider,
+            model: context.model,
+            temperature: context.temperature,
+            maxTokens: context.maxTokens,
+          },
+        });
+        await budgetGuard.onSectionFinished(result.meta?.tokenUsage, snapshotReserved, snapshotEstimatedTokens);
+      } catch (callError) {
+        budgetGuard.releaseReservation(snapshotReserved);
+        throw callError;
+      }
       const snapshotEvidence = this.normalizeSnapshotEvidence(result.output.evidence, chapter.chapterIndex);
       const snapshotRow = await prisma.bookAnalysisCharacterAppearanceSnapshot.upsert({
         where: {
@@ -309,24 +324,32 @@ export class BookAnalysisCharacterAppearanceService {
       snapshot.summaryCaption ? `摘要：${snapshot.summaryCaption}` : "",
       snapshot.appearanceJson ? `结构：${snapshot.appearanceJson}` : "",
     ].filter(Boolean).join("\n")).join("\n\n");
-    const result = await this.promptRunner({
-      asset: bookAnalysisCharacterAppearanceConsolidatePrompt,
-      promptInput: {
-        character: {
-          name: character.name,
-          role: character.role,
-          profile: { ...profile },
+    const consolidateEstimatedTokens = estimateBookAnalysisCallTokens(snapshotsText.length, context.maxTokens);
+    const consolidateReserved = await budgetGuard.reserveBeforeSection(consolidateEstimatedTokens);
+    let result;
+    try {
+      result = await this.promptRunner({
+        asset: bookAnalysisCharacterAppearanceConsolidatePrompt,
+        promptInput: {
+          character: {
+            name: character.name,
+            role: character.role,
+            profile: { ...profile },
+          },
+          snapshotsText: snapshotsText || "暂无章节快照。",
         },
-        snapshotsText: snapshotsText || "暂无章节快照。",
-      },
-      options: {
-        provider: context.provider,
-        model: context.model,
-        temperature: context.temperature,
-        maxTokens: context.maxTokens,
-      },
-    });
-    await budgetGuard.onSectionFinished(result.meta.tokenUsage);
+        options: {
+          provider: context.provider,
+          model: context.model,
+          temperature: context.temperature,
+          maxTokens: context.maxTokens,
+        },
+      });
+      await budgetGuard.onSectionFinished(result.meta?.tokenUsage, consolidateReserved, consolidateEstimatedTokens);
+    } catch (callError) {
+      budgetGuard.releaseReservation(consolidateReserved);
+      throw callError;
+    }
     const lastIndexedChapterIndex = snapshots.length > 0
       ? Math.max(...snapshots.map((snapshot) => snapshot.chapterIndex))
       : null;
@@ -525,13 +548,20 @@ export class BookAnalysisCharacterAppearanceService {
     const model = analysis.model ?? undefined;
     const temperature = normalizeTemperature(analysis.temperature);
     const maxTokens = normalizeMaxTokens(analysis.maxTokens);
+    const sourceScope = buildBookAnalysisSourceScope(analysis);
+    const budgetGuard = new BookAnalysisBudgetGuard(analysisId);
     const notesResult = await this.sourceCache.getOrBuildSourceNotes({
+      analysisId,
       documentVersionId: analysis.documentVersionId,
-      content: analysis.documentVersion.content,
+      content: sourceScope.content,
       provider,
       model,
       temperature,
       sectionMaxTokens: maxTokens,
+      sourceScopeKey: sourceScope.sourceScopeKey,
+      startChapterIndex: sourceScope.startChapterIndex,
+      endChapterIndex: sourceScope.endChapterIndex,
+      budgetGuard,
     });
     return {
       documentId: analysis.documentId,
@@ -542,8 +572,8 @@ export class BookAnalysisCharacterAppearanceService {
       temperature,
       maxTokens,
       notes: notesResult.notes,
-      sourceStartChapterIndex: analysis.sourceStartChapterIndex,
-      sourceEndChapterIndex: analysis.sourceEndChapterIndex,
+      sourceStartChapterIndex: sourceScope.startChapterIndex,
+      sourceEndChapterIndex: sourceScope.endChapterIndex,
     };
   }
 

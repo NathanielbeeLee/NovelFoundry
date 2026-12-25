@@ -17,8 +17,12 @@ import {
   bookAnalysisCharacterIdentifyPrompt,
   bookAnalysisCharacterProfilePrompt,
 } from "../../../prompting/prompts/bookAnalysis/bookAnalysisCharacter.prompts";
-import { BookAnalysisBudgetGuard } from "../caching/bookAnalysis.budget";
+import {
+  BookAnalysisBudgetGuard,
+  estimateBookAnalysisCallTokens,
+} from "../caching/bookAnalysis.budget";
 import { BookAnalysisSourceCacheService } from "../caching/bookAnalysis.cache";
+import { buildBookAnalysisSourceScope } from "../generation/sourceScope";
 import {
   getEffectiveContent,
   normalizeMaxTokens,
@@ -204,22 +208,34 @@ export class BookAnalysisCharacterService {
       where: { analysisId },
       orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
     });
-    const result = await this.promptRunner({
-      asset: bookAnalysisCharacterIdentifyPrompt,
-      promptInput: {
-        characterSystemContext: context.characterSystemContext,
-        notesText: context.notesText,
-        existingCharacters: existingCharacters.map((item) => item.name),
-        limit: Math.min(MAX_IDENTIFIED_CANDIDATES, Math.max(1, input.limit ?? MAX_IDENTIFIED_CANDIDATES)),
-      },
-      options: {
-        provider: context.provider,
-        model: context.model,
-        temperature: context.temperature,
-        maxTokens: context.maxTokens,
-      },
-    });
-    await new BookAnalysisBudgetGuard(analysisId).onSectionFinished(result.meta.tokenUsage);
+    const budgetGuard = new BookAnalysisBudgetGuard(analysisId);
+    const estimatedTokens = estimateBookAnalysisCallTokens(
+      context.notesText.length + context.characterSystemContext.length,
+      context.maxTokens,
+    );
+    const reservedTokens = await budgetGuard.reserveBeforeSection(estimatedTokens);
+    let result;
+    try {
+      result = await this.promptRunner({
+        asset: bookAnalysisCharacterIdentifyPrompt,
+        promptInput: {
+          characterSystemContext: context.characterSystemContext,
+          notesText: context.notesText,
+          existingCharacters: existingCharacters.map((item) => item.name),
+          limit: Math.min(MAX_IDENTIFIED_CANDIDATES, Math.max(1, input.limit ?? MAX_IDENTIFIED_CANDIDATES)),
+        },
+        options: {
+          provider: context.provider,
+          model: context.model,
+          temperature: context.temperature,
+          maxTokens: context.maxTokens,
+        },
+      });
+      await budgetGuard.onSectionFinished(result.meta?.tokenUsage, reservedTokens, estimatedTokens);
+    } catch (error) {
+      budgetGuard.releaseReservation(reservedTokens);
+      throw error;
+    }
 
     const candidates = Array.isArray(result.output?.candidates)
       ? result.output.candidates.slice(0, MAX_IDENTIFIED_CANDIDATES)
@@ -324,13 +340,20 @@ export class BookAnalysisCharacterService {
     const model = analysis.model ?? undefined;
     const temperature = normalizeTemperature(analysis.temperature);
     const maxTokens = normalizeMaxTokens(analysis.maxTokens);
+    const sourceScope = buildBookAnalysisSourceScope(analysis);
+    const budgetGuard = new BookAnalysisBudgetGuard(analysisId);
     const notesResult = await this.sourceCache.getOrBuildSourceNotes({
+      analysisId,
       documentVersionId: analysis.documentVersionId,
-      content: analysis.documentVersion.content,
+      content: sourceScope.content,
       provider,
       model,
       temperature,
       sectionMaxTokens: maxTokens,
+      sourceScopeKey: sourceScope.sourceScopeKey,
+      startChapterIndex: sourceScope.startChapterIndex,
+      endChapterIndex: sourceScope.endChapterIndex,
+      budgetGuard,
     });
     const characterSystemSection = analysis.sections.find((section) => section.sectionKey === "character_system");
     return {
@@ -454,30 +477,41 @@ export class BookAnalysisCharacterService {
           occurringChapters,
         })
         : { promptBlock: "", evidence: [], chunkIds: [] };
-      const result = await this.promptRunner({
-        asset: bookAnalysisCharacterProfilePrompt,
-        promptInput: {
-          generationDepth,
-          selectedDimensions,
-          character: {
-            name: character.name,
-            role: character.role,
-            briefDescription: character.briefDescription,
-            importance: character.importance,
-            occurringChapters,
+      const estimatedTokens = estimateBookAnalysisCallTokens(
+        context.notesText.length + context.characterSystemContext.length + ragEvidence.promptBlock.length,
+        context.maxTokens,
+      );
+      const reservedTokens = await budgetGuard.reserveBeforeSection(estimatedTokens);
+      let result;
+      try {
+        result = await this.promptRunner({
+          asset: bookAnalysisCharacterProfilePrompt,
+          promptInput: {
+            generationDepth,
+            selectedDimensions,
+            character: {
+              name: character.name,
+              role: character.role,
+              briefDescription: character.briefDescription,
+              importance: character.importance,
+              occurringChapters,
+            },
+            characterSystemContext: context.characterSystemContext,
+            notesText: context.notesText,
+            ragEvidenceText: ragEvidence.promptBlock,
           },
-          characterSystemContext: context.characterSystemContext,
-          notesText: context.notesText,
-          ragEvidenceText: ragEvidence.promptBlock,
-        },
-        options: {
-          provider: context.provider,
-          model: context.model,
-          temperature: context.temperature,
-          maxTokens: context.maxTokens,
-        },
-      });
-      await budgetGuard.onSectionFinished(result.meta.tokenUsage);
+          options: {
+            provider: context.provider,
+            model: context.model,
+            temperature: context.temperature,
+            maxTokens: context.maxTokens,
+          },
+        });
+        await budgetGuard.onSectionFinished(result.meta?.tokenUsage, reservedTokens, estimatedTokens);
+      } catch (callError) {
+        budgetGuard.releaseReservation(reservedTokens);
+        throw callError;
+      }
       const row = result.output?.character;
       const totalTokens = result.meta.tokenUsage?.totalTokens ?? 0;
       const name = typeof row?.name === "string" ? row.name.trim() : character.name;

@@ -7,6 +7,7 @@ import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { z } from "zod";
 import type { PromptAsset } from "../../core/promptTypes";
 import {
+  bookAnalysisNoteRollupOutputSchema,
   bookAnalysisOptimizeDraftOutputSchema,
   bookAnalysisSectionOutputSchema,
   bookAnalysisSourceNoteOutputSchema,
@@ -19,6 +20,13 @@ import {
 export interface BookAnalysisSourceNotePromptInput {
   segmentLabel: string;
   segmentContent: string;
+}
+
+export interface BookAnalysisNoteRollupPromptInput {
+  depth: number;
+  rangeLabel: string;
+  childCount: number;
+  childNotesText: string;
 }
 
 export interface BookAnalysisSectionPromptInput {
@@ -217,6 +225,62 @@ export const bookAnalysisSourceNotePrompt: PromptAsset<
       "",
       "原文片段：",
       input.segmentContent,
+    ].join("\n")),
+  ],
+};
+
+export const bookAnalysisNoteRollupPrompt: PromptAsset<
+  BookAnalysisNoteRollupPromptInput,
+  z.infer<typeof bookAnalysisNoteRollupOutputSchema>
+> = {
+  id: "bookAnalysis.source.rollup",
+  version: "v1",
+  taskType: "planner",
+  mode: "structured",
+  language: "zh",
+  contextPolicy: {
+    maxTokensBudget: 0,
+  },
+  semanticRetryPolicy: {
+    maxAttempts: 1,
+  },
+  outputSchema: bookAnalysisNoteRollupOutputSchema,
+  render: (input) => [
+    new SystemMessage([
+      "你是中文网文长篇拆书的结构化笔记归并器。",
+      "你的任务是将按章节顺序排列的多条子笔记归并成一条更高层级的区间结构化笔记，以便对数十万到数百万字长篇小说进行无失真汇总。",
+      "",
+      "只输出一个 JSON 对象，不要输出 Markdown、解释、注释或额外文本。",
+      "结构固定为：",
+      "{",
+      '  "summary": "2-3句区间中文摘要，清晰交代该区间的核心矛盾、关键转折与推进结果",',
+      '  "plotPoints": ["..."],',
+      '  "timelineEvents": ["..."],',
+      '  "characters": ["..."],',
+      '  "worldbuilding": ["..."],',
+      '  "themes": ["..."],',
+      '  "styleTechniques": ["..."],',
+      '  "marketHighlights": ["..."],',
+      '  "readerSignals": ["..."],',
+      '  "weaknessSignals": ["..."],',
+      '  "evidence": [{"label": "...", "excerpt": "...", "sourceLabel": "..."}]',
+      "}",
+      "",
+      "硬规则：",
+      "1. 所有值必须使用简体中文，且总长度必须明显精简于输入子笔记。",
+      "2. 只能基于输入的子笔记进行去重、合并和阶段提炼，严禁虚构子笔记中不存在的剧情、人物动机、设定或原文摘录。",
+      "3. 优先保留主线阶段转折、重大冲突升级、核心人物状态变化、关键规则揭示、反复出现的文风技法和商业卖点。",
+      "4. 每个数组最多 8 项，合并同义重复，使用简洁短语。",
+      "5. evidence 最多保留 5 条最具代表性的原摘录，必须保留子笔记原有的 excerpt 措辞与 sourceLabel，不得改写或编造。",
+      "6. 如果某类信息在所有子笔记中都缺失，返回空数组。",
+    ].join("\n")),
+    new HumanMessage([
+      `归并层级：L${input.depth}`,
+      `覆盖区间：${input.rangeLabel}`,
+      `子笔记数量：${input.childCount}`,
+      "",
+      "待归并的有序子笔记：",
+      input.childNotesText,
     ].join("\n")),
   ],
 };

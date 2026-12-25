@@ -39,6 +39,20 @@ export const bookAnalysisSourceNoteOutputSchema = z.object({
   evidence: z.array(evidenceItemSchema).max(3).default([]),
 }).passthrough();
 
+export const bookAnalysisNoteRollupOutputSchema = z.object({
+  summary: z.string().trim().min(1),
+  plotPoints: z.array(z.string().trim().min(1)).max(8).default([]),
+  timelineEvents: z.array(z.string().trim().min(1)).max(8).default([]),
+  characters: z.array(z.string().trim().min(1)).max(8).default([]),
+  worldbuilding: z.array(z.string().trim().min(1)).max(8).default([]),
+  themes: z.array(z.string().trim().min(1)).max(8).default([]),
+  styleTechniques: z.array(z.string().trim().min(1)).max(8).default([]),
+  marketHighlights: z.array(z.string().trim().min(1)).max(8).default([]),
+  readerSignals: z.array(z.string().trim().min(1)).max(8).default([]),
+  weaknessSignals: z.array(z.string().trim().min(1)).max(8).default([]),
+  evidence: z.array(evidenceItemSchema).max(5).default([]),
+}).passthrough();
+
 export const bookAnalysisSectionOutputSchema = z.object({
   markdown: z.string().trim().min(1),
   structuredData: z.record(z.string(), z.unknown()).default({}),

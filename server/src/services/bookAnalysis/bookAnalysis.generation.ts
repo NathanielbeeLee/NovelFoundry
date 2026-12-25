@@ -1,7 +1,11 @@
 import type { BookAnalysisSectionKey } from "@novelfoundry/shared/types/bookAnalysis";
 import type { LLMProvider } from "@novelfoundry/shared/types/llm";
 import { prisma } from "../../db/prisma";
-import { BookAnalysisBudgetExceededError, BookAnalysisBudgetGuard } from "./caching/bookAnalysis.budget";
+import {
+  BookAnalysisBudgetExceededError,
+  BookAnalysisBudgetGuard,
+  estimateBookAnalysisCallTokens,
+} from "./caching/bookAnalysis.budget";
 import { BookAnalysisSourceCacheService } from "./caching/bookAnalysis.cache";
 import { getBookAnalysisSectionConcurrency } from "./shared/bookAnalysis.config";
 import { runWithConcurrency } from "./infrastructure/bookAnalysis.concurrent";
@@ -16,7 +20,7 @@ import {
 } from "../knowledge/DocumentChapterService";
 import type {
   BookAnalysisOverviewContext,
-  SourceNote,
+  SourceNotesResult,
 } from "./shared/bookAnalysis.types";
 import {
   buildAnalysisSummaryFromContent,
@@ -121,7 +125,6 @@ export class BookAnalysisGenerationService {
     const model = analysis.model ?? undefined;
     const temperature = normalizeTemperature(analysis.temperature);
     const maxTokens = normalizeMaxTokens(analysis.maxTokens);
-    const sourceScope = buildBookAnalysisSourceScope(analysis);
     const budgetGuard = new BookAnalysisBudgetGuard(analysisId);
     const totalTimeoutMs = resolveBookAnalysisTotalTimeoutMs();
     const deadlineMs = Date.now() + totalTimeoutMs;
@@ -129,7 +132,8 @@ export class BookAnalysisGenerationService {
     await withAnalysisHeartbeat(analysisId, async () => {
       try {
         ensureWithinDeadline(deadlineMs, totalTimeoutMs);
-        const notes = await this.getSourceNotes({
+        const sourceScope = buildBookAnalysisSourceScope(analysis);
+        const notesResult = await this.getSourceNotes({
           analysisId,
           documentVersionId: analysis.documentVersionId,
           content: sourceScope.content,
@@ -138,7 +142,18 @@ export class BookAnalysisGenerationService {
           temperature,
           sectionMaxTokens: maxTokens,
           sourceScopeKey: sourceScope.sourceScopeKey,
+          startChapterIndex: sourceScope.startChapterIndex,
+          endChapterIndex: sourceScope.endChapterIndex,
+          budgetGuard,
         });
+        const notes = notesResult.notes;
+        const treeSectionOptions = notesResult.rollupDepth && notesResult.rollupDepth > 0
+          ? {
+              openingNotes: notesResult.openingNotes,
+              leafNotes: notesResult.leafNotes,
+              coversOpeningChapters: notesResult.coversOpeningChapters,
+            }
+          : {};
         const documentChapters = await getDocumentChaptersSafely(
           this.documentChapterService,
           analysis.documentVersionId,
@@ -187,8 +202,9 @@ export class BookAnalysisGenerationService {
           });
 
           let reservedTokens = 0;
+          const sectionEstimatedTokens = estimateBookAnalysisCallTokens(4_000, maxTokens);
           try {
-            reservedTokens = await budgetGuard.reserveBeforeSection();
+            reservedTokens = await budgetGuard.reserveBeforeSection(sectionEstimatedTokens);
             const generated = await this.sectionWriter.generateSection(
               "overview",
               notes,
@@ -199,8 +215,12 @@ export class BookAnalysisGenerationService {
               {
                 userFocusInstruction: analysis.userFocusInstruction,
                 sectionFocusInstruction: overviewSection.focusInstruction,
+                ...treeSectionOptions,
               },
             );
+            if (!generated.markdown || !generated.markdown.trim()) {
+              throw new Error("Overview section generated empty markdown.");
+            }
             await ensureNotCancelled(analysisId);
             const evidence = bindEvidenceToDocumentChapters(
               generated.evidence,
@@ -228,7 +248,7 @@ export class BookAnalysisGenerationService {
             }
 
             summary = buildAnalysisSummaryFromContent(generated.markdown);
-            await budgetGuard.onSectionFinished(generated.tokenUsage, reservedTokens);
+            await budgetGuard.onSectionFinished(generated.tokenUsage, reservedTokens, sectionEstimatedTokens);
             reservedTokens = 0;
           } catch (error) {
             budgetGuard.releaseReservation(reservedTokens);
@@ -291,8 +311,9 @@ export class BookAnalysisGenerationService {
           });
 
           let reservedTokens = 0;
+          const sectionEstimatedTokens = estimateBookAnalysisCallTokens(4_000, maxTokens);
           try {
-            reservedTokens = await budgetGuard.reserveBeforeSection();
+            reservedTokens = await budgetGuard.reserveBeforeSection(sectionEstimatedTokens);
             const generated = await this.sectionWriter.generateSection(
               section.sectionKey as BookAnalysisSectionKey,
               notes,
@@ -304,8 +325,12 @@ export class BookAnalysisGenerationService {
                 overviewContext,
                 userFocusInstruction: analysis.userFocusInstruction,
                 sectionFocusInstruction: section.focusInstruction,
+                ...treeSectionOptions,
               },
             );
+            if (!generated.markdown || !generated.markdown.trim()) {
+              throw new Error(`Section "${section.sectionKey}" generated empty markdown.`);
+            }
             await ensureNotCancelled(analysisId);
             const evidence = bindEvidenceToDocumentChapters(
               generated.evidence,
@@ -330,7 +355,7 @@ export class BookAnalysisGenerationService {
                 },
               });
             }
-            await budgetGuard.onSectionFinished(generated.tokenUsage, reservedTokens);
+            await budgetGuard.onSectionFinished(generated.tokenUsage, reservedTokens, sectionEstimatedTokens);
             reservedTokens = 0;
 
           } catch (error) {
@@ -415,7 +440,6 @@ export class BookAnalysisGenerationService {
     const model = analysis.model ?? undefined;
     const temperature = normalizeTemperature(analysis.temperature);
     const maxTokens = normalizeMaxTokens(analysis.maxTokens);
-    const sourceScope = buildBookAnalysisSourceScope(analysis);
     const budgetGuard = new BookAnalysisBudgetGuard(analysisId);
 
     await prisma.bookAnalysis.update({
@@ -434,7 +458,8 @@ export class BookAnalysisGenerationService {
 
     await withAnalysisHeartbeat(analysisId, async () => {
       try {
-        const notes = await this.getSourceNotes({
+        const sourceScope = buildBookAnalysisSourceScope(analysis);
+        const notesResult = await this.getSourceNotes({
           analysisId,
           documentVersionId: analysis.documentVersionId,
           content: sourceScope.content,
@@ -443,7 +468,18 @@ export class BookAnalysisGenerationService {
           temperature,
           sectionMaxTokens: maxTokens,
           sourceScopeKey: sourceScope.sourceScopeKey,
+          startChapterIndex: sourceScope.startChapterIndex,
+          endChapterIndex: sourceScope.endChapterIndex,
+          budgetGuard,
         });
+        const notes = notesResult.notes;
+        const treeSectionOptions = notesResult.rollupDepth && notesResult.rollupDepth > 0
+          ? {
+              openingNotes: notesResult.openingNotes,
+              leafNotes: notesResult.leafNotes,
+              coversOpeningChapters: notesResult.coversOpeningChapters,
+            }
+          : {};
         const documentChapters = await getDocumentChaptersSafely(
           this.documentChapterService,
           analysis.documentVersionId,
@@ -475,7 +511,8 @@ export class BookAnalysisGenerationService {
           : buildOverviewContextFromSection(analysis.sections.find((item) => item.sectionKey === "overview"));
 
         await ensureNotCancelled(analysisId);
-        const singleReserved = await budgetGuard.reserveBeforeSection();
+        const singleEstimatedTokens = estimateBookAnalysisCallTokens(4_000, maxTokens);
+        const singleReserved = await budgetGuard.reserveBeforeSection(singleEstimatedTokens);
         let generated;
         try {
           generated = await this.sectionWriter.generateSection(
@@ -489,8 +526,12 @@ export class BookAnalysisGenerationService {
               overviewContext,
               userFocusInstruction: analysis.userFocusInstruction,
               sectionFocusInstruction: section.focusInstruction,
+              ...treeSectionOptions,
             },
           );
+          if (!generated.markdown || !generated.markdown.trim()) {
+            throw new Error(`Section "${sectionKey}" generated empty markdown.`);
+          }
           await ensureNotCancelled(analysisId);
         } catch (sectionError) {
           budgetGuard.releaseReservation(singleReserved);
@@ -519,7 +560,7 @@ export class BookAnalysisGenerationService {
             },
           });
         }
-        await budgetGuard.onSectionFinished(generated.tokenUsage, singleReserved);
+        await budgetGuard.onSectionFinished(generated.tokenUsage, singleReserved, singleEstimatedTokens);
 
         const sectionStatuses = await prisma.bookAnalysisSection.findMany({
           where: { analysisId },
@@ -607,14 +648,16 @@ export class BookAnalysisGenerationService {
     temperature?: number;
     sectionMaxTokens?: number;
     sourceScopeKey?: string;
-  }): Promise<SourceNote[]> {
-    const result = await this.sourceCacheService.getOrBuildSourceNotes({
+    startChapterIndex?: number | null;
+    endChapterIndex?: number | null;
+    budgetGuard?: BookAnalysisBudgetGuard;
+  }): Promise<SourceNotesResult> {
+    return this.sourceCacheService.getOrBuildSourceNotes({
       ...input,
       ensureNotCancelled: () => ensureNotCancelled(input.analysisId),
       onProgress: async (update) => {
         await updateAnalysisProgress(input.analysisId, update);
       },
     });
-    return result.notes;
   }
 }

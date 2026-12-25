@@ -2807,11 +2807,17 @@ test("NovelReferenceService formats structured timeline nodes by phase", async (
   const original = {
     knowledgeBindingFindMany: prisma.knowledgeBinding.findMany,
     knowledgeDocumentFindMany: prisma.knowledgeDocument.findMany,
+    bookAnalysisFindFirst: prisma.bookAnalysis.findFirst,
     bookAnalysisFindMany: prisma.bookAnalysis.findMany,
     novelFindUnique: prisma.novel.findUnique,
   };
 
-  prisma.novel.findUnique = async () => null;
+  prisma.novel.findUnique = async () => ({
+    writingMode: "continuation",
+    continuationBookAnalysisId: "analysis-primary",
+    continuationBookAnalysisSections: null,
+  });
+  prisma.bookAnalysis.findFirst = async () => null;
   prisma.knowledgeBinding.findMany = async () => ([{ documentId: "document-1" }]);
   prisma.knowledgeDocument.findMany = async (input) => {
     if (input.include) {
@@ -2849,6 +2855,7 @@ test("NovelReferenceService formats structured timeline nodes by phase", async (
   } finally {
     prisma.knowledgeBinding.findMany = original.knowledgeBindingFindMany;
     prisma.knowledgeDocument.findMany = original.knowledgeDocumentFindMany;
+    prisma.bookAnalysis.findFirst = original.bookAnalysisFindFirst;
     prisma.bookAnalysis.findMany = original.bookAnalysisFindMany;
     prisma.novel.findUnique = original.novelFindUnique;
   }

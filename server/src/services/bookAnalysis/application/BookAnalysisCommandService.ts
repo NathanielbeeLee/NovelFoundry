@@ -421,7 +421,7 @@ export class BookAnalysisCommandService {
     if (analysis.status !== "failed" && analysis.status !== "cancelled") {
       throw new AppError("Only failed or cancelled analyses can be retried.", 400);
     }
-    return this.rebuildAnalysis(analysisId);
+    return this.queueRebuildAnalysis(analysisId, { resetUsedTokens: false });
   }
 
   async cancelAnalysis(analysisId: string): Promise<BookAnalysisDetail> {

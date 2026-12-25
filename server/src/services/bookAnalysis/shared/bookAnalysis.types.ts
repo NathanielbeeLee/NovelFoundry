@@ -47,6 +47,10 @@ export interface BookAnalysisOverviewContext {
 
 export interface SourceNotesResult {
   notes: SourceNote[];
+  openingNotes?: SourceNote[];
+  leafNotes?: SourceNote[];
+  rollupDepth?: number;
+  coversOpeningChapters?: boolean;
   segmentCount: number;
   cacheHit: boolean;
 }

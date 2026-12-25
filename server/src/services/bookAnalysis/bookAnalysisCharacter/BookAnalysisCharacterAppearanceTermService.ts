@@ -9,7 +9,10 @@ import { prisma } from "../../../db/prisma";
 import { AppError } from "../../../middleware/errorHandler";
 import { runStructuredPrompt } from "../../../prompting/core/promptRunner";
 import { bookAnalysisCharacterAppearanceMergePrompt } from "../../../prompting/prompts/bookAnalysis/bookAnalysisCharacter.prompts";
-import { BookAnalysisBudgetGuard } from "../caching/bookAnalysis.budget";
+import {
+  BookAnalysisBudgetGuard,
+  estimateBookAnalysisCallTokens,
+} from "../caching/bookAnalysis.budget";
 import {
   decodeEvidence,
   normalizeMaxTokens,
@@ -129,33 +132,45 @@ export class BookAnalysisCharacterAppearanceTermService {
 
     const profile = normalizeProfile(parseJsonObject(character.profileJson) ?? {}, character.name, character.role);
     const currentConsolidated = parseJsonObject(character.appearance?.consolidatedAppearanceJson ?? null);
-    const result = await this.promptRunner({
-      asset: bookAnalysisCharacterAppearanceMergePrompt,
-      promptInput: {
-        character: {
-          name: character.name,
-          role: character.role,
-          profile: { ...profile },
+    const budgetGuard = new BookAnalysisBudgetGuard(analysisId);
+    const estimatedTokens = estimateBookAnalysisCallTokens(
+      readProfileAppearance(profile).length + terms.reduce((sum, term) => sum + term.text.length + 120, 0),
+      context.maxTokens,
+    );
+    const reservedTokens = await budgetGuard.reserveBeforeSection(estimatedTokens);
+    let result;
+    try {
+      result = await this.promptRunner({
+        asset: bookAnalysisCharacterAppearanceMergePrompt,
+        promptInput: {
+          character: {
+            name: character.name,
+            role: character.role,
+            profile: { ...profile },
+          },
+          currentAppearance: readProfileAppearance(profile),
+          consolidatedAppearance: currentConsolidated,
+          selectedTerms: terms.map((term) => ({
+            id: term.id,
+            text: term.text,
+            category: term.category,
+            confidence: term.confidence,
+            stability: term.stability,
+            evidence: decodeEvidence(term.evidenceJson),
+          })),
         },
-        currentAppearance: readProfileAppearance(profile),
-        consolidatedAppearance: currentConsolidated,
-        selectedTerms: terms.map((term) => ({
-          id: term.id,
-          text: term.text,
-          category: term.category,
-          confidence: term.confidence,
-          stability: term.stability,
-          evidence: decodeEvidence(term.evidenceJson),
-        })),
-      },
-      options: {
-        provider: context.provider,
-        model: context.model,
-        temperature: context.temperature,
-        maxTokens: context.maxTokens,
-      },
-    });
-    await new BookAnalysisBudgetGuard(analysisId).onSectionFinished(result.meta.tokenUsage);
+        options: {
+          provider: context.provider,
+          model: context.model,
+          temperature: context.temperature,
+          maxTokens: context.maxTokens,
+        },
+      });
+      await budgetGuard.onSectionFinished(result.meta?.tokenUsage, reservedTokens, estimatedTokens);
+    } catch (callError) {
+      budgetGuard.releaseReservation(reservedTokens);
+      throw callError;
+    }
 
     const selectedIdSet = new Set(terms.map((term) => term.id));
     const ignoredIds = readStringArray(result.output.ignoredTermIds).filter((id) => selectedIdSet.has(id));
