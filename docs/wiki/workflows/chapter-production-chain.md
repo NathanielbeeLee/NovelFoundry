@@ -233,6 +233,35 @@ query refresh and recovery retain the existing revision ownership. A candidate's
 text and the selected source keep their whitespace through validation and diff
 rendering; checking that prose is nonblank must not trim the returned value.
 
+### Editor read-failure vs. empty-draft isolation
+
+`chapterLoadGuard.ts` separates legitimate empty drafts (`content === ""` or
+`null` with no load error) from explicit fetch/refetch failures or non-string
+corrupt content payloads. When `resolveChapterEditorReadGuard` reports
+`blocked: true`, `NovelChapterEdit` and `ChapterEditorShell` display a
+persistent reload warning and hard-block text input, manual saves, AI revision
+acceptance, and prose-lock toggles so a transient read failure can never
+overwrite a saved chapter with blank text.
+
+### Transport streaming, compression, and book-analysis resilience
+
+- **SSE terminal-frame guard**: streaming routes (`llm/streaming.ts` and
+  `routes/creativeHub.ts`) send `Cache-Control: no-cache, no-transform` and
+  `X-Accel-Buffering: no`, and track whether a terminal frame (`done` or
+  `error`) was emitted; if a stream exits prematurely without one, a structured
+  fallback error frame is written before closing.
+- **Non-buffering JSON compression**: `server/src/middleware/responseCompression.ts`
+  compresses eligible `res.json` responses (`>= 1024` bytes when the client
+  accepts `gzip`) with `node:zlib` while strictly bypassing `text/event-stream`,
+  `no-transform`, and non-JSON streams.
+- **Book-analysis resume, fencing, and budget reservation**:
+  `bookAnalysis.generation.ts` skips already-`succeeded` non-frozen sections on
+  resume, reuses succeeded `overview` context, enforces an overall run deadline
+  (`AnalysisTimeoutError`), fences section and final status writes against
+  `cancelled`/`archived`/`cancelRequestedAt` (`isAnalysisStillRunning`), and
+  reserves estimated tokens before concurrent section generation
+  (`reserveBeforeSection` / `releaseReservation` / `onSectionFinished`).
+
 ### Local draft recovery
 
 The editor keeps a device-local recovery copy of unfinished prose, separate from

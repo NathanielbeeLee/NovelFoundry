@@ -110,11 +110,13 @@ does not prove that the initial dependency closure is smaller.
 | --- | --- | --- |
 | Shared product contracts | capability folders under `shared/types/` | existing package export paths |
 | Novel editing | `client/src/pages/novels/novelEdit/` | `NovelEdit.tsx` |
+| Chapter editor read guard | `client/src/pages/novels/components/chapterEditor/domain/chapterLoadGuard.ts` | `ChapterEditorShell.tsx`, `NovelChapterEdit.tsx` |
 | Creative Hub workspace | `client/src/pages/creativeHub/{hooks,routing,presentation,infrastructure,components}/` (`useCreativeHubWorkspaceController.ts`, `useCreativeHubThreadMutations.ts`, `useCreativeHubRuntime.ts`) | `CreativeHubPage.tsx` |
 | Auto-director takeover dialog | `client/src/pages/novels/components/takeover/` (`useTakeoverDialogController.ts`, `TakeoverAdvancedSettingsPanel.tsx`) | `NovelExistingProjectTakeoverDialog.tsx` |
 | Comic workspaces | feature folders under `client/src/pages/comic/project/` | existing panel components |
 | Comic API | `client/src/api/comic/` | `client/src/api/comic.ts` |
 | Director orchestration & projections | responsibility folders under `services/novel/director/runtime/` (`DirectorExecutionSupport.ts`, `takeover/application/DirectorTakeoverCoordinator.ts`) and `services/novel/director/projections/runtimeProjectionDomain.ts` | existing runtime service facades (`NovelDirectorService.ts`, `novelDirectorRuntimeProjection.ts`) |
+| Core chapter pipeline & execution | `services/novel/production/{infrastructure,application}/` (`pipelineJobPersistence.ts`, `pipelineExecutionStore.ts`, `pipelineChapterBoundary.ts`) and `services/novel/runtime/pipeline/{domain,application}/` (`chapterPipelineTypes.ts`, `chapterPipelineAssessment.ts`, `chapterPipelineSteps.ts`) | `novelCorePipelineService.ts`, `NovelPipelineExecutor.ts`, `chapterRuntimePipeline.ts` |
 | Novel core contracts and helpers | `services/novel/shared/{novelCoreTypes,novelOutputNormalization,novelTextHeuristics}.ts` | `novelCoreShared.ts` |
 | Novel application composition | `services/novel/application/capabilities/` | `NovelApplicationServices.ts` |
 | Novel CRUD | `services/novel/coreCrud/` | `novelCoreCrudService.ts` |

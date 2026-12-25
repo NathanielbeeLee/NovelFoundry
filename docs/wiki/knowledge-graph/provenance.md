@@ -20,6 +20,10 @@ AGPL-3.0-only terms that apply to this distribution.
 - Before publishing a new repository or distributing packages, review copied
   code, prompts, images, data, and design assets at file level for attribution
   and license obligations. This review remains incomplete.
+- When the historical upstream updates its `NOTICE` or AGPL-3.0 Section 7
+  attribution terms (such as its 2026-12-23 transition to AGPL-3.0-only with
+  Section 7(b)/(c)/(e) notices), keep root [NOTICE](../../../NOTICE) aligned
+  and verify appropriate legal notices in distributed UI builds.
 
 When the origin or rights for a file are unclear, record that uncertainty and
 resolve it before representing the file as independently owned or relicensable.

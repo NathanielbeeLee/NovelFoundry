@@ -61,6 +61,21 @@ reader-knowledge boundary, or source chapter. A missing payoff should be
 diagnosed from the ledger and context trace before changing retrieval ranking
 or increasing prompt size.
 
+When assembling chapter writing context (`GenerationContextAssembler`),
+retrieval passes `excludeChapterIds` for chapters already included in the
+immediate `recentChapters` window so RAG never spends prompt budget duplicating
+recently injected prose or summaries.
+
+### Zero-table recent author-edit diff injection
+
+`authorEditsDiff.ts` compares the most recent saved chapter prose against its
+latest `NovelSnapshot` baseline without adding database tables. When substantive
+manual author edits exist, it produces a bounded paragraph diff wrapped via
+`trimThenDelimitUntrustedText` (`<author_edits chapter="...">...</author_edits>`)
+and injects it into `ChapterWriteContext.authorEditsNote` as a `chapter_dynamic`
+`author_edits` context block so subsequent chapters honor the author's manual
+corrections to names, times, places, and tone.
+
 ## Hard constraints and reference budgets
 
 Chapter writing, review, and repair must preserve the complete rendered book

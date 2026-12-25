@@ -68,6 +68,12 @@ chapter-list follow-up notice instead of failing the planning step. Keep the gat
 in `services/novel/volume/chapterTitleDiversity.ts`; callers use
 `enforceGeneratedChapterTitleDiversity` rather than throwing on any finding.
 
+During whole-volume beat-chunked generation (`volumeChapterListGeneration.ts`),
+each beat chunk receives `reservedChapterTitles` collected from both earlier
+`preservedBeatBlocks` and newly generated same-round `generatedBlocks` (with
+chapter-order collision hints and `targetChapterStartOrder`), so later beats in
+the same run avoid duplicating titles created in earlier beats.
+
 ## Chapter contract review
 
 Semantic contract review consumes the same parsed scene plan as structural

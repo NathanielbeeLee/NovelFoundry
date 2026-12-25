@@ -14,6 +14,35 @@ an Ollama provider from a custom endpoint URL or send the native `think` field
 through Chat Completions. Support for the control depends on the Ollama version
 and selected model.
 
+For other reasoning-capable providers and protocols:
+
+- **Anthropic-compatible clients** (`AnthropicClient`) forward normalized
+  `modelKwargs` (such as `thinking: { type: "disabled" }`) directly into the
+  request payload rather than dropping provider-specific reasoning controls.
+- **DeepSeek** maps disabled thinking to `reasoning: { effort: "none" }` on
+  OpenAI Responses requests and `thinking: { type: "disabled" }` (without
+  OpenAI-only `reasoning_effort`) on Anthropic-compatible requests.
+- **Gemini thinking-required models** (such as Gemini 2.5 / 3 / 4 reasoning
+  variants) floor disabled-thinking requests to `reasoning_effort: "low"`
+  instead of sending an unsupported disable flag.
+- **Plain connectivity probes** (`testPlainConnection`) keep the compact `16`-token
+  cap for standard models, disable thinking where supported, and grant thinking
+  models extra headroom (`128` tokens, or `256` tokens for thinking-required
+  models) so visible output is not crowded out by internal reasoning tokens.
+- **Route `maxTokens` precedence**: service call sites pass `fallbackMaxTokens`
+  (rather than hardcoding `maxTokens` overrides such as `1600`/`2400`) when they
+  only need a safety floor, so an explicit model-route `maxTokens` setting wins.
+  Chapter writing logs explicit `output_limit` diagnostics when a model stops
+  because of token truncation.
+
+## Prompt-cache and TTFT telemetry
+
+`usageTracking` and `AnthropicClient` extract provider-reported prompt-cache
+counters across OpenAI Chat Completions, OpenAI Responses, DeepSeek, and
+Anthropic (`cachedPromptTokens` and `cacheCreationTokens`) and record
+streaming time-to-first-content-token (`firstContentLatencyMs`) in stream usage
+summaries and director stage metadata without requiring schema migrations.
+
 ## Request lifetime and concurrency
 
 Provider/model limits count active requests through complete stream consumption,

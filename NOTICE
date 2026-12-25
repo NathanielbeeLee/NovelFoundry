@@ -16,12 +16,24 @@ Original copyright notice:
 Copyright 2026 ExplosiveCoderflome and contributors
 
 NovelFoundry is distributed under the GNU Affero General Public License v3.0
-only (AGPL-3.0-only); see LICENSE. The original project's commercial-licensing
-notice is reproduced below for attribution. It does not add a condition to the
-rights granted by the AGPL. Any separate commercial license would need to be
-obtained from the holders of the rights it covers.
+only (AGPL-3.0-only); see LICENSE.
 
-Historical upstream notice (retained for attribution):
+Upstream licensing and Section 7 attribution update (2026-12-23):
+As of upstream commit 85cbd597 (2026-12-23), Biz Novel Studio removed its
+separate commercial-licensing file (COMMERCIAL.md) and distributes under
+AGPL-3.0-only with Additional Terms under AGPL-3.0 Sections 7(b), 7(c), and
+7(e): modified versions must be marked as modified; interactive user interfaces
+and distributions carrying appropriate legal notices must preserve the
+attribution "Based on Biz Novel Studio /
+https://github.com/ExplosiveCoderflome/AI-Novel-Writing-Assistant"; and no
+trademark or endorsement rights are granted. NovelFoundry is an independently
+developed modified distribution based on that historical codebase. Subsequent
+workflow and runtime improvements (including 2026-12-25 thinking-model
+handling, cross-beat chapter title deduplication, and book-analysis resume
+safeguards) were independently implemented in NovelFoundry's own modules rather
+than copied from upstream source files.
+
+Historical upstream notice (retained for earlier inherited code attribution):
 
 This repository uses a dual-license model.
 

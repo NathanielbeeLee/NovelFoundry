@@ -54,6 +54,43 @@ character-mind confidence only when the existing required 0..1 number schema
 accepts the decoded value. Missing confidence, percentages, labels, booleans,
 non-finite values and out-of-range values remain validation failures. Do not
 invent a default confidence or silently discard the affected extraction.
+Artifact extraction also enforces a strict no-fabrication boundary: fields not
+explicitly established in the chapter prose must remain `null` or omitted rather
+than inferred into canonical state.
+
+## Prefix-cache block ordering and Trim-Then-Delimit
+
+Context blocks declare an optional `cacheTier` (`"stable_prefix"` or
+`"chapter_dynamic"`, derived by `classifyContextBlockCacheTier` when omitted).
+Budget selection still ranks blocks by `required` and `priority`, while final
+prompt rendering (`orderContextBlocksForPrefixCache`) places `stable_prefix`
+blocks ahead of `chapter_dynamic` blocks so book-level contracts, world rules,
+and volume constraints form a reusable prompt prefix across consecutive
+chapters.
+
+Untrusted or user-authored excerpts (such as prior prose or manual edit diffs)
+must follow the **Trim-Then-Delimit** invariant (`trimThenDelimitUntrustedText`
+and delimiter-preserving summarization in `contextBudget.ts`): truncate or
+summarize the inner text first, then wrap it in XML delimiters so truncation
+never cuts off a closing tag and leaks untrusted prose into instruction scope.
+
+## Tiered acceptance review and Span-Edit patch repair
+
+- **Tiered acceptance review**: automatic chapter acceptance supports
+  `reviewTier: "light" | "deep"` (defaulting to `light` unless `full` audit
+  mode or an explicit `deep` tier is requested). `light` mode focuses on
+  blocking continuity, obligation, and severe prose issues and trims
+  `historical_issues` noise; `deep` mode runs full structural, pacing, and
+  prose depth review. `reviewTier` participates in the prepared cache identity
+  (`ACCEPTANCE_RESULT_POLICY_VERSION = "v3"`) so light and deep assessments
+  never collide in cache.
+- **Paragraph Span-Edit patch protocol**: `chapterPatchRepairPrompt` annotates
+  submitted chapter prose with transient paragraph markers (`⟦P01⟧`, `⟦P02⟧`,
+  ...) and prefers compact paragraph-level `spanEdits` (`replace`, `delete`,
+  `insert_after`, applied in descending paragraph order while stripping any
+  echoed `⟦Pnn⟧` markers and validating bounds safely). Legacy exact-quote
+  `patches` (`targetExcerpt`) remain supported as a compatible fallback inside
+  `applyChapterPatchRepairPlan`.
 
 Foreshadowing state accepts explicit `foreshadowTitle`, `name` or `label` when
 `title` is absent or blank. A valid canonical title takes precedence; a
