@@ -4,6 +4,9 @@ const assert = require("node:assert/strict");
 const {
   GenerationDecisionEngine,
 } = require("../dist/services/novel/production/GenerationDecisionEngine.js");
+const {
+  buildReplanDecision,
+} = require("../dist/services/planner/replanDecision.js");
 
 function createSnapshot(overrides = {}) {
   return {
@@ -110,32 +113,54 @@ test("GenerationDecisionEngine keeps writing when pending proposals belong to a 
   assert.equal(action, "write_chapter");
 });
 
-test("GenerationDecisionEngine escalates overdue payoff pressure to replan", () => {
+test("GenerationDecisionEngine advances overdue payoffs without triggering global stop_for_replan", () => {
   const engine = new GenerationDecisionEngine();
-  const action = engine.decideNextAction({
-    snapshot: createSnapshot({
-      narrative: {
-        overduePayoffs: [{
-          id: "payoff-1",
-          ledgerKey: "payoff-1",
-          title: "first counterattack",
-          summary: "still not paid off",
-          scopeType: "chapter",
-          currentStatus: "overdue",
-          targetStartChapterOrder: 4,
-          targetEndChapterOrder: 5,
-          firstSeenChapterOrder: 2,
-          lastTouchedChapterOrder: 4,
-          lastTouchedChapterId: "chapter-4",
-          setupChapterId: "chapter-2",
-          payoffChapterId: null,
-          statusReason: "reader payoff overdue",
-          confidence: 0.9,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        }],
-      },
-    }),
+  const overduePayoffs = Array.from({ length: 50 }, (_, index) => ({
+    id: `payoff-${index + 1}`,
+    ledgerKey: `payoff-${index + 1}`,
+    title: `overdue thread ${index + 1}`,
+    summary: "still not paid off",
+    scopeType: "chapter",
+    currentStatus: "overdue",
+    targetStartChapterOrder: 4,
+    targetEndChapterOrder: 5,
+    firstSeenChapterOrder: 2,
+    lastTouchedChapterOrder: 4,
+    lastTouchedChapterId: "chapter-4",
+    setupChapterId: "chapter-2",
+    payoffChapterId: null,
+    statusReason: "reader payoff overdue",
+    confidence: 0.9,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  }));
+  const snapshot = createSnapshot({
+    narrative: { overduePayoffs },
   });
-  assert.equal(action, "replan");
+  const action = engine.decideNextAction({ snapshot });
+  assert.equal(action, "advance_payoff");
+
+  const replan = buildReplanDecision({
+    chapterOrder: 5,
+    nextAction: action,
+    snapshot,
+    ledgerSummary: {
+      totalCount: 50,
+      pendingCount: 0,
+      urgentCount: 0,
+      overdueCount: 50,
+      paidOffCount: 0,
+      failedCount: 0,
+      updatedAt: new Date().toISOString(),
+    },
+  });
+  assert.equal(replan.recommended, false);
+  assert.equal(replan.action, "continue_with_warning");
+  assert.notEqual(replan.action, "stop_for_replan");
+
+  const stageReviewAction = engine.decideNextAction({
+    snapshot,
+    policy: { advanceMode: "stage_review" },
+  });
+  assert.equal(stageReviewAction, "hold_for_review");
 });

@@ -34,6 +34,22 @@ function takeTop<T>(items: T[], limit: number): T[] {
   return items.slice(0, Math.max(0, limit));
 }
 
+export function dedupePayoffsByIdentity(payoffs: CanonicalPayoffState[]): CanonicalPayoffState[] {
+  const seen = new Set<string>();
+  const unique: CanonicalPayoffState[] = [];
+  for (const payoff of payoffs) {
+    const key = payoff.ledgerKey?.trim()
+      || payoff.id?.trim()
+      || normalizeForBoundaryMatch(payoff.title);
+    if (!key || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    unique.push(payoff);
+  }
+  return unique;
+}
+
 function normalizeForBoundaryMatch(value: string | null | undefined): string {
   return (value ?? "").trim().toLowerCase();
 }
@@ -90,11 +106,12 @@ export function buildChapterPayoffDirectives(
   protectedSecrets: string[],
 ): ChapterPayoffDirective[] {
   const chapterOrder = snapshot.narrative.currentChapterOrder ?? 0;
-  return takeTop([
+  const uniquePayoffs = dedupePayoffsByIdentity([
     ...snapshot.narrative.overduePayoffs,
     ...snapshot.narrative.urgentPayoffs,
     ...snapshot.narrative.pendingPayoffs,
-  ], 5).map((payoff) => buildPayoffDirective(payoff, chapterOrder, protectedSecrets));
+  ]);
+  return takeTop(uniquePayoffs, 5).map((payoff) => buildPayoffDirective(payoff, chapterOrder, protectedSecrets));
 }
 
 function buildChapterStateGoal(
@@ -106,7 +123,13 @@ function buildChapterStateGoal(
   ) {
     return null;
   }
-  const protectedSecrets = takeTop(snapshot.narrative.hiddenKnowledge, 4);
+  const allHiddenKnowledge = snapshot.narrative.hiddenKnowledge ?? [];
+  const protectedSecrets = takeTop(allHiddenKnowledge, 4);
+  const uniquePayoffs = dedupePayoffsByIdentity([
+    ...snapshot.narrative.overduePayoffs,
+    ...snapshot.narrative.urgentPayoffs,
+    ...snapshot.narrative.pendingPayoffs,
+  ]);
   return {
     chapterId: snapshot.narrative.currentChapterId,
     chapterOrder: snapshot.narrative.currentChapterOrder,
@@ -116,15 +139,8 @@ function buildChapterStateGoal(
       snapshot.characters.flatMap((item) => item.relationStageLabels.map((label) => `${item.name}: ${label}`)),
       3,
     ),
-    targetPayoffs: takeTop(
-      [
-        ...snapshot.narrative.overduePayoffs.map((item) => item.title),
-        ...snapshot.narrative.urgentPayoffs.map((item) => item.title),
-        ...snapshot.narrative.pendingPayoffs.map((item) => item.title),
-      ],
-      3,
-    ),
-    targetPayoffDirectives: buildChapterPayoffDirectives(snapshot, protectedSecrets),
+    targetPayoffs: takeTop(uniquePayoffs.map((item) => item.title), 3),
+    targetPayoffDirectives: buildChapterPayoffDirectives(snapshot, allHiddenKnowledge),
     protectedSecrets,
   };
 }
@@ -144,17 +160,18 @@ export class ContextAssemblyService {
       openAuditIssueCount: input.openAuditIssueCount,
       hasRepairableDraft: input.hasRepairableDraft,
     });
+    const uniquePayoffs = dedupePayoffsByIdentity([
+      ...snapshot.narrative.overduePayoffs,
+      ...snapshot.narrative.urgentPayoffs,
+      ...snapshot.narrative.pendingPayoffs,
+    ]);
     return {
       snapshot,
       nextAction,
       chapterStateGoal: buildChapterStateGoal(snapshot),
       localCharacters: takeTop(snapshot.characters, 6),
       localConflicts: takeTop(snapshot.narrative.openConflicts, 4),
-      localPayoffs: takeTop([
-        ...snapshot.narrative.overduePayoffs,
-        ...snapshot.narrative.urgentPayoffs,
-        ...snapshot.narrative.pendingPayoffs,
-      ], 6),
+      localPayoffs: takeTop(uniquePayoffs, 6),
       recentTimeline: takeTop(snapshot.timeline, 4),
       protectedSecrets: takeTop(snapshot.narrative.hiddenKnowledge, 4),
     };

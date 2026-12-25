@@ -79,3 +79,20 @@ test("chapter payoff directives forbid protected reveals instead of advancing th
   assert.equal(directives[0].operation, "forbid");
   assert.equal(directives[0].forbiddenReveal, "收件人其实是主角自己");
 });
+
+test("chapter payoff directives deduplicate overlapping overdue/urgent/pending payoffs by ledgerKey", () => {
+  const k1 = createPayoff({ ledgerKey: "k1", title: "玉佩身世", currentStatus: "overdue" });
+  const k2 = createPayoff({ ledgerKey: "k2", title: "渡口暗桩", currentStatus: "pending_payoff" });
+  const k3 = createPayoff({ ledgerKey: "k3", title: "师父旧伤", currentStatus: "hinted" });
+  const k4 = createPayoff({ ledgerKey: "k4", title: "青铜钥匙", currentStatus: "setup" });
+  const k5 = createPayoff({ ledgerKey: "k5", title: "密信火漆", currentStatus: "setup" });
+  const directives = buildChapterPayoffDirectives({
+    narrative: {
+      currentChapterOrder: 10,
+      overduePayoffs: [k1],
+      urgentPayoffs: [k1, k2],
+      pendingPayoffs: [k1, k2, k3, k4, k5],
+    },
+  }, []);
+  assert.deepEqual(directives.map((d) => d.ledgerKey), ["k1", "k2", "k3", "k4", "k5"]);
+});
