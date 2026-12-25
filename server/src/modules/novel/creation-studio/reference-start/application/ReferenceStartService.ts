@@ -77,7 +77,10 @@ export class ReferenceStartService {
     const state = seed.referenceStart;
     if (!state) return undefined;
     return {
-      sourceTitle: state.sourceTitle, status: state.status, mechanisms: state.status === "ready" ? state.mechanisms : [],
+      sourceTitle: state.sourceTitle,
+      status: state.status,
+      mechanisms: state.status === "ready" ? state.mechanisms : [],
+      craftBlueprint: state.status === "ready" ? state.craftBlueprint ?? null : null,
       intentVersionId: state.status === "ready" ? state.approvedIntentVersionId ?? null : null,
       briefHash: state.status === "ready" ? state.approvedBriefHash ?? null : null,
       canRetry: !this.active.has(taskId) && !this.confirming.has(taskId) && state.status !== "ready",
@@ -164,7 +167,13 @@ export class ReferenceStartService {
         }),
         abstract: async (snapshot, retry) => (await runStructuredPrompt({
           asset: referenceAbstractPrompt,
-          promptInput: { sections: snapshot.sections, instruction: request.instruction ?? "请推荐适合新手的原创长篇方向。", retry },
+          promptInput: {
+            sections: snapshot.sections,
+            instruction: request.instruction ?? "请推荐适合新手的原创长篇方向。",
+            retry,
+            coversOpeningChapters: snapshot.coverage?.coversOpeningChapters !== false,
+            analyzedChapterRange: snapshot.coverage?.analyzedChapterRange ?? "全本",
+          },
           options: { ...options, itemKey: "reference_abstract" },
         })).output,
         generate: async (abstract) => (await runStructuredPrompt({
@@ -178,13 +187,17 @@ export class ReferenceStartService {
           options: { ...options, temperature: 0.1, itemKey: "reference_originality_review" },
         })).output.decision === "pass",
       });
-      const { brief, abstract } = result;
+      const { brief, abstract, craftBlueprint } = result;
       const foundation = await novelCreateResourceRecommendationService.resolveRequired({
         title: brief.interpretation.directions[0].title,
         description: brief.originalIdea, bookSellingPoint: brief.interpretation.directions[0].coreExperience,
         styleTone: brief.interpretation.directions[0].styleKeywords.join("、"), writingMode: "original", projectMode: "auto_pipeline",
       });
-      const interpretation = { ...brief.interpretation, productionFoundation: foundation.recommendation };
+      const interpretation = {
+        ...brief.interpretation,
+        productionFoundation: foundation.recommendation,
+        referenceCraftBlueprint: craftBlueprint,
+      };
       await prisma.$transaction(async (tx) => {
         const { row, seed, reference } = await lockReferenceTask(tx, taskId);
         if (row.novelId || row.status === "cancelled" || row.cancelRequestedAt || reference.attemptId !== attemptId) throw new AppError("生成结果已失效。", 409);
@@ -201,6 +214,7 @@ export class ReferenceStartService {
         seed.currentIntentVersionId = intent.id;
         reference.status = "ready";
         reference.mechanisms = abstract.mechanisms;
+        reference.craftBlueprint = craftBlueprint;
         reference.approvedIntentVersionId = intent.id;
         reference.approvedBriefHash = approvedBriefFingerprint(brief.originalIdea, interpretation);
         await tx.novelWorkflowTask.update({ where: { id: taskId }, data: {

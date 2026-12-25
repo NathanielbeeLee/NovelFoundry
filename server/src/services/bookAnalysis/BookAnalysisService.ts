@@ -1,6 +1,8 @@
 import type {
   BookAnalysis,
   BookAnalysisDetail,
+  BookAnalysisPreflightRequest,
+  BookAnalysisPreflightResult,
   BookAnalysisPublishResult,
   BookAnalysisSectionKey,
   BookAnalysisStatus,
@@ -8,6 +10,7 @@ import type {
 import type { LLMProvider } from "@novelfoundry/shared/types/llm";
 import { BookAnalysisCommandService } from "./application/BookAnalysisCommandService";
 import { BookAnalysisQueryService } from "./application/BookAnalysisQueryService";
+import { bookAnalysisPreflightService } from "./preflight/bookAnalysisPreflightService";
 
 class BookAnalysisServiceFacade {
   private readonly queryService = new BookAnalysisQueryService();
@@ -43,6 +46,10 @@ class BookAnalysisServiceFacade {
 
   getAnalysisById(analysisId: string): Promise<BookAnalysisDetail | null> {
     return this.queryService.getAnalysisById(analysisId);
+  }
+
+  preflightAnalysis(input: BookAnalysisPreflightRequest): Promise<BookAnalysisPreflightResult> {
+    return bookAnalysisPreflightService.inspect(input);
   }
 
   createAnalysis(input: {

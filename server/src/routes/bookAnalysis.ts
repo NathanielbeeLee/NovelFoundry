@@ -58,6 +58,16 @@ const createSchema = z.object({
   enabledSectionKeys: z.array(sectionKeySchema).min(1).optional(),
 });
 
+const preflightSchema = z.object({
+  documentId: z.string().trim().min(1),
+  versionId: z.string().trim().optional(),
+  provider: providerSchema.optional(),
+  model: z.string().trim().optional(),
+  maxTokens: z.number().int().min(256).max(32768).optional(),
+  sourceRange: sourceRangeSchema.nullable().optional(),
+  enabledSectionKeys: z.array(sectionKeySchema).min(1).optional(),
+});
+
 const publishSchema = z.object({
   novelId: z.string().trim().min(1),
 });
@@ -114,6 +124,20 @@ router.get("/", validate({ query: listQuerySchema }), async (req, res, next) => 
       success: true,
       data,
       message: "Book analyses loaded.",
+    } satisfies ApiResponse<typeof data>);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/preflight", validate({ body: preflightSchema }), async (req, res, next) => {
+  try {
+    const body = req.body as z.infer<typeof preflightSchema>;
+    const data = await bookAnalysisService.preflightAnalysis(body);
+    res.status(200).json({
+      success: true,
+      data,
+      message: "Book analysis preflight estimated.",
     } satisfies ApiResponse<typeof data>);
   } catch (error) {
     next(error);

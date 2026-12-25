@@ -5,9 +5,29 @@ import type { ReferenceMechanisms, OriginalReferenceBrief } from "../../../modul
 import type { WritingPlatformPreference } from "@novelfoundry/shared/types/writingPlatform";
 import { creationIntentSchema, directionSchema, validateInterpretation } from "./creationIntent.prompts";
 
+const craftMetricStringSchema = z.string().trim().min(1).max(120);
+const craftMetricNumberOrUnknownSchema = z.union([
+  z.literal("unknown"),
+  z.number().int().min(1).max(30),
+]);
+
+const craftBlueprintSchema = z.object({
+  opening: z.object({
+    hookPattern: craftMetricStringSchema.default("unknown"),
+    firstRewardByChapter: craftMetricNumberOrUnknownSchema.default("unknown"),
+  }).strict(),
+  rhythm: z.object({
+    chapter10RewardCount: craftMetricNumberOrUnknownSchema.default("unknown"),
+    chapter30MajorReversalCount: craftMetricNumberOrUnknownSchema.default("unknown"),
+    escalationCadence: craftMetricStringSchema.default("unknown"),
+    endingHookPattern: craftMetricStringSchema.default("unknown"),
+  }).strict(),
+}).strict();
+
 const mechanismsSchema = z.object({
   mechanisms: z.array(z.string().min(8).max(500)).min(2).max(6),
   creativeConstraints: z.string().min(5).max(2000),
+  craftBlueprint: craftBlueprintSchema.optional(),
 }).strict();
 const referenceDirectionSchema = directionSchema.extend({
   referenceDesign: z.object({
@@ -44,6 +64,8 @@ export const referenceAbstractPrompt: PromptAsset<{
   sections: Array<{ key: string; content: string }>;
   instruction: string;
   retry: boolean;
+  coversOpeningChapters?: boolean;
+  analyzedChapterRange?: string;
 }, z.output<typeof mechanismsSchema>, ReferenceMechanisms> = {
   ...governance, id: "creation.reference.abstract", taskType: "planner", outputSchema: mechanismsSchema,
   render: (input) => [
@@ -52,10 +74,19 @@ export const referenceAbstractPrompt: PromptAsset<{
       "只提炼冲突如何升级、情绪回报如何安排、人物功能如何支撑冲突、叙述如何吸引阅读。",
       "严禁输出原作专名、人物身份关系组合、独特世界规则、具体情节或原作事件序列；不能把换名的人物、设定、剧情当抽象机制。",
       "creativeConstraints 是用户希望创作的新作品偏好，也必须去除原作身份、情节和专名；用户请求沿用原作事实时，将其转为同等阅读体验的原创要求。",
-      "mechanisms 必须是适用于多部不同故事的机制。输出严格 JSON。",
+      "mechanisms 必须是适用于多部不同故事的机制。",
+      "可额外输出 craftBlueprint（纯抽象工艺节奏蓝图）：opening.hookPattern、opening.firstRewardByChapter、rhythm.chapter10RewardCount、rhythm.chapter30MajorReversalCount、rhythm.escalationCadence、rhythm.endingHookPattern；不得包含原作专名或情节；如果当前分析范围未覆盖第 1-30 章或缺少依据，必须输出 \"unknown\"，严禁编造前 3/10/30 章结论。",
+      "输出严格 JSON。",
       input.retry ? "前一轮未通过独立性审查：重新提炼更抽象、能跨题材迁移的机制。" : "",
     ].filter(Boolean).join("\n")),
-    new HumanMessage(JSON.stringify({ referenceSections: input.sections, userPreference: input.instruction })),
+    new HumanMessage(JSON.stringify({
+      referenceSections: input.sections,
+      userPreference: input.instruction,
+      analyzedRange: {
+        coversOpeningChapters: input.coversOpeningChapters !== false,
+        analyzedChapterRange: input.analyzedChapterRange ?? "全本",
+      },
+    })),
   ],
 };
 

@@ -460,7 +460,7 @@ export class CreationStudioService {
         });
       const result = await this.directorService.confirmCandidate({
         workflowTaskId: seed.referenceStart?.productionTaskId,
-        ...buildOriginalDirectorContext(seed.idea, direction),
+        ...buildOriginalDirectorContext(seed.idea, direction, interpretation?.referenceCraftBlueprint),
         candidate: toDirectorCandidate(direction, input.targetWordCount, input.writingPlatform),
         estimatedChapterCount: targetChapterCount(input.targetWordCount),
         defaultChapterLength: 2500,

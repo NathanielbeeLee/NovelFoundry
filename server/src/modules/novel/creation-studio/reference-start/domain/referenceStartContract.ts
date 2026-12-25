@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import type { CreationIntentInterpretation, CreationStudioConfirmRequest, ReferenceStartRequest } from "@novelfoundry/shared/types/creationStudio";
+import type {
+  CreationIntentInterpretation,
+  CreationStudioConfirmRequest,
+  ReferenceCraftBlueprint,
+  ReferenceStartRequest,
+} from "@novelfoundry/shared/types/creationStudio";
+import type { RawReferenceCraftBlueprintInput } from "./referenceCraftGuard";
 
 export interface ReferenceSourceSnapshot {
   analysisId: string;
@@ -7,11 +13,17 @@ export interface ReferenceSourceSnapshot {
   documentVersionId: string;
   fingerprint: string;
   sections: Array<{ key: string; content: string }>;
+  coverage?: {
+    coversOpeningChapters: boolean;
+    analyzedChapterRange: string;
+  };
+  knownEntityNames?: string[];
 }
 
 export interface ReferenceMechanisms {
   mechanisms: string[];
   creativeConstraints: string;
+  craftBlueprint?: RawReferenceCraftBlueprintInput | ReferenceCraftBlueprint;
 }
 
 export interface OriginalReferenceBrief {
@@ -28,6 +40,7 @@ export interface ReferenceStartState {
   attemptId: string;
   status: "extracting" | "generating" | "reviewing" | "ready" | "failed";
   mechanisms: string[];
+  craftBlueprint?: ReferenceCraftBlueprint;
   approvedBriefHash?: string;
   approvedIntentVersionId?: string;
   productionTaskId?: string;

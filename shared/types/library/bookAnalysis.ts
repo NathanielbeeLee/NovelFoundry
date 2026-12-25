@@ -289,3 +289,48 @@ export interface BookAnalysisResumeWithBudgetInput {
 export interface BookAnalysisSectionOptimizePreview {
   optimizedDraft: string;
 }
+
+export interface BookAnalysisPreflightEstimate {
+  scopeChars: number;
+  leafCharCap: number;
+  leafCount: number;
+  estimatedRollupDepth: number;
+  estimatedRollupCalls: number;
+  estimatedSectionCalls: number;
+  estimatedTotalCalls: number;
+  estimatedTotalTokens: number;
+  recommendedBudgetTokens: number;
+  coversOpeningChapters: boolean;
+}
+
+export interface BookAnalysisPreflightPreset {
+  id: "golden_opening" | "standard_full" | "complete_full";
+  label: string;
+  description: string;
+  recommended: boolean;
+  sourceRange: { startChapterIndex: number; endChapterIndex: number } | null;
+  enabledSectionKeys: BookAnalysisSectionKey[];
+  estimate: BookAnalysisPreflightEstimate;
+}
+
+export interface BookAnalysisPreflightRequest {
+  documentId: string;
+  versionId?: string;
+  provider?: LLMProvider;
+  model?: string;
+  maxTokens?: number;
+  sourceRange?: { startChapterIndex: number; endChapterIndex: number } | null;
+  enabledSectionKeys?: BookAnalysisSectionKey[];
+}
+
+export interface BookAnalysisPreflightResult {
+  documentId: string;
+  documentVersionId: string;
+  documentTitle: string;
+  totalChars: number;
+  detectedChapterCount: number;
+  chapterDetectionMode: "cached" | "rule" | "none";
+  recommendedPresetId: BookAnalysisPreflightPreset["id"];
+  presets: BookAnalysisPreflightPreset[];
+  selectedEstimate: BookAnalysisPreflightEstimate;
+}

@@ -26,6 +26,27 @@ export interface CreationDirection {
   };
 }
 
+export type ReferenceBlueprintMetric<T = string> = T | "unknown";
+
+export interface ReferenceCraftBlueprint {
+  schemaVersion: 1;
+  kind: "reference_craft";
+  opening: {
+    hookPattern: ReferenceBlueprintMetric<string>;
+    firstRewardByChapter: ReferenceBlueprintMetric<number>;
+  };
+  rhythm: {
+    chapter10RewardCount: ReferenceBlueprintMetric<number>;
+    chapter30MajorReversalCount: ReferenceBlueprintMetric<number>;
+    escalationCadence: ReferenceBlueprintMetric<string>;
+    endingHookPattern: ReferenceBlueprintMetric<string>;
+  };
+  coverage: {
+    coversOpeningChapters: boolean;
+    analyzedChapterRange: string;
+  };
+}
+
 export interface CreationIntentInterpretation {
   understanding: string;
   recommendedNarrativeForm: NarrativeForm;
@@ -36,6 +57,7 @@ export interface CreationIntentInterpretation {
   writingPlatformConfidence: number;
   writingPlatformReason: string;
   productionFoundation?: NovelCreateResourceRecommendation;
+  referenceCraftBlueprint?: ReferenceCraftBlueprint;
   directions: [CreationDirection, CreationDirection];
 }
 
@@ -217,6 +239,7 @@ export interface ReferenceStartProjection {
   sourceTitle: string;
   status: "extracting" | "generating" | "reviewing" | "ready" | "failed";
   mechanisms: string[];
+  craftBlueprint?: ReferenceCraftBlueprint | null;
   intentVersionId: string | null;
   briefHash: string | null;
   canRetry: boolean;
