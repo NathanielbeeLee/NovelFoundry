@@ -16,7 +16,6 @@ import { WorldContextGateway } from "../worldContext/WorldContextGateway";
 import { characterDynamicsQueryService } from "../dynamics/CharacterDynamicsQueryService";
 import { characterResourceLedgerService } from "../characterResource/CharacterResourceLedgerService";
 import { payoffLedgerSyncService } from "../../payoff/PayoffLedgerSyncService";
-import { buildSyntheticPayoffIssues } from "../../payoff/payoffLedgerShared";
 import {
   buildRuntimeLedgerFromCanonical,
   buildRuntimeOpenConflictsFromCanonical,
@@ -27,7 +26,6 @@ import type { ChapterRuntimeRequestInput } from "./chapterRuntimeSchema";
 import {
   buildPreviousChaptersSummary,
 } from "./runtimeContextBlocks";
-import { buildStoryModePromptBlock, normalizeStoryModeOutput } from "../../storyMode/storyModeProfile";
 import { mapRowToPlan } from "../storyMacro/storyMacroPlanPersistence";
 import {
   buildBookContractContext,
@@ -45,9 +43,7 @@ import { fetchNovelContextRow } from "./context/novelContextLoader";
 import { hasNonBlankChapterAfter } from "../../state/infrastructure/TrustedSnapshotSelector";
 import {
   buildRuntimeCharacterHardFactsList,
-  parseCharacterProhibitionsJson,
 } from "../characters/characterHardFacts";
-import { characterImportanceRank } from "../characters/characterImportance";
 import { NovelVolumeService } from "../volume/NovelVolumeService";
 import {
   assertPageContractSynchronized,
@@ -60,7 +56,12 @@ import {
   buildBlockingPendingReviewProposalWhere,
   loadPendingCharacterHardFactReviews,
 } from "./context/pendingReviewContext";
-import { buildSyntheticCharacterResourceIssues } from "./context/syntheticCharacterResourceIssues";
+import {
+  buildProductionFoundationPrompt,
+  mapRuntimeCharacterMindStates,
+  mapRuntimeCharacterRoster,
+  mapRuntimeOpenAuditIssues,
+} from "./context/runtimeContextMapping";
 import {
   buildRuntimeVolumeWindowSeed,
   resolveActiveMilestonePayoffs,
@@ -385,79 +386,19 @@ export class GenerationContextAssembler {
       }),
     });
     const macroConstraints = buildMacroConstraintContext(storyMacroPlan);
-    const productionFoundationPrompt = [
-      novel.genre?.name ? `题材基底：${novel.genre.name}` : "",
-      novel.genre?.description ? `题材定位：${novel.genre.description}` : "",
-      novel.genre?.template ? `题材使用倾向：${novel.genre.template}` : "",
-      buildStoryModePromptBlock({
-        primary: novel.primaryStoryMode ? normalizeStoryModeOutput(novel.primaryStoryMode) : null,
-        secondary: novel.secondaryStoryMode ? normalizeStoryModeOutput(novel.secondaryStoryMode) : null,
-      }),
-    ].filter(Boolean).join("\n\n");
+    const productionFoundationPrompt = buildProductionFoundationPrompt(novel);
     const mappedPlan = mapRuntimePlan(ensuredPlan);
     const mappedStateSnapshot = buildRuntimeStateSnapshotFromCanonical(canonicalState);
-    const canonicalCharacterMap = new Map(
-      canonicalState.characters.map((item) => [item.characterId, item]),
-    );
-    const mappedCharacterRoster = novel.characters.map((item) => {
-      const canonicalCharacter = canonicalCharacterMap.get(item.id);
-      return {
-        id: item.id,
-        name: item.name,
-        role: item.role,
-        importanceTier: item.importanceTier as "lead" | "major" | "named" | "extra",
-        personality: item.personality ?? null,
-        background: item.background ?? null,
-        development: item.development ?? null,
-        identityLabel: item.identityLabel ?? null,
-        factionLabel: item.factionLabel ?? null,
-        stanceLabel: item.stanceLabel ?? null,
-        powerLevel: item.powerLevel ?? null,
-        realm: item.realm ?? null,
-        currentLocation: item.currentLocation ?? null,
-        availability: item.availability ?? null,
-        prohibitions: parseCharacterProhibitionsJson(item.prohibitionsJson),
-        currentState: canonicalCharacter?.currentState
-          ?? (!hasLaterWrittenChapters ? item.currentState : null)
-          ?? null,
-        currentGoal: canonicalCharacter?.currentGoal
-          ?? (!hasLaterWrittenChapters ? item.currentGoal : null)
-          ?? null,
-        appearance: item.appearance ?? null,
-        physique: item.physique ?? null,
-        attireStyle: item.attireStyle ?? null,
-        signatureDetail: item.signatureDetail ?? null,
-        voiceTexture: item.voiceTexture ?? null,
-        presenceImpression: item.presenceImpression ?? null,
-      };
-    }).sort((left, right) => characterImportanceRank(left.importanceTier) - characterImportanceRank(right.importanceTier));
+    const mappedCharacterRoster = mapRuntimeCharacterRoster({
+      novelCharacters: novel.characters,
+      canonicalState,
+      hasLaterWrittenChapters,
+    });
     const mappedCharacterHardFacts = buildRuntimeCharacterHardFactsList(
       mappedCharacterRoster,
       pendingCharacterHardFactReviews,
     );
-    const parseMindItems = (raw: string) => {
-      try {
-        const parsed = JSON.parse(raw);
-        return Array.isArray(parsed) ? parsed.map((item) => String(item).trim()).filter(Boolean).slice(0, 4) : [];
-      } catch {
-        return [];
-      }
-    };
-    const characterMindStates = characterMindRows.map((item) => ({
-      characterId: item.characterId,
-      currentInterpretation: item.currentInterpretation,
-      privateIntent: item.privateIntent,
-      activePlan: item.activePlan,
-      emotionalStance: item.emotionalStance,
-      actionTendency: item.actionTendency,
-      decisionTrigger: item.decisionTrigger,
-      beliefs: parseMindItems(item.beliefsJson),
-      misbeliefs: parseMindItems(item.misbeliefsJson),
-      evidence: parseMindItems(item.evidenceJson),
-      confidence: item.confidence,
-      sourceChapterId: item.sourceChapterId,
-      sourceChapterOrder: item.sourceChapter?.order ?? null,
-    }));
+    const characterMindStates = mapRuntimeCharacterMindStates(characterMindRows);
     const characterDialogueGuidances = characterDialogueRows.map((item) => ({
       influenceId: item.id,
       characterId: item.characterId,
@@ -480,34 +421,14 @@ export class GenerationContextAssembler {
       createdAt: item.createdAt.toISOString(),
       updatedAt: item.updatedAt.toISOString(),
     }));
-    const mappedOpenAuditIssues = openAuditIssues.map((item) => ({
-      id: item.id,
-      reportId: item.reportId,
-      auditType: item.auditType as GenerationContextPackage["openAuditIssues"][number]["auditType"],
-      severity: item.severity as GenerationContextPackage["openAuditIssues"][number]["severity"],
-      code: item.code,
-      description: item.description,
-      evidence: item.evidence,
-      fixSuggestion: item.fixSuggestion,
-      status: item.status as GenerationContextPackage["openAuditIssues"][number]["status"],
-      createdAt: item.createdAt.toISOString(),
-      updatedAt: item.updatedAt.toISOString(),
-    })).concat(
-      buildSyntheticPayoffIssues(payoffLedger.items, chapter.order).map((issue) => ({
-        id: `payoff-ledger:${issue.ledgerKey}:${issue.code}`,
-        reportId: `payoff-ledger:${novelId}:${chapterId}`,
-        auditType: "plot" as const,
-        severity: issue.severity,
-        code: issue.code,
-        description: issue.description,
-        evidence: issue.evidence,
-        fixSuggestion: issue.fixSuggestion,
-        status: "open" as const,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      })),
-      buildSyntheticCharacterResourceIssues(characterResourceContext, { novelId, chapterId }),
-    );
+    const mappedOpenAuditIssues = mapRuntimeOpenAuditIssues({
+      openAuditIssues,
+      payoffLedgerItems: payoffLedger.items,
+      characterResourceContext,
+      novelId,
+      chapterId,
+      chapterOrder: chapter.order,
+    });
     const runtimeContinuation = {
       enabled: continuationPack.enabled,
       sourceType: continuationPack.sourceType,
@@ -607,6 +528,7 @@ export class GenerationContextAssembler {
       productionFoundationPrompt,
       macroConstraints,
       volumeWindow,
+      povCharacterId: request.povCharacterId ?? null,
       contextPackage: {
         ...sharedFields,
         ragContext: "",

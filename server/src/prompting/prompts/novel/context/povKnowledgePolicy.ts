@@ -1,0 +1,301 @@
+import type { ChapterWriteContext } from "@novelfoundry/shared/types/chapterRuntime";
+import { compactText, takeUnique } from "../chapterLayeredContextShared";
+
+export interface WriterPovScope {
+  mode: "limited" | "ensemble" | "omniscient";
+  povCharacterId: string | null;
+  povCharacterName: string | null;
+}
+
+export interface PovScopedSecretEntry {
+  holderCharacterId?: string | null;
+  holderCharacterName?: string | null;
+  fact: string;
+  status?: string;
+}
+
+const UNKNOWN_BOUNDARY_SUFFIX_PATTERN = /\s*【信息边界】[^\n]*?(?:未知\/不应超前知情：[^\n]*)?/g;
+
+function normalizeMatch(value: string | null | undefined): string {
+  return compactText(value).toLowerCase();
+}
+
+export function resolveWriterPovScope(
+  writeContext: Pick<
+    ChapterWriteContext,
+    "bookContract" | "participants" | "plannedCast" | "povCharacterId"
+  >,
+): WriterPovScope {
+  const rawPov = normalizeMatch(writeContext.bookContract?.narrativePov);
+  if (rawPov === "omniscient" || rawPov === "third_omniscient") {
+    return { mode: "omniscient", povCharacterId: null, povCharacterName: null };
+  }
+
+  const allCharacters = new Map<string, { id: string; name: string; role?: string; importanceTier?: string }>();
+  for (const participant of writeContext.participants ?? []) {
+    allCharacters.set(participant.id, participant);
+  }
+  for (const planned of writeContext.plannedCast?.characters ?? []) {
+    if (!allCharacters.has(planned.id)) {
+      allCharacters.set(planned.id, { id: planned.id, name: planned.name });
+    }
+  }
+
+  if (writeContext.povCharacterId?.trim()) {
+    const matched = allCharacters.get(writeContext.povCharacterId.trim());
+    return {
+      mode: "limited",
+      povCharacterId: writeContext.povCharacterId.trim(),
+      povCharacterName: matched?.name ?? null,
+    };
+  }
+
+  const plannedChars = writeContext.plannedCast?.characters ?? [];
+  if (plannedChars.length === 1) {
+    return {
+      mode: "limited",
+      povCharacterId: plannedChars[0].id,
+      povCharacterName: plannedChars[0].name,
+    };
+  }
+  if (rawPov === "first_person" || rawPov === "first" || rawPov === "third_limited") {
+    const pool = plannedChars.length > 0 ? plannedChars : (writeContext.participants ?? []);
+    if (pool.length > 0) {
+      const lead = pool.find((item) => {
+        const meta = allCharacters.get(item.id);
+        return meta?.role === "主角" || meta?.importanceTier === "lead";
+      }) ?? pool[0];
+      return {
+        mode: "limited",
+        povCharacterId: lead.id,
+        povCharacterName: lead.name,
+      };
+    }
+  }
+
+  if (plannedChars.length > 1) {
+    // Multi-character ensemble chapters without an explicit single POV keep each planned
+    // participant's attributed knowledge while still enforcing withheld-secret guards.
+    return { mode: "ensemble", povCharacterId: null, povCharacterName: null };
+  }
+
+  const participants = writeContext.participants ?? [];
+  if (participants.length === 1) {
+    return {
+      mode: "limited",
+      povCharacterId: participants[0].id,
+      povCharacterName: participants[0].name,
+    };
+  }
+
+  return { mode: "ensemble", povCharacterId: null, povCharacterName: null };
+}
+
+export function collectWithheldSecretsForPov(input: {
+  povScope: WriterPovScope;
+  protectedSecrets?: string[];
+  scopedSecrets?: PovScopedSecretEntry[];
+}): {
+  withheldSecrets: string[];
+  povKnownSecrets: string[];
+} {
+  const povId = input.povScope.povCharacterId;
+  const scoped = input.scopedSecrets ?? [];
+  const povKnownSet = new Set<string>();
+  const povKnownSecrets: string[] = [];
+
+  if (povId) {
+    for (const entry of scoped) {
+      const fact = compactText(entry.fact);
+      if (!fact) continue;
+      if (entry.holderCharacterId === povId) {
+        const key = normalizeMatch(fact);
+        if (!povKnownSet.has(key)) {
+          povKnownSet.add(key);
+          povKnownSecrets.push(fact);
+        }
+      }
+    }
+  }
+
+  const withheld: string[] = [];
+  for (const entry of scoped) {
+    const fact = compactText(entry.fact);
+    if (!fact) continue;
+    const key = normalizeMatch(fact);
+    if (povId && povKnownSet.has(key)) {
+      continue;
+    }
+    if (!povId || entry.holderCharacterId !== povId) {
+      withheld.push(fact);
+    }
+  }
+
+  for (const secret of input.protectedSecrets ?? []) {
+    const fact = compactText(secret);
+    if (!fact) continue;
+    const key = normalizeMatch(fact);
+    // In limited POV, if the active POV explicitly holds this secret, they know it privately
+    // (still never broadcast it to other characters, and never inject raw text into negative constraints).
+    if (povId && povKnownSet.has(key)) {
+      continue;
+    }
+    withheld.push(fact);
+  }
+
+  return {
+    withheldSecrets: takeUnique(withheld, 24),
+    povKnownSecrets: takeUnique(povKnownSecrets, 12),
+  };
+}
+
+export function containsWithheldSecret(text: string | null | undefined, withheldSecrets: string[]): boolean {
+  const haystack = normalizeMatch(text);
+  if (!haystack || withheldSecrets.length === 0) {
+    return false;
+  }
+  return withheldSecrets.some((secret) => {
+    const needle = normalizeMatch(secret);
+    return needle.length >= 2 && haystack.includes(needle);
+  });
+}
+
+export function stripUnknownBoundarySuffix(text: string | null | undefined): string {
+  if (!text) {
+    return "";
+  }
+  // Remove embedded "【信息边界】...未知/不应超前知情：..." fragments so writer prompts
+  // never receive raw secret text disguised as a negative reminder.
+  const withoutUnknown = text.replace(/；?未知\/不应超前知情：[^\n]*/g, "");
+  return withoutUnknown.replace(UNKNOWN_BOUNDARY_SUFFIX_PATTERN, (segment) => (
+    segment.includes("未知/不应超前知情") ? "" : segment
+  )).trim();
+}
+
+export function sanitizeTextForWriterPov(
+  text: string | null | undefined,
+  withheldSecrets: string[],
+): string {
+  const cleaned = stripUnknownBoundarySuffix(text);
+  if (!cleaned || withheldSecrets.length === 0) {
+    return cleaned;
+  }
+  const lines = cleaned.split(/\r?\n/);
+  const keptLines: string[] = [];
+  for (const line of lines) {
+    if (!containsWithheldSecret(line, withheldSecrets)) {
+      keptLines.push(line);
+      continue;
+    }
+    // Split inline segments separated by "|" or "；" and drop only secret-bearing segments.
+    const parts = line.split(/\s*\|\s*/);
+    const safeParts = parts.filter((part) => !containsWithheldSecret(part, withheldSecrets));
+    if (safeParts.length > 0) {
+      keptLines.push(safeParts.join(" | "));
+    }
+  }
+  return keptLines.join("\n").trim();
+}
+
+export function buildAbstractSecretGuardText(povScope: WriterPovScope): string {
+  if (povScope.mode === "limited" && povScope.povCharacterName) {
+    return `信息隔离约束：当前视角角色（${povScope.povCharacterName}）尚未掌握未公开隐情，本章须严格停留在视角角色已知信息范围内，不得凭空知晓、影射或提前揭晓未授权线索。`;
+  }
+  return "信息隔离约束：本章存在未公开隐情，须严格遵守角色认知边界，不得让未知情角色凭空知晓或提前揭晓未授权线索。";
+}
+
+export function filterListForWriterPov(
+  items: string[],
+  withheldSecrets: string[],
+  fallbackGuard?: string | null,
+): string[] {
+  let dropped = false;
+  const kept: string[] = [];
+  for (const item of items) {
+    const cleaned = stripUnknownBoundarySuffix(item);
+    if (!cleaned) continue;
+    if (containsWithheldSecret(cleaned, withheldSecrets)) {
+      dropped = true;
+      continue;
+    }
+    kept.push(cleaned);
+  }
+  if (dropped && fallbackGuard) {
+    kept.push(fallbackGuard);
+  }
+  return takeUnique(kept, Math.max(items.length, kept.length));
+}
+
+export function filterPlannedCastKnowledgeForWriterPov(
+  knowledge: NonNullable<ChapterWriteContext["plannedCast"]>["knowledge"],
+  povScope: WriterPovScope,
+  withheldSecrets: string[],
+): NonNullable<ChapterWriteContext["plannedCast"]>["knowledge"] {
+  const filterStrings = (items: string[]) => items.filter((item) => !containsWithheldSecret(item, withheldSecrets));
+  return knowledge
+    .filter((item) => {
+      if (povScope.mode === "limited" && povScope.povCharacterId && item.characterId !== povScope.povCharacterId) {
+        return false;
+      }
+      return true;
+    })
+    .map((item) => ({
+      ...item,
+      currentInterpretation: containsWithheldSecret(item.currentInterpretation, withheldSecrets)
+        ? ""
+        : item.currentInterpretation,
+      privateIntent: containsWithheldSecret(item.privateIntent, withheldSecrets) ? "" : item.privateIntent,
+      activePlan: containsWithheldSecret(item.activePlan, withheldSecrets) ? "" : item.activePlan,
+      emotionalStance: containsWithheldSecret(item.emotionalStance, withheldSecrets) ? "" : item.emotionalStance,
+      actionTendency: containsWithheldSecret(item.actionTendency, withheldSecrets) ? "" : item.actionTendency,
+      decisionTrigger: containsWithheldSecret(item.decisionTrigger, withheldSecrets) ? "" : item.decisionTrigger,
+      beliefs: filterStrings(item.beliefs),
+      misbeliefs: filterStrings(item.misbeliefs),
+      evidence: filterStrings(item.evidence),
+    }));
+}
+
+export function buildPovScopedWriterLocalState(input: {
+  localStateSummary: string;
+  enforcePovIsolation: boolean;
+  povScope: WriterPovScope;
+  withheldSecrets: string[];
+  povKnownSecrets: string[];
+  abstractSecretGuard: string;
+}): string {
+  const base = input.enforcePovIsolation
+    ? sanitizeTextForWriterPov(input.localStateSummary, input.withheldSecrets)
+    : input.localStateSummary;
+  return [
+    `写作前当前局面：\n${base || "暂无上一轮权威状态快照。"}`,
+    input.enforcePovIsolation && input.povScope.mode === "limited" && input.povKnownSecrets.length > 0
+      ? `当前视角角色（${input.povScope.povCharacterName ?? input.povScope.povCharacterId}）私下掌握的已知隐情（仅视角角色自身知晓，不得让未知情角色凭空获知）：\n- ${input.povKnownSecrets.join("\n- ")}`
+      : "",
+    input.enforcePovIsolation && input.withheldSecrets.length > 0
+      ? input.abstractSecretGuard
+      : "",
+  ].filter(Boolean).join("\n\n");
+}
+
+export function formatPayoffDirectiveForPrompt(
+  item: ChapterWriteContext["payoffDirectives"][number],
+  options: { enforcePovIsolation: boolean; withheldSecrets: string[] },
+): string {
+  const safeTitle = options.enforcePovIsolation && containsWithheldSecret(item.title, options.withheldSecrets)
+    ? "受保护悬念线索"
+    : item.title;
+  const safeReason = options.enforcePovIsolation && containsWithheldSecret(item.reason, options.withheldSecrets)
+    ? "受保密边界约束，本章只保留氛围压力，不得提前揭示答案。"
+    : item.reason;
+  const revealNote = item.forbiddenReveal
+    ? (options.enforcePovIsolation
+        ? "constraint=受保密边界约束，仅维持悬念压力，不得提前揭示答案"
+        : `forbiddenReveal=${item.forbiddenReveal}`)
+    : "";
+  return [
+    `- ${safeTitle} [${item.operation}]`,
+    item.ledgerKey ? `ledger=${item.ledgerKey}` : "",
+    safeReason ? `reason=${safeReason}` : "",
+    revealNote,
+  ].filter(Boolean).join(" | ");
+}

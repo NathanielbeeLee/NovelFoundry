@@ -123,6 +123,13 @@ export const canonicalTimelineEventStateSchema = z.object({
   consequences: z.array(z.string()).default([]),
 });
 
+export const canonicalScopedSecretSchema = z.object({
+  holderCharacterId: z.string().nullable().optional(),
+  holderCharacterName: z.string().nullable().optional(),
+  fact: z.string(),
+  status: z.string(),
+});
+
 export const canonicalNarrativeStateSchema = z.object({
   currentVolumeId: z.string().nullable().optional(),
   currentVolumeTitle: z.string().nullable().optional(),
@@ -136,6 +143,8 @@ export const canonicalNarrativeStateSchema = z.object({
   overduePayoffs: z.array(canonicalPayoffStateSchema).default([]),
   publicKnowledge: z.array(z.string()).default([]),
   hiddenKnowledge: z.array(z.string()).default([]),
+  scopedSecrets: z.array(canonicalScopedSecretSchema).optional(),
+  foldedLongTermFacts: z.array(z.string()).optional(),
   suspenseThreads: z.array(z.string()).default([]),
 });
 

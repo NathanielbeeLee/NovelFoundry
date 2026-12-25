@@ -9,17 +9,28 @@ import { buildWriterStyleContractText } from "../../../../services/styleEngine/s
 import { sanitizeStyleContractForGeneration } from "../../../../services/styleEngine/styleGenerationSanitizer";
 import {
   buildCharacterGuidanceText,
+  buildCharacterHardFactsText,
+  buildCharacterResourceContextBlock,
   buildLedgerItemLine,
   buildParticipantText,
   buildPendingCandidateGuardText,
   buildRelationStageText,
   compactText,
   resolveTargetWordRange,
-  takeUnique,
   toListBlock,
 } from "../chapterLayeredContextShared";
 import { buildPlannedCastText } from "./plannedCast";
 import { normalizeChapterWriteContext } from "./chapterContextPolicies";
+import {
+  buildAbstractSecretGuardText,
+  buildPovScopedWriterLocalState,
+  collectWithheldSecretsForPov,
+  filterListForWriterPov,
+  filterPlannedCastKnowledgeForWriterPov,
+  formatPayoffDirectiveForPrompt,
+  resolveWriterPovScope,
+  sanitizeTextForWriterPov,
+} from "./povKnowledgePolicy";
 
 export const WRITER_FORBIDDEN_GROUPS = [
   "full_outline",
@@ -74,81 +85,6 @@ function hasCharacterResourcePressure(writeContext: ChapterWriteContext): boolea
     || context.riskSignals.length > 0;
 }
 
-function buildCharacterHardFactsText(writeContext: ChapterWriteContext): string {
-  const hardFacts = writeContext.characterHardFacts ?? [];
-  if (hardFacts.length === 0) {
-    return [
-      "【角色硬事实】",
-      "当前没有已登记的角色硬事实；不得凭空改写角色阵营、身份、境界、所在地或行动可用性。",
-      "如章节任务没有明确要求，不要新增不可逆角色状态。",
-    ].join("\n");
-  }
-  const hasPendingReviewFields = hardFacts.some((fact) => (fact.pendingReviewFields ?? []).length > 0);
-
-  return [
-    "【角色硬事实】",
-    "以下内容是正文生成前的不可违背写作约束，优先级高于软性人物简介。",
-    hasPendingReviewFields
-      ? "标记为待确认的当前状态/当前目标只作参考；如与最新剧情冲突，可按合理逻辑调整。"
-      : "",
-    ...hardFacts.map((fact) => {
-      const pendingReviewFields = new Set(fact.pendingReviewFields ?? []);
-      const parts = takeUnique([
-        fact.role ? `角色定位=${fact.role}` : "",
-        fact.identityLabel ? `身份=${fact.identityLabel}` : "",
-        fact.factionLabel ? `阵营=${fact.factionLabel}` : "",
-        fact.stanceLabel ? `立场=${fact.stanceLabel}` : "",
-        fact.powerLevel ? `战力=${fact.powerLevel}` : "",
-        fact.realm ? `境界=${fact.realm}` : "",
-        fact.currentLocation ? `当前位置=${fact.currentLocation}` : "",
-        fact.availability ? `可出场状态=${fact.availability}` : "",
-        fact.currentState
-          ? pendingReviewFields.has("currentState")
-            ? `当前状态(待确认，如与最新剧情冲突可按合理逻辑调整)=${fact.currentState}`
-            : `当前状态=${fact.currentState}`
-          : "",
-        fact.currentGoal
-          ? pendingReviewFields.has("currentGoal")
-            ? `当前目标(待确认，如与最新剧情冲突可按合理逻辑调整)=${fact.currentGoal}`
-            : `当前目标=${fact.currentGoal}`
-          : "",
-        fact.prohibitions.length > 0 ? `禁止误写=${fact.prohibitions.join(" / ")}` : "",
-      ], 12);
-      return `- ${fact.name}: ${parts.join(" | ")}`;
-    }),
-  ].filter(Boolean).join("\n");
-}
-
-function buildResourceItemLine(item: NonNullable<ChapterWriteContext["characterResourceContext"]>["availableItems"][number]): string {
-  const holder = item.holderCharacterName ? `holder=${item.holderCharacterName}` : "holder=unknown";
-  const window = item.expectedUseStartChapterOrder || item.expectedUseEndChapterOrder
-    ? `window=${item.expectedUseStartChapterOrder ?? "?"}-${item.expectedUseEndChapterOrder ?? "?"}`
-    : "";
-  const constraints = item.constraints.length > 0 ? `constraints=${item.constraints.slice(0, 2).join(" / ")}` : "";
-  return `${item.name} [${item.status}; ${holder}; ${item.narrativeFunction}] ${item.summary}${window ? ` | ${window}` : ""}${constraints ? ` | ${constraints}` : ""}`;
-}
-
-function buildResourceProposalLine(item: NonNullable<ChapterWriteContext["characterResourceContext"]>["pendingProposalItems"][number]): string {
-  const evidence = item.evidence[0] ? ` | evidence=${item.evidence[0]}` : "";
-  return `${item.summary} [risk=${item.riskLevel}; status=${item.status}]${evidence}`;
-}
-
-function buildCharacterResourceContextBlock(writeContext: ChapterWriteContext): string {
-  const context = writeContext.characterResourceContext;
-  if (!context) {
-    return "";
-  }
-  return [
-    `Resource ledger summary: ${context.summary}`,
-    toListBlock("Available resources", context.availableItems.slice(0, 6).map(buildResourceItemLine)),
-    toListBlock("Needs setup before use", context.setupNeededItems.slice(0, 5).map(buildResourceItemLine)),
-    toListBlock("Unavailable or risky to reuse", context.blockedItems.slice(0, 5).map(buildResourceItemLine)),
-    toListBlock("High-risk committed resources", context.highRiskCommittedItems.slice(0, 4).map(buildResourceItemLine)),
-    toListBlock("Pending resource proposals (not committed)", context.pendingProposalItems.slice(0, 4).map(buildResourceProposalLine)),
-    toListBlock("Resource risk signals", context.riskSignals.slice(0, 5).map((item) => `${item.severity}: ${item.summary}`)),
-  ].filter(Boolean).join("\n");
-}
-
 function shouldIncludeCharacterDynamics(
   writeContext: ChapterWriteContext,
   mode: ChapterWriterBlockMode,
@@ -195,11 +131,28 @@ function buildIncrementalRoundContextBlock(
   });
 }
 
-function buildChapterBoundaryContextBlock(writeContext: ChapterWriteContext): PromptContextBlock | null {
+function buildChapterBoundaryContextBlock(
+  writeContext: ChapterWriteContext,
+  options: { redactProtectedSecrets?: boolean } = {},
+): PromptContextBlock | null {
   const boundary = writeContext.chapterBoundary;
   if (!boundary) {
     return null;
   }
+  const redact = options.redactProtectedSecrets === true;
+  const povScope = resolveWriterPovScope(writeContext);
+  const { withheldSecrets } = collectWithheldSecretsForPov({
+    povScope,
+    protectedSecrets: writeContext.protectedSecrets,
+    scopedSecrets: writeContext.scopedSecrets,
+  });
+  const abstractGuard = buildAbstractSecretGuardText(povScope);
+  const doNotCross = redact
+    ? filterListForWriterPov(boundary.doNotCross ?? [], withheldSecrets, abstractGuard)
+    : (boundary.doNotCross ?? []);
+  const protectedReveals = redact
+    ? ((boundary.protectedReveals?.length ?? 0) > 0 || withheldSecrets.length > 0 ? [abstractGuard] : [])
+    : (boundary.protectedReveals ?? []);
   return createContextBlock({
     id: "chapter_boundary",
     group: "chapter_boundary",
@@ -213,8 +166,8 @@ function buildChapterBoundaryContextBlock(writeContext: ChapterWriteContext): Pr
       boundary.endingState ? `Ending state: ${compactText(boundary.endingState)}` : "",
       boundary.nextChapterEntryState ? `Next chapter entry state: ${compactText(boundary.nextChapterEntryState)}` : "",
       typeof boundary.allowedRevealLevel === "number" ? `Allowed reveal level: ${boundary.allowedRevealLevel}` : "",
-      toListBlock("Do not cross", boundary.doNotCross ?? []),
-      toListBlock("Protected reveals", boundary.protectedReveals ?? []),
+      toListBlock("Do not cross", doNotCross),
+      toListBlock("Protected reveals", protectedReveals),
     ].filter(Boolean).join("\n"),
   });
 }
@@ -226,6 +179,65 @@ export function buildChapterWriterContextBlocks(
   writeContext = normalizeChapterWriteContext(writeContext);
   const mode = options.mode ?? "full";
   const isIncremental = mode === "incremental";
+  const enforcePovIsolation = mode !== "review";
+  const povScope = resolveWriterPovScope(writeContext);
+  const { withheldSecrets, povKnownSecrets } = collectWithheldSecretsForPov({
+    povScope,
+    protectedSecrets: writeContext.protectedSecrets,
+    scopedSecrets: writeContext.scopedSecrets,
+  });
+  const abstractSecretGuard = buildAbstractSecretGuardText(povScope);
+  const writerRiskNotes = enforcePovIsolation
+    ? filterListForWriterPov(writeContext.chapterMission.riskNotes, withheldSecrets, abstractSecretGuard)
+    : writeContext.chapterMission.riskNotes;
+  const writerForbiddenCrossings = enforcePovIsolation
+    ? filterListForWriterPov(writeContext.obligationContract.forbiddenCrossings, withheldSecrets, abstractSecretGuard)
+    : writeContext.obligationContract.forbiddenCrossings;
+  const writerProtectedSecrets = enforcePovIsolation
+    ? ((writeContext.protectedSecrets.length > 0 || withheldSecrets.length > 0) ? [abstractSecretGuard] : [])
+    : writeContext.protectedSecrets;
+  const writerHardFactsText = enforcePovIsolation
+    ? sanitizeTextForWriterPov(buildCharacterHardFactsText(writeContext), withheldSecrets)
+    : buildCharacterHardFactsText(writeContext);
+  const writerPlannedCastText = enforcePovIsolation && writeContext.plannedCast
+    ? sanitizeTextForWriterPov(
+        buildPlannedCastText(
+          writeContext,
+          filterPlannedCastKnowledgeForWriterPov(writeContext.plannedCast.knowledge, povScope, withheldSecrets),
+        ),
+        withheldSecrets,
+      )
+    : buildPlannedCastText(writeContext);
+  const povScopedWriteContext: ChapterWriteContext =
+    enforcePovIsolation && povScope.mode === "limited" && povScope.povCharacterId
+      ? {
+          ...writeContext,
+          characterBehaviorGuides: writeContext.characterBehaviorGuides.map((guide) => (
+            guide.characterId === povScope.povCharacterId
+              ? guide
+              : { ...guide, mindGuidance: null }
+          )),
+        }
+      : writeContext;
+  const writerParticipantText = enforcePovIsolation
+    ? sanitizeTextForWriterPov(buildParticipantText(povScopedWriteContext), withheldSecrets)
+    : buildParticipantText(writeContext);
+  const rawDynamicsText = [
+    buildCharacterGuidanceText(povScopedWriteContext),
+    buildRelationStageText(povScopedWriteContext),
+    buildPendingCandidateGuardText(povScopedWriteContext),
+  ].join("\n\n");
+  const writerDynamicsText = enforcePovIsolation
+    ? sanitizeTextForWriterPov(rawDynamicsText, withheldSecrets)
+    : rawDynamicsText;
+  const writerLocalStateContent = buildPovScopedWriterLocalState({
+    localStateSummary: writeContext.localStateSummary,
+    enforcePovIsolation,
+    povScope,
+    withheldSecrets,
+    povKnownSecrets,
+    abstractSecretGuard,
+  });
   const includeVolumeWindow = mode === "full" || mode === "review";
   const includePayoffLedger = mode === "full" && hasLedgerPressure(writeContext);
   const includePayoffDirectives = writeContext.payoffDirectives.length > 0;
@@ -284,7 +296,7 @@ export function buildChapterWriterContextBlocks(
           : "",
         toListBlock("必须推进", writeContext.chapterMission.mustAdvance, "无"),
         toListBlock("必须保留", writeContext.chapterMission.mustPreserve, "无"),
-        toListBlock("风险提示", writeContext.chapterMission.riskNotes, "无"),
+        toListBlock("风险提示", writerRiskNotes, "无"),
         writeContext.chapterMission.taskSheet
           ? `原始任务单：\n${writeContext.chapterMission.taskSheet}`
           : "",
@@ -344,7 +356,7 @@ export function buildChapterWriterContextBlocks(
           toListBlock("必须出场的角色", writeContext.obligationContract.requiredCharacterAppearances, "无"),
           toListBlock("必须变化的目标", writeContext.obligationContract.requiredGoalChanges, "无"),
           toListBlock("可延后处理", writeContext.obligationContract.canDefer, "无"),
-          toListBlock("禁止越界", writeContext.obligationContract.forbiddenCrossings, "无"),
+          toListBlock("禁止越界", writerForbiddenCrossings, "无"),
         ].filter(Boolean).join("\n"),
       })
       : null,
@@ -357,12 +369,10 @@ export function buildChapterWriterContextBlocks(
         allowSummary: false,
         content: [
           "Payoff directives:",
-          ...writeContext.payoffDirectives.map((item) => [
-            `- ${item.title} [${item.operation}]`,
-            item.ledgerKey ? `ledger=${item.ledgerKey}` : "",
-            item.reason ? `reason=${item.reason}` : "",
-            item.forbiddenReveal ? `forbiddenReveal=${item.forbiddenReveal}` : "",
-          ].filter(Boolean).join(" | ")),
+          ...writeContext.payoffDirectives.map((item) => formatPayoffDirectiveForPrompt(item, {
+            enforcePovIsolation,
+            withheldSecrets,
+          })),
         ].join("\n"),
       })
       : null,
@@ -377,7 +387,7 @@ export function buildChapterWriterContextBlocks(
              `State goal: ${writeContext.chapterStateGoal.summary}`,
              toListBlock("Target conflicts", writeContext.chapterStateGoal.targetConflicts),
              toListBlock("Target relationships", writeContext.chapterStateGoal.targetRelationships),
-             toListBlock("Protected secrets", writeContext.protectedSecrets),
+             toListBlock("Protected secrets", writerProtectedSecrets),
            ].filter(Boolean).join("\n")
         : "",
     }),
@@ -443,7 +453,7 @@ export function buildChapterWriterContextBlocks(
       priority: 99,
       required: true,
       allowSummary: false,
-      content: buildCharacterHardFactsText(writeContext),
+      content: writerHardFactsText,
     }),
     createContextBlock({
       id: "participant_subset",
@@ -451,18 +461,14 @@ export function buildChapterWriterContextBlocks(
       priority: 92,
       required: true,
       allowSummary: false,
-      content: [buildPlannedCastText(writeContext), buildParticipantText(writeContext)].filter(Boolean).join("\n\n"),
+      content: [writerPlannedCastText, writerParticipantText].filter(Boolean).join("\n\n"),
     }),
     includeCharacterDynamics
       ? createContextBlock({
         id: "character_dynamics",
         group: "character_dynamics",
         priority: 91,
-        content: [
-          buildCharacterGuidanceText(writeContext),
-          buildRelationStageText(writeContext),
-          buildPendingCandidateGuardText(writeContext),
-        ].join("\n\n"),
+        content: writerDynamicsText,
       })
       : null,
     includeCharacterResources
@@ -479,7 +485,7 @@ export function buildChapterWriterContextBlocks(
       group: "local_state",
       priority: 89,
       required: true,
-      content: `写作前当前局面：\n${writeContext.localStateSummary}`,
+      content: writerLocalStateContent,
     }),
     includeOpenConflicts
       ? createContextBlock({
@@ -564,6 +570,14 @@ export function buildChapterReviewContextBlocks(reviewContext: ChapterReviewCont
 }
 
 export function buildChapterRepairContextBlocks(repairContext: ChapterRepairContext): PromptContextBlock[] {
+  const povScope = resolveWriterPovScope(repairContext.writeContext);
+  const { withheldSecrets } = collectWithheldSecretsForPov({
+    povScope,
+    protectedSecrets: repairContext.writeContext.protectedSecrets,
+    scopedSecrets: repairContext.writeContext.scopedSecrets,
+  });
+  const repairStructureObligations = filterListForWriterPov(repairContext.structureObligations, withheldSecrets);
+  const repairAllowedBoundaries = filterListForWriterPov(repairContext.allowedEditBoundaries, withheldSecrets);
   return [
     ...buildChapterWriterContextBlocks(repairContext.writeContext, { mode: "repair" }),
     createContextBlock({
@@ -581,14 +595,14 @@ export function buildChapterRepairContextBlocks(repairContext: ChapterRepairCont
           ].join("\n")
         : "Repair issues: none",
     }),
-    buildChapterBoundaryContextBlock(repairContext.writeContext),
+    buildChapterBoundaryContextBlock(repairContext.writeContext, { redactProtectedSecrets: true }),
     createContextBlock({
       id: "structure_obligations",
       group: "structure_obligations",
       priority: 95,
       required: true,
       allowSummary: false,
-      content: toListBlock("Structure obligations", repairContext.structureObligations),
+      content: toListBlock("Structure obligations", repairStructureObligations),
     }),
     createContextBlock({
       id: "repair_boundaries",
@@ -596,7 +610,7 @@ export function buildChapterRepairContextBlocks(repairContext: ChapterRepairCont
       priority: 96,
       required: true,
       allowSummary: false,
-      content: toListBlock("Allowed edit boundaries", repairContext.allowedEditBoundaries),
+      content: toListBlock("Allowed edit boundaries", repairAllowedBoundaries),
     }),
     createContextBlock({
       id: "world_rules",

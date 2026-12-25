@@ -1,6 +1,7 @@
 import { currentChapterSummary } from "../novel/artifacts/sourcePolicy";
 import { artifactPrisma as prisma, currentChapterSource, runWithChapterSource, buildContentHash } from "../novel/artifacts/persistence";
 import { findLatestTrustedSnapshot } from "./infrastructure/TrustedSnapshotSelector";
+import { loadFoldedHistoricalState } from "./folding";
 import { stringifyStringArray } from "../novel/novelP0Utils";
 import { payoffLedgerSyncService } from "../payoff/PayoffLedgerSyncService";
 import { openConflictService } from "./OpenConflictService";
@@ -133,25 +134,50 @@ export class StateService {
     });
   }
 
+  async getFoldedSnapshotBeforeChapter(novelId: string, chapterOrder: number) {
+    return loadFoldedHistoricalState({
+      novelId,
+      beforeChapterOrder: chapterOrder,
+      includeCurrentChapter: false,
+      db: prisma,
+    });
+  }
+
   async buildStateContextBlock(novelId: string, chapterOrder: number): Promise<string> {
-    const snapshot = await this.getLatestSnapshotBeforeChapter(novelId, chapterOrder);
+    const snapshot = await this.getFoldedSnapshotBeforeChapter(novelId, chapterOrder);
     if (!snapshot) {
       return "";
     }
     const characterLines = snapshot.characterStates
-      .map((item) => item.summary?.trim())
+      .map((item) => {
+        const knownFacts = (() => {
+          if (!item.knownFactsJson?.trim()) return [];
+          try {
+            const parsed = JSON.parse(item.knownFactsJson) as unknown;
+            return Array.isArray(parsed) ? parsed.map((v) => String(v ?? "").trim()).filter(Boolean) : [];
+          } catch {
+            return [];
+          }
+        })();
+        const parts = [
+          item.summary?.trim() || "",
+          knownFacts.length > 0 ? `confirmed_facts=${knownFacts.slice(0, 4).join("；")}` : "",
+        ].filter(Boolean);
+        return parts.join(" | ");
+      })
       .filter((item): item is string => Boolean(item))
-      .slice(0, 4);
+      .slice(0, 6);
     const relationLines = snapshot.relationStates
       .map((item) => item.summary?.trim())
       .filter((item): item is string => Boolean(item))
-      .slice(0, 3);
-    const infoLines = snapshot.informationStates
-      .map((item) => `${item.holderType}:${item.fact}`)
       .slice(0, 4);
+    const infoLines = snapshot.informationStates
+      .filter((item) => item.holderType === "reader" || item.holderType === "public")
+      .map((item) => `${item.holderType}:${item.fact}`)
+      .slice(0, 6);
     const foreshadowLines = snapshot.foreshadowStates
       .map((item) => `${item.title}(${item.status})`)
-      .slice(0, 4);
+      .slice(0, 6);
     return [
       `State snapshot summary: ${snapshot.summary ?? "暂无摘要"}`,
       characterLines.length > 0 ? `Character states:\n- ${characterLines.join("\n- ")}` : "",

@@ -143,13 +143,114 @@ function buildStructuredRiskSignals(input: {
   }];
 }
 
+function inferHistoricalResourceStatus(eventType: string): CharacterResourceLedgerItem["status"] {
+  switch (eventType) {
+    case "lost":
+      return "lost";
+    case "consumed":
+      return "consumed";
+    case "damaged":
+      return "damaged";
+    case "destroyed":
+      return "destroyed";
+    case "stale_marked":
+      return "stale";
+    case "transferred":
+      return "transferred";
+    default:
+      return "available";
+  }
+}
+
 export class CharacterResourceLedgerService {
-  async listResources(novelId: string): Promise<CharacterResourceLedgerItem[]> {
+  async listResources(
+    novelId: string,
+    options: { beforeChapterOrder?: number } = {},
+  ): Promise<CharacterResourceLedgerItem[]> {
     const rows = await prisma.characterResourceLedgerItem.findMany({
       where: { novelId },
       orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
     });
-    return rows.map(mapCharacterResourceRow);
+    const mapped = rows.map(mapCharacterResourceRow);
+    if (typeof options.beforeChapterOrder !== "number") {
+      return mapped;
+    }
+    return this.projectResourcesForChapterOrder(novelId, mapped, options.beforeChapterOrder);
+  }
+
+  private async projectResourcesForChapterOrder(
+    novelId: string,
+    items: CharacterResourceLedgerItem[],
+    upperBoundOrder: number,
+  ): Promise<CharacterResourceLedgerItem[]> {
+    const surviving = items.filter((item) => (
+      item.introducedChapterOrder == null || item.introducedChapterOrder <= upperBoundOrder
+    ));
+    const futureTouched = surviving.filter((item) => (
+      item.lastTouchedChapterOrder != null && item.lastTouchedChapterOrder > upperBoundOrder
+    ));
+    if (futureTouched.length === 0) {
+      return surviving;
+    }
+
+    const futureIds = futureTouched.map((item) => item.id);
+    const [events, characters] = await Promise.all([
+      typeof prisma.characterResourceEvent?.findMany === "function"
+        ? prisma.characterResourceEvent.findMany({
+            where: {
+              novelId,
+              resourceId: { in: futureIds },
+              chapterOrder: { lte: upperBoundOrder },
+            },
+            orderBy: [{ chapterOrder: "desc" }, { createdAt: "desc" }],
+          })
+        : Promise.resolve([]),
+      typeof prisma.character?.findMany === "function"
+        ? prisma.character.findMany({
+            where: { novelId },
+            select: { id: true, name: true },
+          })
+        : Promise.resolve([]),
+    ]);
+    const characterNameById = new Map(characters.map((ch) => [ch.id, ch.name]));
+    const latestEventByResourceId = new Map<string, (typeof events)[number]>();
+    for (const event of events) {
+      if (!latestEventByResourceId.has(event.resourceId)) {
+        latestEventByResourceId.set(event.resourceId, event);
+      }
+    }
+
+    return surviving.flatMap((item) => {
+      if (item.lastTouchedChapterOrder == null || item.lastTouchedChapterOrder <= upperBoundOrder) {
+        return [item];
+      }
+      const event = latestEventByResourceId.get(item.id);
+      if (!event) {
+        // Without a historical event <= upperBoundOrder, do not leak future holder/summary.
+        if (item.introducedChapterOrder == null) {
+          return [];
+        }
+        return [{
+          ...item,
+          status: "available" as const,
+          lastTouchedChapterOrder: item.introducedChapterOrder,
+          summary: `${item.name}（第${item.introducedChapterOrder}章已出现）`,
+          riskSignals: [],
+          evidence: item.evidence.filter((ev) => ev.chapterOrder == null || ev.chapterOrder <= upperBoundOrder),
+        }];
+      }
+      const holderId = event.toHolderCharacterId ?? event.actorCharacterId ?? null;
+      return [{
+        ...item,
+        holderCharacterId: holderId,
+        holderCharacterName: holderId ? (characterNameById.get(holderId) ?? item.holderCharacterName) : null,
+        status: inferHistoricalResourceStatus(event.eventType),
+        lastTouchedChapterOrder: event.chapterOrder ?? item.introducedChapterOrder,
+        summary: compactText(event.summary) || item.summary,
+        riskSignals: [],
+        evidence: item.evidence.filter((ev) => ev.chapterOrder == null || ev.chapterOrder <= upperBoundOrder),
+      }];
+    });
   }
 
   async listCharacterResources(novelId: string, characterId: string): Promise<CharacterResourceLedgerItem[]> {
@@ -200,7 +301,10 @@ export class CharacterResourceLedgerService {
     ]);
     const chapterOrder = options.chapterOrder;
     const characterIds = new Set((options.characterIds ?? []).map((item) => compactText(item)).filter(Boolean));
-    const items = rows.map(mapCharacterResourceRow);
+    const rawItems = rows.map(mapCharacterResourceRow);
+    const items = typeof chapterOrder === "number"
+      ? await this.projectResourcesForChapterOrder(novelId, rawItems, chapterOrder - 1)
+      : rawItems;
     const relevant = items.filter((item) => {
       if (!isChapterRelevant(item, chapterOrder)) {
         return false;

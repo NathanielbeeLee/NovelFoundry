@@ -5,7 +5,8 @@ import type {
 } from "@novelfoundry/shared/types/canonicalState";
 import type { GenerationContextPackage } from "@novelfoundry/shared/types/chapterRuntime";
 import { artifactPrisma as prisma, currentChapterSource } from "../artifacts/persistence";
-import { findLatestTrustedSnapshot, hasNonBlankChapterAfter } from "../../state/infrastructure/TrustedSnapshotSelector";
+import { hasNonBlankChapterAfter } from "../../state/infrastructure/TrustedSnapshotSelector";
+import { loadFoldedHistoricalState } from "../../state/folding";
 import { collectPayoffReferencedChapterIds, projectPayoffRowsForChapterOrder } from "../../payoff/domain/payoffTemporalScope";
 import { characterResourceLedgerService } from "../characterResource/CharacterResourceLedgerService";
 
@@ -129,12 +130,11 @@ export class CanonicalStateService {
           },
         },
       }),
-      findLatestTrustedSnapshot({
+      loadFoldedHistoricalState({
         novelId,
         ...(typeof chapterOrder === "number"
           ? { beforeChapterOrder: chapterOrder, includeCurrentChapter: includeCurrent }
           : {}),
-        includeMode: "full",
         db: prisma,
       }),
       prisma.characterRelationStage.findMany({
@@ -198,7 +198,9 @@ export class CanonicalStateService {
         },
         orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
       }),
-      characterResourceLedgerService.listResources(novelId).catch((error) => { if (currentChapterSource()) throw error; return []; }),
+      characterResourceLedgerService.listResources(novelId, {
+        ...(typeof temporalUpperBound === "number" ? { beforeChapterOrder: temporalUpperBound } : {}),
+      }).catch((error) => { if (currentChapterSource()) throw error; return []; }),
       prisma.chapter.findMany({
         where: {
           novelId,
@@ -306,7 +308,9 @@ export class CanonicalStateService {
           || (!hasLaterWrittenChapters ? compactText(character.currentState) : "")
           || null,
         currentPressure: state?.stressLevel != null ? `stress=${state.stressLevel}` : null,
-        currentSecret: compactText(character.secret) || compactText(state?.secretExposure) || null,
+        currentSecret: compactText(state?.secretExposure)
+          || (!hasLaterWrittenChapters ? compactText(character.secret) : "")
+          || null,
         emotion: compactText(state?.emotion) || null,
         knownFacts: parseStringArray(state?.knownFactsJson),
         relationStageLabels: takeUnique(relatedStages.map((item) => item.stageLabel), 4),
@@ -362,18 +366,49 @@ export class CanonicalStateService {
         updatedAt: item.updatedAt.toISOString(),
       }));
 
+    const characterNameById = new Map(novel.characters.map((ch) => [ch.id, ch.name]));
     const publicKnowledge = takeUnique(
       latestSnapshot?.informationStates
-        ?.filter((item) => item.holderType === "reader")
+        ?.filter((item) => item.holderType === "reader" || item.holderType === "public")
         .map((item) => item.fact) ?? [],
-      6,
+      10,
     );
-    const hiddenKnowledge = takeUnique(
-      latestSnapshot?.informationStates
-        ?.filter((item) => item.holderType === "character")
-        .map((item) => item.fact) ?? [],
-      6,
-    );
+    const publicKnowledgeSet = new Set(publicKnowledge.map((fact) => fact.toLowerCase()));
+    const scopedSecretMap = new Map<string, { holderCharacterId: string | null; holderCharacterName: string | null; fact: string; status: string }>();
+    for (const item of latestSnapshot?.informationStates ?? []) {
+      if (item.holderType !== "character") continue;
+      const fact = compactText(item.fact);
+      if (!fact || publicKnowledgeSet.has(fact.toLowerCase())) continue;
+      const holderId = item.holderRefId ?? null;
+      const key = `${holderId ?? ""}:${fact.toLowerCase()}`;
+      scopedSecretMap.set(key, {
+        holderCharacterId: holderId,
+        holderCharacterName: holderId ? (characterNameById.get(holderId) ?? null) : null,
+        fact,
+        status: item.status || "contained",
+      });
+    }
+    if (!hasLaterWrittenChapters) {
+      for (const character of novel.characters) {
+        const secret = compactText(character.secret);
+        if (!secret || publicKnowledgeSet.has(secret.toLowerCase())) continue;
+        const key = `${character.id}:${secret.toLowerCase()}`;
+        if (!scopedSecretMap.has(key)) {
+          scopedSecretMap.set(key, {
+            holderCharacterId: character.id,
+            holderCharacterName: character.name,
+            fact: secret,
+            status: "contained",
+          });
+        }
+      }
+    }
+    const scopedSecrets = Array.from(scopedSecretMap.values()).slice(0, 12);
+    const hiddenKnowledge = takeUnique(scopedSecrets.map((item) => item.fact), 6);
+    const foldedLongTermFacts = takeUnique([
+      ...publicKnowledge,
+      ...characters.flatMap((ch) => ch.knownFacts.map((fact) => `${ch.name}：${fact}`)),
+    ], 12);
     const suspenseThreads = takeUnique([
       ...latestSnapshot?.foreshadowStates.map((item) => `${item.title}(${item.status})`) ?? [],
       ...overduePayoffs.map((item) => item.title),
@@ -479,6 +514,8 @@ export class CanonicalStateService {
         overduePayoffs,
         publicKnowledge,
         hiddenKnowledge,
+        scopedSecrets,
+        foldedLongTermFacts,
         suspenseThreads,
       },
       timeline,
@@ -530,13 +567,21 @@ export function buildRuntimeStateSnapshotFromCanonical(
         status: "known",
         summary: null,
       })),
-      ...snapshot.narrative.hiddenKnowledge.map((fact) => ({
-        holderType: "character",
-        holderRefId: null,
-        fact,
-        status: "contained",
-        summary: null,
-      })),
+      ...(snapshot.narrative.scopedSecrets && snapshot.narrative.scopedSecrets.length > 0
+        ? snapshot.narrative.scopedSecrets.map((secret) => ({
+            holderType: "character",
+            holderRefId: secret.holderCharacterId ?? null,
+            fact: secret.fact,
+            status: secret.status || "contained",
+            summary: null,
+          }))
+        : snapshot.narrative.hiddenKnowledge.map((fact) => ({
+            holderType: "character",
+            holderRefId: null,
+            fact,
+            status: "contained",
+            summary: null,
+          }))),
     ],
     foreshadowStates: snapshot.narrative.suspenseThreads.map((item) => ({
       title: item,
@@ -629,13 +674,14 @@ export function buildStateContextBlockFromCanonical(snapshot: CanonicalStateSnap
       item.currentGoal ? `goal=${item.currentGoal}` : "",
       item.currentState ? `state=${item.currentState}` : "",
       item.emotion ? `emotion=${item.emotion}` : "",
-    ], 4).join(" | "))
+      item.knownFacts.length > 0 ? `facts=${item.knownFacts.slice(0, 3).join("；")}` : "",
+    ], 5).join(" | "))
     .filter(Boolean);
   const infoLines = snapshot.narrative.publicKnowledge
-    .slice(0, 4)
+    .slice(0, 6)
     .map((item) => `reader:${item}`);
   const suspenseLines = snapshot.narrative.suspenseThreads
-    .slice(0, 4)
+    .slice(0, 6)
     .map((item) => `${item}(tracked)`);
   return [
     `State snapshot summary: ${compactText(snapshot.narrative.currentChapterGoal, "no explicit chapter goal")}`,

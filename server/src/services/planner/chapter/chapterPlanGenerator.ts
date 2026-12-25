@@ -1,5 +1,6 @@
 import { prisma } from "../../../db/prisma";
 import { readRecentChapterSummaries } from "../../novel/artifacts/persistence";
+import { hasNonBlankChapterAfter } from "../../state/infrastructure/TrustedSnapshotSelector";
 import { characterDynamicsQueryService } from "../../novel/dynamics/CharacterDynamicsQueryService";
 import { contextAssemblyService } from "../../novel/production/ContextAssemblyService";
 import { buildStateContextBlockFromCanonical } from "../../novel/state/CanonicalStateService";
@@ -145,7 +146,7 @@ export async function generateChapterPlanDocument(
   if (!novel || !chapter) {
     throw new Error("小说或章节不存在。");
   }
-  const [recentAuditReports, rawDecisions] = await Promise.all([
+  const [recentAuditReports, rawDecisions, hasLaterWrittenChapters] = await Promise.all([
     prisma.auditReport.findMany({
       where: {
         novelId,
@@ -173,7 +174,11 @@ export async function generateChapterPlanDocument(
         importance: true,
       },
     }),
+    hasNonBlankChapterAfter(prisma, novelId, chapter.order),
   ]);
+  const eligiblePlotBeats = plotBeats.filter((item) => (
+    item.chapterOrder == null || item.chapterOrder <= chapter.order
+  ));
   const decisionChapterIds = Array.from(new Set(
     rawDecisions.map((item) => item.chapterId).filter((id): id is string => Boolean(id)),
   ));
@@ -295,12 +300,15 @@ export async function generateChapterPlanDocument(
     openAuditIssueCount: openAuditIssues.length,
     hasRepairableDraft: Boolean(chapter.content?.trim()),
   });
+  const plannerProtectedSecretReminders = resolvedStateDrivenContext.protectedSecrets.length > 0
+    ? ["存在未向全体角色公开的隐情，规划本章时不得安排未知情角色提前获知或揭晓未授权线索"]
+    : [];
   const plannerStateGoalText = buildPlannerStateGoalText({
     summary: resolvedStateDrivenContext.chapterStateGoal?.summary ?? null,
     targetConflicts: resolvedStateDrivenContext.chapterStateGoal?.targetConflicts ?? [],
     targetRelationships: resolvedStateDrivenContext.chapterStateGoal?.targetRelationships ?? [],
     targetPayoffs: resolvedStateDrivenContext.chapterStateGoal?.targetPayoffs ?? [],
-    protectedSecrets: resolvedStateDrivenContext.protectedSecrets,
+    protectedSecrets: plannerProtectedSecretReminders,
     recentTimeline: resolvedStateDrivenContext.recentTimeline.map((item) => item.summary),
   });
   const replanContextBlock = options.replanContext
@@ -348,8 +356,8 @@ export async function generateChapterPlanDocument(
     chapterTargetWordCount: chapter.targetWordCount,
     bible: bible?.rawContent ?? "无",
     styleEngine,
-    outline: novel.outline,
-    structuredOutline: novel.structuredOutline,
+    outline: hasLaterWrittenChapters ? "当前正在规划历史章节，已隔离后续剧透大纲" : novel.outline,
+    structuredOutline: hasLaterWrittenChapters ? "当前正在规划历史章节，已隔离后续剧透大纲" : novel.structuredOutline,
     mappedVolumes: plannerVolumes.map((volume) => ({
       sortOrder: volume.sortOrder,
       title: volume.title,
@@ -375,7 +383,7 @@ export async function generateChapterPlanDocument(
         .join("\n") || "无";
     })(),
     recentSummaries: summaries.map((item) => `${item.summary}`).join("\n") || "无",
-    plotBeats: plotBeats.map((item) => `${item.chapterOrder ?? "-"} ${item.title} ${item.content}`).join("\n") || "无",
+    plotBeats: eligiblePlotBeats.map((item) => `${item.chapterOrder ?? "-"} ${item.title} ${item.content}`).join("\n") || "无",
     stateSnapshot: buildStateContextBlockFromCanonical(resolvedStateDrivenContext.snapshot),
     openAuditIssues: openAuditIssues.join("\n") || "无",
     recentDecisions: recentDecisions.map((item) => `${item.category}/${item.importance}: ${item.content}`).join("\n") || "无",
@@ -437,7 +445,9 @@ export async function generateChapterPlanDocument(
     reveals: output.reveals ?? [],
     riskNotes: takeUnique([
       ...(output.riskNotes ?? []),
-      ...resolvedStateDrivenContext.protectedSecrets.map((item) => `禁止提前泄露：${item}`),
+      ...(resolvedStateDrivenContext.protectedSecrets.length > 0
+        ? ["注意遵守角色视角保密边界，不得提前揭晓未公开隐情"]
+        : []),
     ], 8),
     hookTarget: output.hookTarget || chapter.hook?.trim() || null,
     baseExecutionContract: {

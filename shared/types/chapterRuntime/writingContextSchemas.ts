@@ -2,7 +2,7 @@ import { researchAnchorSchema } from "../knowledgeResearch.js";
 import { z } from "zod";
 import { storyPlanRoleSchema } from "./primitives.js";
 import { dynamicCharacterRiskLevelSchema } from "./dynamicCharacterSchemas.js";
-import { generationNextActionSchema, chapterStateGoalSchema, chapterPayoffDirectiveSchema } from "../canonicalState.js";
+import { generationNextActionSchema, chapterStateGoalSchema, chapterPayoffDirectiveSchema, canonicalScopedSecretSchema } from "../canonicalState.js";
 import { lengthBudgetContractSchema, chapterScenePlanSchema } from "../chapterLengthControl.js";
 import { readerExperienceContractSchema, EMPTY_READER_EXPERIENCE_CONTRACT } from "../novel/readerExperience.js";
 import { runtimeCharacterSchema, runtimeCharacterMindStateSchema } from "./sourceSchemas.js";
@@ -185,6 +185,8 @@ export const chapterWriteContextSchema = z.object({
   chapterMission: chapterMissionContextSchema,
   nextAction: generationNextActionSchema.default("write_chapter"),
   chapterStateGoal: chapterStateGoalSchema.nullable().optional(),
+  povCharacterId: z.string().nullable().optional(),
+  scopedSecrets: z.array(canonicalScopedSecretSchema).optional(),
   protectedSecrets: z.array(z.string()).default([]),
   payoffDirectives: z.array(chapterPayoffDirectiveSchema).default([]),
   obligationContract: chapterExecutionObligationContractSchema.default({

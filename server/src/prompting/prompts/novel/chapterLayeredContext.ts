@@ -343,6 +343,7 @@ export function buildChapterWriteContext(input: {
   macroConstraints: MacroConstraintContext | null;
   volumeWindow: VolumeWindowContext | null;
   contextPackage: GenerationContextPackage;
+  povCharacterId?: string | null;
 }): ChapterWriteContext {
   const styleContext = input.contextPackage.styleContext;
   const generationStyle = resolveStyleGenerationProfile(styleContext);
@@ -370,6 +371,22 @@ export function buildChapterWriteContext(input: {
     participants,
     openConflictSummaries,
   });
+  const characterNameById = new Map(input.contextPackage.characterRoster.map((ch) => [ch.id, ch.name]));
+  const scopedSecrets = (() => {
+    const fromCanonical = input.contextPackage.canonicalState?.narrative?.scopedSecrets;
+    if (fromCanonical && fromCanonical.length > 0) {
+      return fromCanonical;
+    }
+    const fromSnapshot = (input.contextPackage.stateSnapshot?.informationStates ?? [])
+      .filter((item) => item.holderType === "character" && item.fact.trim())
+      .map((item) => ({
+        holderCharacterId: item.holderRefId ?? null,
+        holderCharacterName: item.holderRefId ? (characterNameById.get(item.holderRefId) ?? null) : null,
+        fact: item.fact,
+        status: item.status || "contained",
+      }));
+    return fromSnapshot.length > 0 ? fromSnapshot : undefined;
+  })();
   return {
     bookContract: input.bookContract,
     productionFoundationPrompt: compactText(input.productionFoundationPrompt),
@@ -379,6 +396,8 @@ export function buildChapterWriteContext(input: {
     chapterMission,
     nextAction: input.contextPackage.nextAction,
     chapterStateGoal: input.contextPackage.chapterStateGoal ?? null,
+    ...(input.povCharacterId ? { povCharacterId: input.povCharacterId } : {}),
+    ...(scopedSecrets ? { scopedSecrets } : {}),
     protectedSecrets: input.contextPackage.protectedSecrets ?? [],
     payoffDirectives: input.contextPackage.chapterStateGoal?.targetPayoffDirectives ?? [],
     obligationContract: buildChapterExecutionObligationContract({
@@ -518,9 +537,11 @@ export function buildChapterRepairContext(input: {
       ...writeContext.obligationContract.mustHitNow.map((item) => `must hit now: ${item}`),
       ...writeContext.obligationContract.requiredCharacterAppearances.map((item) => `required character appearance: ${item}`),
       ...writeContext.obligationContract.requiredGoalChanges.map((item) => `required goal change: ${item}`),
-      ...writeContext.payoffDirectives.map((item) => `payoff directive: ${item.operation} ${item.title}${item.forbiddenReveal ? ` / protected: ${item.forbiddenReveal}` : ""}`),
+      ...writeContext.payoffDirectives.map((item) => `payoff directive: ${item.operation} ${item.title}${item.forbiddenReveal ? " / protected: 保持保密边界，不得提前揭晓" : ""}`),
       ...(writeContext.chapterStateGoal?.targetConflicts ?? []).map((item) => `state conflict: ${item}`),
-      ...(writeContext.chapterBoundary?.doNotCross ?? []).map((item) => `boundary do-not-cross: ${item}`),
+      ...(writeContext.chapterBoundary?.doNotCross ?? [])
+        .filter((item) => !item.startsWith("不得提前揭露："))
+        .map((item) => `boundary do-not-cross: ${item}`),
       writeContext.volumeWindow?.missionSummary
         ? `volume mission: ${writeContext.volumeWindow.missionSummary}`
         : "",
@@ -538,7 +559,9 @@ export function buildChapterRepairContext(input: {
       writeContext.volumeWindow?.missionSummary
         ? `Keep the repair aligned with the current volume mission: ${writeContext.volumeWindow.missionSummary}`
         : "",
-      ...(writeContext.protectedSecrets ?? []).map((item) => `do not disclose: ${item}`),
+      (writeContext.protectedSecrets?.length ?? 0) > 0
+        ? "do not disclose: 严格遵守当前视角的保密边界，不得提前揭露或影射未公开隐情。"
+        : "",
       writeContext.pendingCandidateGuards.length > 0
         ? "Pending character candidates remain read-only unless they are confirmed outside the repair flow."
         : "",
@@ -555,7 +578,9 @@ export function buildChapterRepairContext(input: {
         .filter((guide) => guide.shouldPreferAppearance || guide.isCoreInVolume)
         .slice(0, 4)
         .map((guide) => `Keep ${guide.name} aligned with current role duty: ${guide.volumeResponsibility ?? guide.volumeRoleLabel ?? guide.role}`),
-      ...(writeContext.chapterBoundary?.doNotCross ?? []).map((item) => `do not cross boundary: ${item}`),
+      ...(writeContext.chapterBoundary?.doNotCross ?? [])
+        .filter((item) => !item.startsWith("不得提前揭露："))
+        .map((item) => `do not cross boundary: ${item}`),
       ...writeContext.chapterMission.mustPreserve.map((item) => `must preserve: ${item}`),
     ], 12),
   };

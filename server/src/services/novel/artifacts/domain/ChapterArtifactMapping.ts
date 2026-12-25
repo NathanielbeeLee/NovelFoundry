@@ -235,19 +235,33 @@ export function stringifyPreviousState(snapshot: Awaited<ReturnType<typeof state
     return "";
   }
   const characterLines = snapshot.characterStates
-    .map((item) => item.summary?.trim())
+    .map((item) => {
+      const knownFacts = (() => {
+        if (!item.knownFactsJson?.trim()) return [];
+        try {
+          const parsed = JSON.parse(item.knownFactsJson) as unknown;
+          return Array.isArray(parsed) ? parsed.map((v) => compactText(String(v ?? ""))).filter(Boolean) : [];
+        } catch {
+          return [];
+        }
+      })();
+      return [
+        item.summary?.trim() || "",
+        knownFacts.length > 0 ? `已确认事实：${knownFacts.slice(0, 4).join("；")}` : "",
+      ].filter(Boolean).join(" | ");
+    })
     .filter((item): item is string => Boolean(item))
-    .slice(0, 6);
+    .slice(0, 8);
   const relationLines = snapshot.relationStates
     .map((item) => item.summary?.trim())
     .filter((item): item is string => Boolean(item))
-    .slice(0, 5);
-  const infoLines = snapshot.informationStates
-    .map((item) => `${item.holderType}:${item.fact}`)
     .slice(0, 6);
+  const infoLines = snapshot.informationStates
+    .map((item) => `${item.holderType}${item.holderRefId ? `(${item.holderRefId})` : ""}:${item.fact}`)
+    .slice(0, 8);
   const foreshadowLines = snapshot.foreshadowStates
     .map((item) => `${item.title}(${item.status})`)
-    .slice(0, 6);
+    .slice(0, 8);
   return [
     snapshot.summary ? `摘要：${snapshot.summary}` : "",
     characterLines.length > 0 ? `角色：\n${characterLines.map((item) => `- ${item}`).join("\n")}` : "",

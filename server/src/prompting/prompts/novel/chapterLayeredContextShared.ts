@@ -127,12 +127,13 @@ export function summarizeStateSnapshot(contextPackage: GenerationContextPackage)
     const fragments = takeUnique([
       snapshot.narrative.currentChapterGoal,
       ...snapshot.characters
-        .slice(0, 3)
+        .slice(0, 4)
         .map((state) => {
           const parts = takeUnique([
             state.currentGoal ? `目标：${state.currentGoal}` : "",
             state.currentState ? `状态：${state.currentState}` : "",
             state.emotion ? `情绪：${state.emotion}` : "",
+            state.knownFacts.length > 0 ? `已确认长期事实：${state.knownFacts.slice(0, 4).join("；")}` : "",
             state.summary,
           ]);
           if (parts.length === 0) {
@@ -141,9 +142,12 @@ export function summarizeStateSnapshot(contextPackage: GenerationContextPackage)
           return `${state.name}: ${parts.join(" | ")}`;
         }),
       ...snapshot.narrative.publicKnowledge
-        .slice(0, 2)
+        .slice(0, 6)
         .map((fact) => `${fact}（读者已知）`),
-    ], 6);
+      ...snapshot.narrative.suspenseThreads
+        .slice(0, 4)
+        .map((thread) => `未收束伏笔：${thread}`),
+    ], 12);
     return fragments.join("\n") || "暂无上一轮权威状态快照。";
   }
 
@@ -424,4 +428,79 @@ export function buildPendingCandidateGuardText(writeContext: ChapterWriteContext
       return `- ${candidate.proposedName}：${parts.join(" | ")}`;
     }),
   ].join("\n");
+}
+
+export function buildCharacterHardFactsText(writeContext: ChapterWriteContext): string {
+  const hardFacts = writeContext.characterHardFacts ?? [];
+  if (hardFacts.length === 0) {
+    return [
+      "【角色硬事实】",
+      "当前没有已登记的角色硬事实；不得凭空改写角色阵营、身份、境界、所在地或行动可用性。",
+      "如章节任务没有明确要求，不要新增不可逆角色状态。",
+    ].join("\n");
+  }
+  const hasPendingReviewFields = hardFacts.some((fact) => (fact.pendingReviewFields ?? []).length > 0);
+
+  return [
+    "【角色硬事实】",
+    "以下内容是正文生成前的不可违背写作约束，优先级高于软性人物简介。",
+    hasPendingReviewFields
+      ? "标记为待确认的当前状态/当前目标只作参考；如与最新剧情冲突，可按合理逻辑调整。"
+      : "",
+    ...hardFacts.map((fact) => {
+      const pendingReviewFields = new Set(fact.pendingReviewFields ?? []);
+      const parts = takeUnique([
+        fact.role ? `角色定位=${fact.role}` : "",
+        fact.identityLabel ? `身份=${fact.identityLabel}` : "",
+        fact.factionLabel ? `阵营=${fact.factionLabel}` : "",
+        fact.stanceLabel ? `立场=${fact.stanceLabel}` : "",
+        fact.powerLevel ? `战力=${fact.powerLevel}` : "",
+        fact.realm ? `境界=${fact.realm}` : "",
+        fact.currentLocation ? `当前位置=${fact.currentLocation}` : "",
+        fact.availability ? `可出场状态=${fact.availability}` : "",
+        fact.currentState
+          ? pendingReviewFields.has("currentState")
+            ? `当前状态(待确认，如与最新剧情冲突可按合理逻辑调整)=${fact.currentState}`
+            : `当前状态=${fact.currentState}`
+          : "",
+        fact.currentGoal
+          ? pendingReviewFields.has("currentGoal")
+            ? `当前目标(待确认，如与最新剧情冲突可按合理逻辑调整)=${fact.currentGoal}`
+            : `当前目标=${fact.currentGoal}`
+          : "",
+        fact.prohibitions.length > 0 ? `禁止误写=${fact.prohibitions.join(" / ")}` : "",
+      ], 12);
+      return `- ${fact.name}: ${parts.join(" | ")}`;
+    }),
+  ].filter(Boolean).join("\n");
+}
+
+function buildResourceItemLine(item: NonNullable<ChapterWriteContext["characterResourceContext"]>["availableItems"][number]): string {
+  const holder = item.holderCharacterName ? `holder=${item.holderCharacterName}` : "holder=unknown";
+  const window = item.expectedUseStartChapterOrder || item.expectedUseEndChapterOrder
+    ? `window=${item.expectedUseStartChapterOrder ?? "?"}-${item.expectedUseEndChapterOrder ?? "?"}`
+    : "";
+  const constraints = item.constraints.length > 0 ? `constraints=${item.constraints.slice(0, 2).join(" / ")}` : "";
+  return `${item.name} [${item.status}; ${holder}; ${item.narrativeFunction}] ${item.summary}${window ? ` | ${window}` : ""}${constraints ? ` | ${constraints}` : ""}`;
+}
+
+function buildResourceProposalLine(item: NonNullable<ChapterWriteContext["characterResourceContext"]>["pendingProposalItems"][number]): string {
+  const evidence = item.evidence[0] ? ` | evidence=${item.evidence[0]}` : "";
+  return `${item.summary} [risk=${item.riskLevel}; status=${item.status}]${evidence}`;
+}
+
+export function buildCharacterResourceContextBlock(writeContext: ChapterWriteContext): string {
+  const context = writeContext.characterResourceContext;
+  if (!context) {
+    return "";
+  }
+  return [
+    `Resource ledger summary: ${context.summary}`,
+    toListBlock("Available resources", context.availableItems.slice(0, 6).map(buildResourceItemLine)),
+    toListBlock("Needs setup before use", context.setupNeededItems.slice(0, 5).map(buildResourceItemLine)),
+    toListBlock("Unavailable or risky to reuse", context.blockedItems.slice(0, 5).map(buildResourceItemLine)),
+    toListBlock("High-risk committed resources", context.highRiskCommittedItems.slice(0, 4).map(buildResourceItemLine)),
+    toListBlock("Pending resource proposals (not committed)", context.pendingProposalItems.slice(0, 4).map(buildResourceProposalLine)),
+    toListBlock("Resource risk signals", context.riskSignals.slice(0, 5).map((item) => `${item.severity}: ${item.summary}`)),
+  ].filter(Boolean).join("\n");
 }

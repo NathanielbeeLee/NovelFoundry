@@ -112,6 +112,14 @@ Retrieval puts the complete required names before optional mission text. These
 requirements may exceed soft budgets and cost more; they do not expand the model
 window or introduce a new global quality stop.
 
+### POV-scoped secret isolation and secret-text-free writer guardrails
+
+Prose-generating context blocks (`buildChapterWriterContextBlocks` in `full`, `incremental`, and `repair` modes, plus `buildChapterRepairContextBlocks`) enforce POV knowledge boundaries through `povKnowledgePolicy`:
+
+- **Single-POV vs. ensemble resolution**: `resolveWriterPovScope` binds `mode: "limited"` when an explicit `povCharacterId` is provided, when `narrativePov` is `first_person`/`third_limited`, or when the planned cast has a single character; multi-character ensemble chapters without an explicit single POV stay in `mode: "ensemble"` so every planned character keeps their attributed cast knowledge while still obeying withheld-secret guards.
+- **No raw secret text in negative constraints**: secrets held only by non-POV characters and withheld `protectedSecrets` are never quoted verbatim into Writer or Repair prompt blocks (`state_goal`, `chapter_mission.riskNotes`, `obligation_contract.forbiddenCrossings`, `payoff_directives`, `chapter_boundary`, `repair_boundaries`, `local_state`, `character_hard_facts`, `participant_subset`, or `character_dynamics`). Instead, Writer and Repair receive an abstract, secret-text-free behavioral guardrail (`信息隔离约束`), while in `limited` POV mode non-POV characters' private `CharacterMindSnapshot` (`plannedCast.knowledge` and `mindGuidance`) are excluded and the active POV character retains private access to secrets they hold.
+- **Audit visibility**: `review` mode (`buildChapterReviewContextBlocks`) keeps temporally bounded confirmed state, boundary rules, and local quality debt (`historical_issues`) visible so chapter auditing can verify continuity and detect premature disclosures without seeing future chapters.
+
 ## Index and lifecycle rules
 
 A document version must be indexed before it is searchable. Archiving is

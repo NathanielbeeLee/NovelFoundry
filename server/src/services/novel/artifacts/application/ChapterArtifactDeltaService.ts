@@ -5,7 +5,11 @@ import {
   buildPayoffLedgerVersionFingerprint,
   PayoffLedgerConcurrentUpdateError,
 } from "../../../payoff/domain/payoffLedgerConsistency";
+import {
+  projectPayoffRowsForChapterOrder,
+} from "../../../payoff/domain/payoffTemporalScope";
 import { stateService } from "../../../state/StateService";
+import { hasNonBlankChapterAfter } from "../../../state/infrastructure/TrustedSnapshotSelector";
 import { characterMindService } from "../../characterMind/CharacterMindService";
 import { characterResourceLedgerService } from "../../characterResource/CharacterResourceLedgerService";
 import { characterResourceStaleScanService } from "../../characterResource/CharacterResourceStaleScanService";
@@ -41,7 +45,7 @@ export class ChapterArtifactDeltaService {
       throw new Error("章节正文为空，无法提取资产 delta。");
     }
 
-    const [novel, chapter, chapters, characters, existingResources, payoffRows] = await Promise.all([
+    const [novel, chapter, chapters, characters, payoffRows] = await Promise.all([
       prisma.novel.findUnique({
         where: { id: input.novelId },
         select: { title: true },
@@ -67,7 +71,6 @@ export class ChapterArtifactDeltaService {
           currentState: true,
         },
       }),
-      characterResourceLedgerService.listResources(input.novelId).catch(() => []),
       prisma.payoffLedgerItem.findMany({
         where: { novelId: input.novelId },
         orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
@@ -78,13 +81,35 @@ export class ChapterArtifactDeltaService {
       throw new Error("小说或章节不存在，无法提取资产 delta。");
     }
 
-    const expectedPayoffLedgerVersion = buildPayoffLedgerVersionFingerprint(payoffRows);
-    const activeCharacterDialogueInfluences = await this.characters.listActiveCharacterDialogueInfluences({
-      novelId: input.novelId,
-      chapterOrder: chapter.order,
-    }).catch(() => []);
+    const temporalUpperBound = Math.max(0, chapter.order - 1);
+    const [existingResources, activeCharacterDialogueInfluences, previousSnapshot, hasLaterWrittenChapters] = await Promise.all([
+      characterResourceLedgerService.listResources(input.novelId, {
+        beforeChapterOrder: temporalUpperBound,
+      }).catch(() => []),
+      this.characters.listActiveCharacterDialogueInfluences({
+        novelId: input.novelId,
+        chapterOrder: chapter.order,
+      }).catch(() => []),
+      typeof stateService.getFoldedSnapshotBeforeChapter === "function"
+        ? stateService.getFoldedSnapshotBeforeChapter(input.novelId, chapter.order)
+        : stateService.getLatestSnapshotBeforeChapter(input.novelId, chapter.order),
+      hasNonBlankChapterAfter(prisma, input.novelId, chapter.order),
+    ]);
 
-    const previousSnapshot = await stateService.getLatestSnapshotBeforeChapter(input.novelId, chapter.order);
+    const expectedPayoffLedgerVersion = buildPayoffLedgerVersionFingerprint(payoffRows);
+    const chapterOrderMap = new Map(chapters.map((ch) => [ch.id, ch.order]));
+    const scopedPayoffRows = projectPayoffRowsForChapterOrder(payoffRows, temporalUpperBound, chapterOrderMap);
+    const foldedStateByCharacterId = new Map(
+      (previousSnapshot?.characterStates ?? []).map((item) => [item.characterId, item]),
+    );
+    const promptCharacters: CharacterLookupItem[] = characters.map((character) => {
+      const folded = foldedStateByCharacterId.get(character.id);
+      return {
+        ...character,
+        currentGoal: folded?.currentGoal ?? (!hasLaterWrittenChapters ? character.currentGoal : null),
+        currentState: folded?.summary ?? (!hasLaterWrittenChapters ? character.currentState : null),
+      };
+    });
     const contentHash = buildContentHash(content);
     const result = await runStructuredPrompt({
       asset: chapterArtifactDeltaPrompt,
@@ -96,10 +121,10 @@ export class ChapterArtifactDeltaService {
           chapter.taskSheet?.trim() || chapter.expectation?.trim() || "无明确章节目标",
           2400,
         ),
-        characterRosterText: this.buildCharacterRosterText(characters),
+        characterRosterText: this.buildCharacterRosterText(promptCharacters),
         previousStateText: stringifyPreviousState(previousSnapshot),
         existingResourceText: stringifyChapterResourceText(existingResources),
-        existingPayoffText: stringifyPayoffText(payoffRows.slice(0, 30)),
+        existingPayoffText: stringifyPayoffText(scopedPayoffRows.slice(0, 30)),
         activeCharacterDialogueInfluenceText: stringifyActiveCharacterDialogueInfluenceText(activeCharacterDialogueInfluences),
         chapterContent: content,
       },
