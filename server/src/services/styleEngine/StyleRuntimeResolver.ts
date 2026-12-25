@@ -5,6 +5,27 @@ import { StyleCompiler } from "./StyleCompiler";
 import { StyleProfileService } from "./StyleProfileService";
 import { sanitizeStyleContextForGeneration } from "./styleGenerationSanitizer";
 
+function stripRuntimeProfileSourceContent(profile: StyleProfile): StyleProfile {
+  if (profile.sourceContent == null) {
+    return profile;
+  }
+  return {
+    ...profile,
+    sourceContent: null,
+  };
+}
+
+function stripRuntimeContextSourceContent(context: ResolvedStyleContext): ResolvedStyleContext {
+  return {
+    ...context,
+    matchedBindings: context.matchedBindings.map((binding) => (
+      binding.styleProfile
+        ? { ...binding, styleProfile: stripRuntimeProfileSourceContent(binding.styleProfile) }
+        : binding
+    )),
+  };
+}
+
 function buildDirectTaskBinding(profile: StyleProfile): StyleBinding {
   const timestamp = new Date().toISOString();
   return {
@@ -68,21 +89,23 @@ export class StyleRuntimeResolver {
         styleAntiAiRuleIds: styleSpecificRules.map((rule) => rule.id),
       });
 
+      const sanitizedContext = stripRuntimeContextSourceContent(sanitizeStyleContextForGeneration({
+        matchedBindings,
+        compiledBlocks,
+        effectiveStyleProfileId: profile.id,
+        taskStyleProfileId: input.taskStyleProfileId?.trim() || input.styleProfileId.trim(),
+        activeSourceTargets: ["task"],
+        activeSourceLabels: baselineRules.length > 0 ? ["TASK", "GLOBAL_BASELINE"] : ["TASK"],
+        maturity: compiledBlocks.contract.meta.maturity,
+        usesGlobalAntiAiBaseline: baselineRules.length > 0,
+        globalAntiAiRuleIds: baselineRules.map((rule) => rule.id),
+        styleAntiAiRuleIds: styleSpecificRules.map((rule) => rule.id),
+      }));
+
       return {
-        context: sanitizeStyleContextForGeneration({
-          matchedBindings,
-          compiledBlocks,
-          effectiveStyleProfileId: profile.id,
-          taskStyleProfileId: input.taskStyleProfileId?.trim() || input.styleProfileId.trim(),
-          activeSourceTargets: ["task"],
-          activeSourceLabels: baselineRules.length > 0 ? ["TASK", "GLOBAL_BASELINE"] : ["TASK"],
-          maturity: compiledBlocks.contract.meta.maturity,
-          usesGlobalAntiAiBaseline: baselineRules.length > 0,
-          globalAntiAiRuleIds: baselineRules.map((rule) => rule.id),
-          styleAntiAiRuleIds: styleSpecificRules.map((rule) => rule.id),
-        }),
+        context: sanitizedContext,
         antiAiRules,
-        primaryProfile: profile,
+        primaryProfile: stripRuntimeProfileSourceContent(profile),
       };
     }
 
@@ -105,12 +128,14 @@ export class StyleRuntimeResolver {
       };
     }
 
-    const context = await this.bindingService.resolveForGeneration({
+    const context = stripRuntimeContextSourceContent(await this.bindingService.resolveForGeneration({
       novelId: input.novelId,
       chapterId: input.chapterId,
       taskStyleProfileId: input.taskStyleProfileId,
-    });
-    const primaryProfile = context.matchedBindings[0]?.styleProfile ?? null;
+    }));
+    const primaryProfile = context.matchedBindings[0]?.styleProfile
+      ? stripRuntimeProfileSourceContent(context.matchedBindings[0].styleProfile)
+      : null;
     const antiAiPolicy = await this.antiAiPolicyResolver.resolveFromBindings({
       matchedBindings: context.matchedBindings,
       effectiveStyleProfileId: context.effectiveStyleProfileId,

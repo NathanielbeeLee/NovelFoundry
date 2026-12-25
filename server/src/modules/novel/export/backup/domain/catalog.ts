@@ -30,7 +30,7 @@ export const BACKUP_ENUMS: Record<string, string[]> = {
   RagJobType: ["upsert","delete","rebuild"],
   RagJobStatus: ["queued","running","succeeded","failed","cancelled"],
   KnowledgeDocumentStatus: ["enabled","disabled","archived"],
-  KnowledgeDocumentKind: ["user_upload","analysis_published"],
+  KnowledgeDocumentKind: ["user_upload","analysis_published","reference_novel"],
   KnowledgeIndexStatus: ["idle","queued","running","succeeded","failed"],
   KnowledgeBindingTargetType: ["novel","world"],
   BookAnalysisStatus: ["draft","queued","running","succeeded","failed","cancelled","archived"],

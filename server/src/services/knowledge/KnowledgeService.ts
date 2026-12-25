@@ -212,20 +212,25 @@ export class KnowledgeService {
     if (kind === "analysis_published" && !sourceAnalysisId) {
       throw new Error("Published analysis documents require sourceAnalysisId.");
     }
+    const skipAutoIndex = kind === "reference_novel";
 
     const document = await prisma.$transaction(async (tx) => {
+      // Reference novels are never merged by title so uploading a same-titled book
+      // cannot silently overwrite another novel's bound knowledge document.
       const existing = sourceAnalysisId
         ? await tx.knowledgeDocument.findUnique({
           where: { sourceAnalysisId },
         })
-        : await tx.knowledgeDocument.findFirst({
-          where: {
-            title,
-            kind: "user_upload",
-            status: { not: "archived" },
-          },
-          orderBy: { updatedAt: "desc" },
-        });
+        : kind === "reference_novel"
+          ? null
+          : await tx.knowledgeDocument.findFirst({
+            where: {
+              title,
+              kind: "user_upload",
+              status: { not: "archived" },
+            },
+            orderBy: { updatedAt: "desc" },
+          });
 
       if (existing) {
         if (existing.status === "archived") {
@@ -250,7 +255,7 @@ export class KnowledgeService {
             sourceAnalysisId,
             activeVersionId: version.id,
             activeVersionNumber: nextVersionNumber,
-            latestIndexStatus: "queued",
+            latestIndexStatus: skipAutoIndex ? "idle" : "queued",
           },
           include: {
             versions: {
@@ -267,7 +272,7 @@ export class KnowledgeService {
           kind,
           sourceAnalysisId,
           status: "enabled",
-          latestIndexStatus: "queued",
+          latestIndexStatus: skipAutoIndex ? "idle" : "queued",
         },
       });
       const version = await tx.knowledgeDocumentVersion.create({
@@ -293,7 +298,9 @@ export class KnowledgeService {
       });
     });
 
-    this.queueKnowledgeRebuild(document.id, input.indexPayload);
+    if (!skipAutoIndex) {
+      this.queueKnowledgeRebuild(document.id, input.indexPayload);
+    }
     const detail = await this.getDocumentById(document.id);
     if (!detail) {
       throw new Error("Knowledge document not found after creation.");
@@ -334,6 +341,7 @@ export class KnowledgeService {
           charCount: normalizedContent.length,
         },
       });
+      const skipAutoIndex = existing.kind === "reference_novel";
       return tx.knowledgeDocument.update({
         where: { id: documentId },
         data: {
@@ -341,7 +349,7 @@ export class KnowledgeService {
           fileName,
           activeVersionId: version.id,
           activeVersionNumber: nextVersionNumber,
-          latestIndexStatus: "queued",
+          latestIndexStatus: skipAutoIndex ? "idle" : "queued",
         },
         include: {
           versions: {
@@ -351,7 +359,9 @@ export class KnowledgeService {
       });
     });
 
-    this.queueKnowledgeRebuild(document.id, input.indexPayload);
+    if (document.kind !== "reference_novel") {
+      this.queueKnowledgeRebuild(document.id, input.indexPayload);
+    }
     const detail = await this.getDocumentById(document.id);
     if (!detail) {
       throw new Error("Knowledge document not found after version creation.");
@@ -363,7 +373,7 @@ export class KnowledgeService {
     const document = await prisma.$transaction(async (tx) => {
       const existing = await tx.knowledgeDocument.findUnique({
         where: { id: documentId },
-        select: { status: true },
+        select: { status: true, kind: true },
       });
       if (!existing) {
         throw new Error("Knowledge document not found.");
@@ -380,12 +390,13 @@ export class KnowledgeService {
       if (!version) {
         throw new Error("Knowledge document version not found.");
       }
+      const skipAutoIndex = existing.kind === "reference_novel";
       return tx.knowledgeDocument.update({
         where: { id: documentId },
         data: {
           activeVersionId: version.id,
           activeVersionNumber: version.versionNumber,
-          latestIndexStatus: "queued",
+          latestIndexStatus: skipAutoIndex ? "idle" : "queued",
         },
         include: {
           versions: {
@@ -395,7 +406,9 @@ export class KnowledgeService {
       });
     });
 
-    this.queueKnowledgeRebuild(document.id);
+    if (document.kind !== "reference_novel") {
+      this.queueKnowledgeRebuild(document.id);
+    }
     const detail = await this.getDocumentById(document.id);
     if (!detail) {
       throw new Error("Knowledge document not found after version activation.");
@@ -415,6 +428,9 @@ export class KnowledgeService {
     }
     if (document.status === "archived") {
       throw new Error("Archived knowledge documents must be restored before reindexing.");
+    }
+    if (document.kind === "reference_novel") {
+      throw new Error("参考小说原文仅用于拆书分析，不参与通用写作知识库索引。");
     }
     await this.enableRagForManualReindex();
     const updated = await prisma.knowledgeDocument.update({
@@ -436,17 +452,20 @@ export class KnowledgeService {
     }
     const shouldArchiveDocument = document.status !== "archived" && status === "archived";
     const shouldRestoreArchivedDocument = document.status === "archived" && status !== "archived";
+    const shouldQueueRestoreIndex = shouldRestoreArchivedDocument
+      && Boolean(document.activeVersionId)
+      && document.kind !== "reference_novel";
     const updated = await prisma.knowledgeDocument.update({
       where: { id: documentId },
       data: {
         status,
         ...(status === "archived" ? { latestIndexStatus: "idle" } : {}),
-        ...(shouldRestoreArchivedDocument && document.activeVersionId ? { latestIndexStatus: "queued" } : {}),
+        ...(shouldQueueRestoreIndex ? { latestIndexStatus: "queued" } : {}),
       },
     });
     if (shouldArchiveDocument) {
       this.queueKnowledgeDelete(documentId);
-    } else if (shouldRestoreArchivedDocument && document.activeVersionId) {
+    } else if (shouldQueueRestoreIndex) {
       this.queueKnowledgeRebuild(documentId);
     }
     return updated;

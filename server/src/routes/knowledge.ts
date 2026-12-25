@@ -13,7 +13,7 @@ const knowledgeService = new KnowledgeService();
 const documentChapterService = new DocumentChapterService();
 
 const documentStatusSchema = z.enum(["enabled", "disabled", "archived"]);
-const documentKindSchema = z.enum(["user_upload", "analysis_published"]);
+const documentKindSchema = z.enum(["user_upload", "analysis_published", "reference_novel"]);
 
 const listDocumentsQuerySchema = z.object({
   keyword: z.string().trim().optional(),
@@ -38,6 +38,7 @@ const createDocumentSchema = z.object({
   title: z.string().trim().optional(),
   fileName: z.string().trim().min(1),
   content: z.string().min(1),
+  kind: z.enum(["user_upload", "reference_novel"]).optional(),
 });
 
 const createVersionSchema = z.object({

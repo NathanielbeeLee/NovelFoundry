@@ -1,5 +1,9 @@
 import { prisma } from "../../db/prisma";
 import { novelReferenceService } from "../novel/NovelReferenceService";
+import {
+  filterDocumentIdsForOriginalGeneration,
+  isNovelInExplicitContinuationMode,
+} from "../knowledge/domain/originalGenerationAccessPolicy";
 
 const MAX_DOCUMENT_REFERENCE_CHARS = 2_400;
 const MAX_ANALYSIS_SUMMARY_CHARS = 400;
@@ -24,10 +28,10 @@ export async function buildReferenceContext(input: {
   knowledgeDocumentIds?: string[];
   bookAnalysisIds?: string[];
 }): Promise<string> {
-  const knowledgeDocumentIds = dedupeIds(input.knowledgeDocumentIds);
-  const bookAnalysisIds = dedupeIds(input.bookAnalysisIds);
+  const requestedKnowledgeDocumentIds = dedupeIds(input.knowledgeDocumentIds);
+  const requestedBookAnalysisIds = dedupeIds(input.bookAnalysisIds);
 
-  if (knowledgeDocumentIds.length === 0 && bookAnalysisIds.length === 0) {
+  if (requestedKnowledgeDocumentIds.length === 0 && requestedBookAnalysisIds.length === 0) {
     if (input.novelId?.trim()) {
       const ref = await novelReferenceService.buildReferenceForStage(
         input.novelId.trim(),
@@ -35,6 +39,18 @@ export async function buildReferenceContext(input: {
       );
       return ref ? clipText(ref, MAX_REFERENCE_CONTEXT_CHARS) : "";
     }
+    return "";
+  }
+
+  const allowContinuation = await isNovelInExplicitContinuationMode(input.novelId);
+  const knowledgeDocumentIds = allowContinuation
+    ? requestedKnowledgeDocumentIds
+    : await filterDocumentIdsForOriginalGeneration(requestedKnowledgeDocumentIds, {
+        novelId: input.novelId,
+        allowContinuationMode: false,
+      });
+  const bookAnalysisIds = allowContinuation ? requestedBookAnalysisIds : [];
+  if (knowledgeDocumentIds.length === 0 && bookAnalysisIds.length === 0) {
     return "";
   }
 

@@ -98,6 +98,8 @@ export interface RagSearchOptions {
   maxChapterOrder?: number;
   /** 严格限制仅召回显式绑定的知识文档，禁止无绑定时回退全局知识库 */
   strictKnowledgeBindings?: boolean;
+  /** 原创生成防串书门禁：拦截参考小说原文、已发布拆书报告与历史拆书关联文档 */
+  originalGenerationOnly?: boolean;
   /** 当前章节序号，用于叙事距离衰减：距离越近的章节权重越高 */
   currentChapterOrder?: number;
   /** 距离衰减系数，默认 0.05，越大衰减越快 */

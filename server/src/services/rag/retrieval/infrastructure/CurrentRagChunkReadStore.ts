@@ -1,6 +1,11 @@
 import type { KnowledgeBindingTargetType } from "@novelfoundry/shared/types/knowledge";
 import { prisma } from "../../../../db/prisma";
 import { buildContentHash } from "../../../novel/artifacts/persistence";
+import {
+  getAnalyzedDocumentIdSet,
+  isDocumentAllowedForOriginalGeneration,
+  isNovelInExplicitContinuationMode,
+} from "../../../knowledge/domain/originalGenerationAccessPolicy";
 import type { RagOwnerType, RagRetrievalPurpose, RetrievedChunk } from "../../types";
 import { buildSummarySourceHash, isVectorChunkReadyForConfig } from "../../indexing/sourceIdentity";
 
@@ -8,6 +13,7 @@ export interface FilterCurrentRagChunksOptions {
   maxChapterOrder?: number;
   purpose?: RagRetrievalPurpose;
   strictKnowledgeBindings?: boolean;
+  originalGenerationOnly?: boolean;
   bindingTarget?: {
     targetType: KnowledgeBindingTargetType;
     targetId: string;
@@ -51,6 +57,11 @@ export async function filterCurrentRagChunks(
   const maxChapterOrder = hasChapterBound ? options.maxChapterOrder! : undefined;
   const isTemporalPurpose = Boolean(options.purpose && TEMPORAL_PURPOSES.has(options.purpose));
   const strictKnowledgeBindings = Boolean(options.strictKnowledgeBindings ?? isTemporalPurpose);
+  const originalGenerationOnly = Boolean(options.originalGenerationOnly ?? isTemporalPurpose);
+  const allowContinuation = originalGenerationOnly && options.bindingTarget?.targetType === "novel"
+    ? await isNovelInExplicitContinuationMode(options.bindingTarget.targetId)
+    : false;
+  const enforceOriginalDocumentPolicy = originalGenerationOnly && !allowContinuation;
   // In chapter-scoped temporal modes, a missing bound or <= 0 bound means zero historical chapters allowed.
   const blockAllChapterScopedOwners = (isTemporalPurpose && !hasChapterBound)
     || (hasChapterBound && maxChapterOrder! <= 0);
@@ -62,7 +73,7 @@ export async function filterCurrentRagChunks(
   const recordsById = new Map(records.map((record) => [record.id, record]));
   const timelineIds = records.filter((row) => row.ownerType === "character_timeline").map((row) => row.ownerId);
   const factIds = records.filter((row) => row.ownerType === "consistency_fact").map((row) => row.ownerId);
-  const knowledgeDocIds = strictKnowledgeBindings
+  const knowledgeDocIds = (strictKnowledgeBindings || enforceOriginalDocumentPolicy)
     ? Array.from(new Set(records.filter((row) => row.ownerType === "knowledge_document").map((row) => row.ownerId)))
     : [];
 
@@ -82,7 +93,12 @@ export async function filterCurrentRagChunks(
     knowledgeDocIds.length
       ? prisma.knowledgeDocument.findMany({
           where: { id: { in: knowledgeDocIds } },
-          select: { id: true, status: true, activeVersionId: true },
+          select: {
+            id: true,
+            kind: true,
+            status: true,
+            activeVersionId: true,
+          },
         })
       : [],
     knowledgeDocIds.length && strictKnowledgeBindings && options.bindingTarget
@@ -101,6 +117,9 @@ export async function filterCurrentRagChunks(
   const factById = new Map(facts.map((row) => [row.id, row]));
   const knowledgeDocById = new Map(knowledgeDocs.map((row) => [row.id, row]));
   const activeBoundDocIds = new Set(activeBindings.map((row) => row.documentId));
+  const analyzedDocIds = enforceOriginalDocumentPolicy && knowledgeDocIds.length > 0
+    ? await getAnalyzedDocumentIdSet(knowledgeDocIds)
+    : new Set<string>();
 
   const chapterIds = Array.from(new Set([
     ...records
@@ -180,16 +199,30 @@ export async function filterCurrentRagChunks(
     if (isTemporalPurpose && record.ownerType === "bible" && metadata.bibleScope !== "static_rules") {
       return [];
     }
-    if (record.ownerType === "knowledge_document" && strictKnowledgeBindings) {
+    if (record.ownerType === "knowledge_document" && (strictKnowledgeBindings || enforceOriginalDocumentPolicy)) {
       const doc = knowledgeDocById.get(record.ownerId);
       if (!doc || doc.status !== "enabled") {
         return [];
       }
-      if (options.bindingTarget && !activeBoundDocIds.has(record.ownerId)) {
-        return [];
+      if (enforceOriginalDocumentPolicy) {
+        const rawCount = (doc as unknown as { _count?: { bookAnalyses?: unknown } })._count?.bookAnalyses;
+        const inlineCount = typeof rawCount === "number" && Number.isFinite(rawCount) ? rawCount : 0;
+        if (!isDocumentAllowedForOriginalGeneration({
+          id: doc.id,
+          kind: doc.kind ?? "user_upload",
+          status: doc.status,
+          hasBookAnalyses: inlineCount > 0 || analyzedDocIds.has(doc.id),
+        })) {
+          return [];
+        }
       }
-      if (!options.bindingTarget) {
-        return [];
+      if (strictKnowledgeBindings) {
+        if (options.bindingTarget && !activeBoundDocIds.has(record.ownerId)) {
+          return [];
+        }
+        if (!options.bindingTarget) {
+          return [];
+        }
       }
       if (typeof metadata.activeVersionId === "string" && doc.activeVersionId && metadata.activeVersionId !== doc.activeVersionId) {
         return [];

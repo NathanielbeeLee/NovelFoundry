@@ -4,6 +4,11 @@ import type { ResearchAnchor, ResearchSourceInput, ResearchSourceView } from "@n
 import { RESEARCH_ADOPTION_LIMIT } from "@novelfoundry/shared/types/knowledgeResearch";
 import { prisma } from "../../../../db/prisma";
 import { AppError } from "../../../../middleware/errorHandler";
+import {
+  assertDocumentAllowedForOriginalResearch,
+  getAnalyzedDocumentIdSet,
+  isDocumentAllowedForOriginalGeneration,
+} from "../../domain/originalGenerationAccessPolicy";
 import { researchContentHash, isResearchSourceFresh, isResearchFindingFresh, groundResearchFindings } from "../domain/researchPolicy";
 
 const sourceInclude = { documentVersion: { include: { document: true } } } as const;
@@ -108,6 +113,10 @@ export async function setResearchAdoption(documentId: string, findingId: string,
     if (!finding || finding.source.documentVersion.documentId !== documentId) throw new AppError("没有找到该资料结论。", 404);
     if (adopt) {
       await lockDocument(tx, documentId, finding.source.documentVersionId);
+      const access = await assertDocumentAllowedForOriginalResearch(documentId, tx as unknown as typeof prisma);
+      if (!access.allowed) {
+        throw new AppError(access.reason ?? "参考小说原文或拆书文档不能直接采用为原创研究摘录。", 403);
+      }
       const source = finding.source;
       const locked = await tx.$executeRaw`UPDATE "KnowledgeResearchSource" SET "id" = "id"
         WHERE "id" = ${source.id} AND "revision" = ${source.revision} AND "enabled" = true`;
@@ -137,7 +146,22 @@ export async function readResearchAnchors(novelId: string): Promise<ResearchAnch
   const rows = await prisma.knowledgeResearchAdoption.findMany({
     where: { novelId, revokedAt: null }, orderBy: { createdAt: "asc" }, include: { finding: { include: findingInclude } },
   });
-  const anchors = rows.filter(row => isResearchFindingFresh(row.finding, row.finding.source)).map(row => anchor(row.finding));
+  const docIds = rows.map((row) => row.finding.source.documentVersion.document.id);
+  const analyzedIds = await getAnalyzedDocumentIdSet(docIds);
+  const anchors = rows
+    .filter((row) => {
+      if (!isResearchFindingFresh(row.finding, row.finding.source)) {
+        return false;
+      }
+      const doc = row.finding.source.documentVersion.document;
+      return isDocumentAllowedForOriginalGeneration({
+        id: doc.id,
+        kind: doc.kind,
+        status: doc.status,
+        hasBookAnalyses: analyzedIds.has(doc.id),
+      });
+    })
+    .map(row => anchor(row.finding));
   if (anchors.length > RESEARCH_ADOPTION_LIMIT) throw new AppError("研究结论超过上限，请先撤销多余条目。", 409);
   return anchors;
 }

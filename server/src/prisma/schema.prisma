@@ -74,6 +74,7 @@ enum KnowledgeDocumentStatus {
 enum KnowledgeDocumentKind {
   user_upload
   analysis_published
+  reference_novel
 }
 
 enum KnowledgeIndexStatus {

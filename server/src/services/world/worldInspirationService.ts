@@ -351,7 +351,9 @@ export async function analyzeWorldInspiration(
 
   const activeKnowledgeDocuments = await listActiveKnowledgeDocumentContents(
     uniqueKnowledgeDocumentIds(nextInput.knowledgeDocumentIds),
-    { allowDisabled: true },
+    nextInput.mode === "reference"
+      ? { allowDisabled: true }
+      : { allowDisabled: false, originalGenerationOnly: true },
   );
   if (activeKnowledgeDocuments.length > 0) {
     nextInput = {

@@ -457,6 +457,7 @@ export class HybridRetrievalService {
       const facets = normalizeRagFacets(options.facets);
       const isTemporalPurpose = Boolean(options.purpose && TEMPORAL_RETRIEVAL_PURPOSES.has(options.purpose));
       const strictKnowledgeBindings = options.strictKnowledgeBindings ?? isTemporalPurpose;
+      const originalGenerationOnly = options.originalGenerationOnly ?? isTemporalPurpose;
       const effectiveMaxChapterOrder = typeof options.maxChapterOrder === "number" && Number.isFinite(options.maxChapterOrder)
         ? options.maxChapterOrder
         : (isTemporalPurpose && typeof options.currentChapterOrder === "number" && Number.isFinite(options.currentChapterOrder)
@@ -487,7 +488,9 @@ export class HybridRetrievalService {
           targetType: bindingTarget?.targetType,
           targetId: bindingTarget?.targetId,
           knowledgeDocumentIds: options.knowledgeDocumentIds,
-          allowGlobalFallback: !strictKnowledgeBindings,
+          allowGlobalFallback: !strictKnowledgeBindings && !originalGenerationOnly,
+          originalGenerationOnly,
+          allowContinuationMode: Boolean(options.novelId),
         })
         : [];
       let activeVectorConfigFingerprint = buildActiveVectorConfigFingerprint();
@@ -500,6 +503,7 @@ export class HybridRetrievalService {
         maxChapterOrder: effectiveMaxChapterOrder,
         purpose: options.purpose,
         strictKnowledgeBindings,
+        originalGenerationOnly,
         bindingTarget,
         vectorConfigFingerprint: activeVectorConfigFingerprint,
         vectorConfig: activeVectorConfig,

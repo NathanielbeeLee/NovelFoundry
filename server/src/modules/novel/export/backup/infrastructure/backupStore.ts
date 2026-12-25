@@ -83,6 +83,24 @@ export async function readBookSnapshot(tx: BackupTransaction, novelId: string): 
     for (const world of tables.World ?? []) await collect("KnowledgeBinding", { targetType: "world", targetId: world.id });
     await collectIds("ImageAsset", "id", [...referencedImageIds(tables)]);
   }
+  const exportedDocs = tables.KnowledgeDocument ?? [];
+  const candidateUploadIds = exportedDocs
+    .filter((row) => row.kind === "user_upload" && typeof row.id === "string")
+    .map((row) => row.id as string);
+  if (candidateUploadIds.length > 0 && typeof (tx as unknown as { bookAnalysis?: { findMany?: unknown } }).bookAnalysis?.findMany === "function") {
+    const analyzedRows = await (tx as unknown as {
+      bookAnalysis: { findMany: (args: unknown) => Promise<Array<{ documentId: string }>> };
+    }).bookAnalysis.findMany({
+      where: { documentId: { in: candidateUploadIds } },
+      select: { documentId: true },
+    });
+    const analyzedDocIds = new Set(analyzedRows.map((row) => row.documentId));
+    for (const row of exportedDocs) {
+      if (row.kind === "user_upload" && typeof row.id === "string" && analyzedDocIds.has(row.id)) {
+        row.kind = "reference_novel";
+      }
+    }
+  }
   verifyClosure(tables, novelId);
   return { tables, warnings };
 }

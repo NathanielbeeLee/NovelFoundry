@@ -459,6 +459,8 @@ export const novelReadToolDefinitions: Partial<
         novelId: input.novelId,
         worldId: input.worldId,
         finalTopK: input.topK ?? 6,
+        strictKnowledgeBindings: Boolean(input.novelId || input.worldId),
+        originalGenerationOnly: true,
       });
       const hitCount = contextBlock ? contextBlock.split("[RAG-").length - 1 : 0;
       return searchKnowledgeOutput.parse({

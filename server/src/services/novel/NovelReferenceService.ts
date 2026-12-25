@@ -306,21 +306,32 @@ export class NovelReferenceService {
     return analysis ? toResolvedAnalysis(analysis) : null;
   }
 
-  async resolveKnowledgeContentsForNovel(novelId: string): Promise<
+  async resolveKnowledgeContentsForNovel(
+    novelId: string,
+    options?: { allowContinuationMode?: boolean },
+  ): Promise<
     Array<{
       id: string;
       title: string;
       content: string;
     }>
   > {
+    const allowContinuation = options?.allowContinuationMode === true;
     const documentIds = await resolveKnowledgeDocumentIds({
       targetType: "novel",
       targetId: novelId,
+      allowGlobalFallback: false,
+      originalGenerationOnly: !allowContinuation,
+      allowContinuationMode: allowContinuation,
     });
     if (documentIds.length === 0) {
       return [];
     }
-    const contents = await listActiveKnowledgeDocumentContents(documentIds);
+    const contents = await listActiveKnowledgeDocumentContents(documentIds, {
+      originalGenerationOnly: !allowContinuation,
+      novelId,
+      allowContinuationMode: allowContinuation,
+    });
     return contents.map((item) => ({
       id: item.id,
       title: item.title,
@@ -345,10 +356,12 @@ export class NovelReferenceService {
 
   async buildReferenceForStage(novelId: string, stage: NovelReferenceStage): Promise<string> {
     try {
-      const [continuationConfig, analyses, knowledgeContents] = await Promise.all([
-        this.resolveContinuationAnalysisConfig(novelId),
-        this.resolveAnalysesForNovel(novelId),
-        this.resolveKnowledgeContentsForNovel(novelId),
+      const continuationConfig = await this.resolveContinuationAnalysisConfig(novelId);
+      const [analyses, knowledgeContents] = await Promise.all([
+        continuationConfig.enabled ? this.resolveAnalysesForNovel(novelId) : Promise.resolve([]),
+        this.resolveKnowledgeContentsForNovel(novelId, {
+          allowContinuationMode: continuationConfig.enabled,
+        }),
       ]);
 
       const parts: string[] = [];

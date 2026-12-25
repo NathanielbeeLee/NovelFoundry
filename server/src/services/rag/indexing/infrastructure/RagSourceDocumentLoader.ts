@@ -317,7 +317,7 @@ export class RagSourceDocumentLoader {
           where: { id: ownerId },
           include: { activeVersion: true },
         });
-        if (!document?.activeVersion || document.status === "archived") {
+        if (!document?.activeVersion || document.status === "archived" || document.kind === "reference_novel") {
           return [];
         }
         const content = normalizeRagText(document.activeVersion.content);
