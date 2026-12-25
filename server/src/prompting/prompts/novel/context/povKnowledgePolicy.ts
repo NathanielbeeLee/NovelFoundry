@@ -281,21 +281,29 @@ export function formatPayoffDirectiveForPrompt(
   item: ChapterWriteContext["payoffDirectives"][number],
   options: { enforcePovIsolation: boolean; withheldSecrets: string[] },
 ): string {
-  const safeTitle = options.enforcePovIsolation && containsWithheldSecret(item.title, options.withheldSecrets)
-    ? "受保护悬念线索"
-    : item.title;
-  const safeReason = options.enforcePovIsolation && containsWithheldSecret(item.reason, options.withheldSecrets)
-    ? "受保密边界约束，本章只保留氛围压力，不得提前揭示答案。"
-    : item.reason;
+  const leaksSecret = options.enforcePovIsolation && (
+    item.operation === "forbid"
+    || Boolean(item.forbiddenReveal)
+    || containsWithheldSecret(item.title, options.withheldSecrets)
+    || containsWithheldSecret(item.reason, options.withheldSecrets)
+    || containsWithheldSecret(item.ledgerKey ?? "", options.withheldSecrets)
+    || containsWithheldSecret(item.setupAnchorExcerpt ?? "", options.withheldSecrets)
+  );
+  if (leaksSecret) {
+    const handle = item.opaqueHandle?.trim() || "P01";
+    return `- [${handle}] 受保护悬念线索 [forbid] | constraint=受保密边界约束，仅维持悬念压力，不得提前揭示答案`;
+  }
   const revealNote = item.forbiddenReveal
-    ? (options.enforcePovIsolation
-        ? "constraint=受保密边界约束，仅维持悬念压力，不得提前揭示答案"
-        : `forbiddenReveal=${item.forbiddenReveal}`)
+    ? `forbiddenReveal=${item.forbiddenReveal}`
+    : "";
+  const anchorNote = item.setupAnchorExcerpt
+    ? `setupChapter=第${item.setupChapterOrder ?? "?"}章 | ${item.setupAnchorExcerpt}`
     : "";
   return [
-    `- ${safeTitle} [${item.operation}]`,
+    `- ${item.title} [${item.operation}]`,
     item.ledgerKey ? `ledger=${item.ledgerKey}` : "",
-    safeReason ? `reason=${safeReason}` : "",
+    item.reason ? `reason=${item.reason}` : "",
+    anchorNote,
     revealNote,
   ].filter(Boolean).join(" | ");
 }

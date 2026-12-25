@@ -109,6 +109,7 @@ function filterEvidenceForOrder(
     }
   }
   const firstSafeSummary = kept
+    .filter((item) => !(item as { __hostMeta?: unknown }).__hostMeta)
     .map((item) => (typeof item.summary === "string" ? item.summary.trim() : ""))
     .find(Boolean) ?? null;
   return {

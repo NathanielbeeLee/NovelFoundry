@@ -11,6 +11,13 @@ import {
   serializeLedgerJson,
 } from "../../../payoff/payoffLedgerShared";
 import {
+  buildVerifiedSetupAnchor,
+  isUserRetiredPayoff,
+  mergePayoffEvidenceWithHostMetadata,
+  type HostPayoffSetupAnchor,
+} from "../../../payoff/domain/payoffHostMetadata";
+import { buildContentHash } from "../domain/ChapterSourceIdentity";
+import {
   resolveSnapshotChapterReference,
   stateService,
 } from "../../../state/StateService";
@@ -225,11 +232,15 @@ export class ChapterArtifactStore {
     chapters: ChapterReference[];
     output: ChapterArtifactDeltaOutput;
     stateSnapshotId: string | null;
+    chapterContent?: string;
+    contentHash?: string;
   }): Promise<number> {
     if (input.output.payoffDeltas.length === 0) {
       return 0;
     }
     const now = new Date();
+    const resolvedContentHash = input.contentHash
+      ?? (typeof input.chapterContent === "string" && input.chapterContent ? buildContentHash(input.chapterContent) : null);
     await prisma.$transaction(async (tx) => {
       for (const item of input.output.payoffDeltas) {
         const ledgerKey = normalizeLedgerKey(item.ledgerKey, normalizeLedgerKey(item.title, `chapter_${input.chapterOrder}_payoff`));
@@ -241,6 +252,9 @@ export class ChapterArtifactStore {
             },
           },
         });
+        if (previous && isUserRetiredPayoff(previous.evidenceJson)) {
+          continue;
+        }
         const setupChapterId = this.resolveChapterReference({
           value: item.setupChapterId ?? item.setupChapterOrder ?? item.firstSeenChapterOrder,
           chapters: input.chapters,
@@ -285,6 +299,33 @@ export class ChapterArtifactStore {
             chapterId: input.chapterId,
             chapterOrder: input.chapterOrder,
           }];
+        const additionalAnchors: HostPayoffSetupAnchor[] = [];
+        if (
+          typeof input.chapterContent === "string"
+          && input.chapterContent.length > 0
+          && resolvedContentHash
+          && (item.currentStatus === "setup" || item.currentStatus === "hinted" || !previous)
+        ) {
+          for (const ev of evidence) {
+            const candidate = (ev as { excerpt?: string; summary?: string }).excerpt?.trim() || ev.summary?.trim() || "";
+            const grounded = buildVerifiedSetupAnchor({
+              chapterId: input.chapterId,
+              chapterOrder: input.chapterOrder,
+              chapterContent: input.chapterContent,
+              sourceContentHash: resolvedContentHash,
+              candidateExcerpt: candidate,
+            });
+            if (grounded) {
+              additionalAnchors.push(grounded);
+              break;
+            }
+          }
+        }
+        const mergedEvidenceJson = mergePayoffEvidenceWithHostMetadata({
+          nextPublicEvidence: evidence,
+          previousRawEvidenceJson: previous?.evidenceJson ?? null,
+          additionalAnchors,
+        });
         const riskSignals = clearStaleRiskSignal(dedupeRiskSignals(item.riskSignals.map((signal) => ({
           code: signal.code,
           severity: signal.severity,
@@ -313,7 +354,7 @@ export class ChapterArtifactStore {
             payoffChapterId,
             lastSnapshotId: input.stateSnapshotId,
             sourceRefsJson: serializeLedgerJson(sourceRefs),
-            evidenceJson: serializeLedgerJson(evidence),
+            evidenceJson: mergedEvidenceJson,
             riskSignalsJson: serializeLedgerJson(riskSignals),
             statusReason: item.statusReason?.trim() || null,
             confidence: item.confidence ?? null,
@@ -333,7 +374,7 @@ export class ChapterArtifactStore {
             payoffChapterId,
             lastSnapshotId: input.stateSnapshotId ?? previous?.lastSnapshotId ?? null,
             sourceRefsJson: serializeLedgerJson(sourceRefs),
-            evidenceJson: serializeLedgerJson(evidence),
+            evidenceJson: mergedEvidenceJson,
             riskSignalsJson: serializeLedgerJson(riskSignals),
             statusReason: item.statusReason?.trim() || null,
             confidence: item.confidence ?? null,

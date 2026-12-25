@@ -2,6 +2,11 @@ import { currentChapterSummary } from "../novel/artifacts/sourcePolicy";
 import { artifactPrisma as prisma, currentChapterSource, runWithChapterSource, buildContentHash } from "../novel/artifacts/persistence";
 import { findLatestTrustedSnapshot } from "./infrastructure/TrustedSnapshotSelector";
 import { loadFoldedHistoricalState } from "./folding";
+import {
+  rankCharactersByRelevance,
+  rankForeshadowsByRelevance,
+  type ChapterContextRelevanceHint,
+} from "../novel/production/domain/contextRelevanceRanking";
 import { stringifyStringArray } from "../novel/novelP0Utils";
 import { payoffLedgerSyncService } from "../payoff/PayoffLedgerSyncService";
 import { openConflictService } from "./OpenConflictService";
@@ -143,12 +148,29 @@ export class StateService {
     });
   }
 
-  async buildStateContextBlock(novelId: string, chapterOrder: number): Promise<string> {
+  async buildStateContextBlock(
+    novelId: string,
+    chapterOrder: number,
+    relevanceHint?: ChapterContextRelevanceHint,
+  ): Promise<string> {
     const snapshot = await this.getFoldedSnapshotBeforeChapter(novelId, chapterOrder);
     if (!snapshot) {
       return "";
     }
-    const characterLines = snapshot.characterStates
+    const hint: ChapterContextRelevanceHint = {
+      ...relevanceHint,
+      currentChapterOrder: relevanceHint?.currentChapterOrder ?? chapterOrder,
+    };
+    const rankedChars = rankCharactersByRelevance(
+      snapshot.characterStates.map((item) => ({
+        ...item,
+        characterId: item.characterId,
+        summary: item.summary,
+      })),
+      hint,
+      6,
+    );
+    const characterLines = rankedChars
       .map((item) => {
         const knownFacts = (() => {
           if (!item.knownFactsJson?.trim()) return [];
@@ -165,8 +187,7 @@ export class StateService {
         ].filter(Boolean);
         return parts.join(" | ");
       })
-      .filter((item): item is string => Boolean(item))
-      .slice(0, 6);
+      .filter((item): item is string => Boolean(item));
     const relationLines = snapshot.relationStates
       .map((item) => item.summary?.trim())
       .filter((item): item is string => Boolean(item))
@@ -175,9 +196,9 @@ export class StateService {
       .filter((item) => item.holderType === "reader" || item.holderType === "public")
       .map((item) => `${item.holderType}:${item.fact}`)
       .slice(0, 6);
-    const foreshadowLines = snapshot.foreshadowStates
-      .map((item) => `${item.title}(${item.status})`)
-      .slice(0, 6);
+    const rankedForeshadows = rankForeshadowsByRelevance(snapshot.foreshadowStates, hint, 6);
+    const foreshadowLines = rankedForeshadows
+      .map((item) => `${item.title}(${item.status})`);
     return [
       `State snapshot summary: ${snapshot.summary ?? "暂无摘要"}`,
       characterLines.length > 0 ? `Character states:\n- ${characterLines.join("\n- ")}` : "",

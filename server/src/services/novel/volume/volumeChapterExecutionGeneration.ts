@@ -9,6 +9,7 @@ import {
   buildVolumeRebalanceContextBlocks,
 } from "../../../prompting/prompts/novel/volume/contextBlocks";
 import { volumeRebalancePrompt } from "../../../prompting/prompts/novel/volume/rebalance.prompts";
+import { buildVolumeCarryoverContext } from "./carryover/VolumeCarryoverService";
 import { formatChapterDetailModeLabel } from "./chapterDetailModeLabel";
 import { generateBeatChunkedChapterList } from "./volumeChapterListGeneration";
 import {
@@ -34,6 +35,11 @@ export async function generateRebalance(params: VolumeScopeGenerationParams): Pr
     label: `正在校准第 ${anchorVolume.sortOrder} 卷与相邻卷衔接`,
     options,
   });
+  const carryover = await buildVolumeCarryoverContext({
+    novelId: document.novelId,
+    volumes: document.volumes,
+    targetVolumeId: anchorVolume.id,
+  }).catch(() => null);
   const generated = await runStructuredPrompt({
     asset: volumeRebalancePrompt,
     promptInput: {
@@ -46,16 +52,20 @@ export async function generateRebalance(params: VolumeScopeGenerationParams): Pr
       nextVolume,
       guidance: options.guidance,
     },
-    contextBlocks: buildVolumeRebalanceContextBlocks({
-      novel,
-      workspace,
-      storyMacroPlan,
-      strategyPlan: document.strategyPlan,
-      anchorVolume,
-      previousVolume,
-      nextVolume,
-      guidance: options.guidance,
-    }),
+    contextBlocks: [
+      ...buildVolumeRebalanceContextBlocks({
+        novel,
+        workspace,
+        storyMacroPlan,
+        strategyPlan: document.strategyPlan,
+        anchorVolume,
+        previousVolume,
+        nextVolume,
+        guidance: options.guidance,
+      }),
+      ...(carryover?.payoffCarryoverBlock ? [carryover.payoffCarryoverBlock] : []),
+      ...(carryover?.previousCanonBlock ? [carryover.previousCanonBlock] : []),
+    ],
     options: {
       provider: options.provider,
       model: options.model,
@@ -158,11 +168,21 @@ export async function generateChapterDetail(params: VolumeScopeGenerationParams)
     label: `正在细化第 ${targetVolume.sortOrder} 卷第 ${targetChapter.chapterOrder} 章 ${formatChapterDetailModeLabel(detailMode)}`,
     options,
   });
+  const carryover = await buildVolumeCarryoverContext({
+    novelId: document.novelId,
+    volumes: document.volumes,
+    targetVolumeId: targetVolume.id,
+  }).catch(() => null);
+  const detailContextBlocks = [
+    ...buildVolumeChapterDetailContextBlocks(promptInput),
+    ...(carryover?.payoffCarryoverBlock ? [carryover.payoffCarryoverBlock] : []),
+    ...(carryover?.previousCanonBlock ? [carryover.previousCanonBlock] : []),
+  ];
   const generated = detailMode === "purpose"
     ? await runStructuredPrompt({
       asset: volumeChapterPurposePrompt,
       promptInput,
-      contextBlocks: buildVolumeChapterDetailContextBlocks(promptInput),
+      contextBlocks: detailContextBlocks,
       options: {
         provider: options.provider,
         model: options.model,
@@ -183,7 +203,7 @@ export async function generateChapterDetail(params: VolumeScopeGenerationParams)
       ? await runStructuredPrompt({
         asset: volumeChapterBoundaryPrompt,
         promptInput,
-        contextBlocks: buildVolumeChapterDetailContextBlocks(promptInput),
+        contextBlocks: detailContextBlocks,
         options: {
           provider: options.provider,
           model: options.model,

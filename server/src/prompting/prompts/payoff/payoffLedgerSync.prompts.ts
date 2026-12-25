@@ -54,6 +54,7 @@ export interface PayoffLedgerSyncPromptInput {
   }>;
   activeVolumeSummary: string;
   latestChapterContext: string;
+  existingLedgerIndexText?: string;
   majorPayoffsText: string;
   openPayoffsText: string;
   chapterPayoffRefsText: string;
@@ -153,6 +154,9 @@ export const payoffLedgerSyncPrompt: PromptAsset<
       "",
       "最近章节上下文：",
       input.latestChapterContext,
+      "",
+      "现有伏笔全量身份索引（已有项请原样复用 ledgerKey；标有 人工弃线 的终态项禁止复活；标有 scope=out_of_window_preserve 的远期项如无变化无需重复输出，系统将原样保留）：",
+      input.existingLedgerIndexText || "无",
       "",
       "书级 major payoffs：",
       input.majorPayoffsText,

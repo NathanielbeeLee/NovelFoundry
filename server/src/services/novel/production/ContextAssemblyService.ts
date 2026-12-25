@@ -11,6 +11,11 @@ import type {
 } from "@novelfoundry/shared/types/canonicalState";
 import { canonicalStateService, type CanonicalStateScope } from "../state/CanonicalStateService";
 import {
+  rankCharactersByRelevance,
+  rankConflictsByRelevance,
+  rankForeshadowsByRelevance,
+} from "./domain/contextRelevanceRanking";
+import {
   dedupeCanonicalPayoffs,
   resolveAuthorizedChapterPayoffDirectives,
 } from "./domain/payoffDirectiveAuthorization";
@@ -25,6 +30,8 @@ export interface BuildStateDrivenContextInput extends CanonicalStateScope {
   authorizedPayoffPlans?: ChapterPayoffPlan[];
   retiredLedgerKeys?: Set<string>;
   setupAnchorsByLedgerKey?: Map<string, { chapterOrder: number | null; excerpt: string }>;
+  participantIds?: string[];
+  participantNames?: string[];
 }
 
 export interface StateDrivenContextBundle {
@@ -127,11 +134,17 @@ export class ContextAssemblyService {
       openAuditIssueCount: input.openAuditIssueCount,
       hasRepairableDraft: input.hasRepairableDraft,
     });
+    const relevanceHint = {
+      participantIds: input.participantIds,
+      participantNames: input.participantNames,
+      authorizedLedgerKeys: (input.authorizedPayoffPlans ?? []).map((item) => item.ledgerKey),
+      currentChapterOrder: snapshot.narrative.currentChapterOrder ?? input.chapterOrder ?? null,
+    };
     const uniquePayoffs = dedupePayoffsByIdentity([
       ...snapshot.narrative.overduePayoffs,
       ...snapshot.narrative.urgentPayoffs,
       ...snapshot.narrative.pendingPayoffs,
-    ]);
+    ]).filter((item) => !input.retiredLedgerKeys?.has(item.ledgerKey));
     const directiveOptions = {
       authorizedPayoffPlans: input.authorizedPayoffPlans,
       retiredLedgerKeys: input.retiredLedgerKeys,
@@ -141,9 +154,9 @@ export class ContextAssemblyService {
       snapshot,
       nextAction,
       chapterStateGoal: buildChapterStateGoal(snapshot, directiveOptions),
-      localCharacters: takeTop(snapshot.characters, 6),
-      localConflicts: takeTop(snapshot.narrative.openConflicts, 4),
-      localPayoffs: takeTop(uniquePayoffs, 6),
+      localCharacters: rankCharactersByRelevance(snapshot.characters, relevanceHint, 6),
+      localConflicts: rankConflictsByRelevance(snapshot.narrative.openConflicts, relevanceHint, 4),
+      localPayoffs: rankForeshadowsByRelevance(uniquePayoffs, relevanceHint, 6),
       recentTimeline: takeTop(snapshot.timeline, 4),
       protectedSecrets: takeTop(snapshot.narrative.hiddenKnowledge, 4),
     };

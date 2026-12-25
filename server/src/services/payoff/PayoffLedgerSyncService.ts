@@ -9,7 +9,6 @@ import {
   type ChapterProjectionSideEffectFence,
 } from "../novel/artifacts/persistence";
 import { SideEffectLeaseLostError } from "../../events/sideEffects/NovelSideEffectJobTypes";
-import { findLatestTrustedSnapshot } from "../state/infrastructure/TrustedSnapshotSelector";
 import { runStructuredPrompt } from "../../prompting/core/promptRunner";
 import { payoffLedgerSyncPrompt } from "../../prompting/prompts/payoff/payoffLedgerSync.prompts";
 import {
@@ -39,6 +38,15 @@ import {
   safeParsePayoffJson as safeParseJson,
 } from "./domain/payoffLedgerConsistency";
 import { collectPayoffReferencedChapterIds, projectPayoffRowsForChapterOrder } from "./domain/payoffTemporalScope";
+import {
+  isUserRetiredPayoff,
+  mergePayoffEvidenceWithHostMetadata,
+} from "./domain/payoffHostMetadata";
+import {
+  buildBoundedReconcileWindow,
+  loadFoldedForeshadowsForStage2,
+  syncWindowedLedgerOpenConflicts,
+} from "./domain/payoffReconcileWindow";
 import { buildBookContractPayoffSources } from "./sources/bookContractPayoffSources";
 
 interface PayoffLedgerSyncOptions {
@@ -49,6 +57,7 @@ interface PayoffLedgerSyncOptions {
   chapterOrder?: number | null;
   sourceChapterId?: string | null;
   expectedContentHash?: string;
+  stage1StateSnapshotId?: string | null;
   sideEffectFence?: ChapterProjectionSideEffectFence;
   onBeforeCommit?: () => Promise<void>;
 }
@@ -86,9 +95,13 @@ export class PayoffLedgerSyncService {
     });
   }
 
-  private async buildSyncPromptInput(novelId: string, options: PayoffLedgerSyncOptions) {
+  private async buildSyncPromptInput(
+    novelId: string,
+    options: PayoffLedgerSyncOptions,
+    existingRows: Awaited<ReturnType<PayoffLedgerSyncService["loadLedgerRows"]>>,
+  ) {
     const chapterOrder = await this.getResolvedChapterOrder(novelId, options);
-    const [novel, volumeRows, snapshot, openConflicts, recentAuditReports] = await Promise.all([
+    const [novel, volumeRows, foldedStage2, openConflicts, recentAuditReports] = await Promise.all([
       prisma.novel.findUnique({
         where: { id: novelId },
         select: {
@@ -124,13 +137,13 @@ export class PayoffLedgerSyncService {
           },
         },
       }),
-      findLatestTrustedSnapshot({
+      loadFoldedForeshadowsForStage2({
         novelId,
-        ...(typeof chapterOrder === "number"
-          ? { beforeChapterOrder: chapterOrder, includeCurrentChapter: true }
-          : {}),
-        includeMode: "foreshadow_only",
-        db: prisma,
+        chapterOrder,
+        sourceChapterId: options.sourceChapterId,
+        expectedContentHash: options.expectedContentHash,
+        stage1StateSnapshotId: options.stage1StateSnapshotId,
+        db: prisma as unknown as Parameters<typeof loadFoldedForeshadowsForStage2>[0]["db"],
       }),
       prisma.openConflict.findMany({
         where: {
@@ -188,10 +201,8 @@ export class PayoffLedgerSyncService {
 
     const latestChapterContext = [
       typeof chapterOrder === "number" ? `当前章节序号：第${chapterOrder}章` : "当前章节序号：未知",
-      snapshot?.sourceChapter
-        ? `最新状态快照来源：第${snapshot.sourceChapter.order}章《${snapshot.sourceChapter.title}》`
-        : "最新状态快照来源：无",
-      snapshot?.summary ? `状态快照摘要：${snapshot.summary}` : "",
+      `折叠状态快照来源：${foldedStage2.sourceChapterLabel}`,
+      foldedStage2.snapshotSummary ? `状态快照摘要：${foldedStage2.snapshotSummary}` : "",
     ].filter(Boolean).join("\n");
 
     const openPayoffsText = volumeRows.length > 0
@@ -204,16 +215,17 @@ export class PayoffLedgerSyncService {
       }).filter(Boolean).join("\n\n") || "无"
       : "无";
 
-    const chapterPayoffRefsText = volumeRows.flatMap((volume) => volume.chapters.map((chapter) => {
-      const refs = safeParseJson<string[]>(chapter.payoffRefsJson, []);
-      if (refs.length === 0) {
-        return "";
-      }
-      return `第${chapter.chapterOrder}章《${chapter.title}》 | ${refs.map((item) => compactText(item, "无")).join("；")}`;
-    })).filter(Boolean).join("\n\n") || "无";
+    const boundedWindow = buildBoundedReconcileWindow({
+      volumeRows,
+      existingRows,
+      chapterOrder,
+      parsePayoffRefs: (json) => safeParseJson<string[]>(json, []),
+      compactText,
+    });
+    const chapterPayoffRefsText = boundedWindow.chapterPayoffRefsText;
 
-    const foreshadowStatesText = snapshot?.foreshadowStates.length
-      ? snapshot.foreshadowStates.map((item) => (
+    const foreshadowStatesText = foldedStage2.foreshadowStates.length
+      ? foldedStage2.foreshadowStates.map((item) => (
         [
           `标题：${item.title}`,
           `状态：${compactText(item.status)}`,
@@ -243,12 +255,15 @@ export class PayoffLedgerSyncService {
 
     return {
       chapterOrder,
-      latestSnapshotId: snapshot?.id ?? null,
+      latestSnapshotId: foldedStage2.latestSnapshotId,
+      windowedLedgerKeys: boundedWindow.windowedLedgerKeys,
+      retiredLedgerKeys: boundedWindow.retiredLedgerKeys,
       promptInput: {
         novelTitle: novel.title,
         bookContractPayoffs: buildBookContractPayoffSources(novel.bookContract),
         activeVolumeSummary,
         latestChapterContext,
+        existingLedgerIndexText: boundedWindow.existingLedgerIndexText,
         majorPayoffsText: formatMajorPayoffs(novel.storyMacroPlan?.decompositionJson),
         openPayoffsText,
         chapterPayoffRefsText,
@@ -262,61 +277,15 @@ export class PayoffLedgerSyncService {
   private async syncLedgerOpenConflicts(
     novelId: string,
     items: PayoffLedgerItem[],
+    scopedLedgerKeys: Set<string>,
     dbClient: { openConflict: typeof prisma.openConflict } = prisma,
   ): Promise<void> {
-    const syntheticIssues = buildSyntheticPayoffIssues(items);
-    const activeConflictKeys = syntheticIssues.map((issue) => `payoff:${issue.ledgerKey}:${issue.code}`);
-
-    await dbClient.openConflict.updateMany({
-      where: {
-        novelId,
-        sourceType: "payoff_ledger",
-        status: "open",
-        conflictKey: {
-          notIn: activeConflictKeys,
-        },
-      },
-      data: {
-        status: "resolved",
-      },
+    await syncWindowedLedgerOpenConflicts({
+      novelId,
+      items,
+      scopedLedgerKeys,
+      dbClient,
     });
-
-    for (const issue of syntheticIssues) {
-      const ledgerItem = items.find((item) => item.ledgerKey === issue.ledgerKey);
-      const conflictKey = `payoff:${issue.ledgerKey}:${issue.code}`;
-      const data = {
-        chapterId: ledgerItem?.lastTouchedChapterId ?? ledgerItem?.setupChapterId ?? ledgerItem?.payoffChapterId ?? null,
-        sourceSnapshotId: ledgerItem?.lastSnapshotId ?? null,
-        sourceIssueId: null,
-        conflictType: issue.code,
-        title: `payoff/${issue.code}`,
-        summary: issue.description,
-        severity: issue.severity,
-        status: "open",
-        evidenceJson: JSON.stringify([issue.evidence]),
-        affectedCharacterIdsJson: JSON.stringify([]),
-        resolutionHint: issue.fixSuggestion,
-        lastSeenChapterOrder: ledgerItem?.lastTouchedChapterOrder ?? ledgerItem?.targetEndChapterOrder ?? null,
-      };
-      const updated = await dbClient.openConflict.updateMany({
-        where: {
-          novelId,
-          sourceType: "payoff_ledger",
-          conflictKey,
-        },
-        data,
-      });
-      if (updated.count === 0) {
-        await dbClient.openConflict.create({
-          data: {
-            novelId,
-            sourceType: "payoff_ledger",
-            conflictKey,
-            ...data,
-          },
-        });
-      }
-    }
   }
 
   async getPayoffLedger(novelId: string, options: PayoffLedgerReadOptions = {}): Promise<PayoffLedgerResponse> {
@@ -374,8 +343,16 @@ export class PayoffLedgerSyncService {
         ? { ...options, chapterOrder: expectedUpstream.sourceOrder }
         : options
     );
+    let activeWindowedLedgerKeys: Set<string> | null = null;
     try {
-      const { promptInput, chapterOrder, latestSnapshotId } = await this.buildSyncPromptInput(novelId, effectiveOptions);
+      const {
+        promptInput,
+        chapterOrder,
+        latestSnapshotId,
+        windowedLedgerKeys,
+        retiredLedgerKeys,
+      } = await this.buildSyncPromptInput(novelId, effectiveOptions, existingRows);
+      activeWindowedLedgerKeys = windowedLedgerKeys;
       const upstreamDependencies = hasSourceGuard && options.sourceChapterId
         ? preReadChapters
             .filter((ch) => (
@@ -461,12 +438,19 @@ export class PayoffLedgerSyncService {
           }
           for (const item of resolvedItems) {
             const previous = existingRows.find((row) => row.ledgerKey === item.ledgerKey);
+            if (retiredLedgerKeys.has(item.ledgerKey) || (previous && isUserRetiredPayoff(previous.evidenceJson))) {
+              continue;
+            }
             const normalizedChapterRefs = normalizePayoffLedgerPromptChapterRefs({
               item,
               previous,
               lookup: chapterLookup,
               currentChapterOrder: chapterOrder,
               sourceChapterId: options.sourceChapterId,
+            });
+            const mergedEvidenceJson = mergePayoffEvidenceWithHostMetadata({
+              nextPublicEvidence: normalizedChapterRefs.evidence,
+              previousRawEvidenceJson: previous?.evidenceJson ?? null,
             });
             const riskSignals = clearStaleRiskSignal(dedupeRiskSignals(item.riskSignals.map((signal) => ({
               code: signal.code,
@@ -496,7 +480,7 @@ export class PayoffLedgerSyncService {
                 payoffChapterId: normalizedChapterRefs.payoffChapterId,
                 lastSnapshotId: latestSnapshotId ?? previous?.lastSnapshotId ?? null,
                 sourceRefsJson: serializeLedgerJson(normalizedChapterRefs.sourceRefs),
-                evidenceJson: serializeLedgerJson(normalizedChapterRefs.evidence),
+                evidenceJson: mergedEvidenceJson,
                 riskSignalsJson: serializeLedgerJson(riskSignals),
                 statusReason: item.statusReason?.trim() || null,
                 confidence: item.confidence ?? null,
@@ -516,7 +500,7 @@ export class PayoffLedgerSyncService {
                 payoffChapterId: normalizedChapterRefs.payoffChapterId,
                 lastSnapshotId: latestSnapshotId ?? previous?.lastSnapshotId ?? null,
                 sourceRefsJson: serializeLedgerJson(normalizedChapterRefs.sourceRefs),
-                evidenceJson: serializeLedgerJson(normalizedChapterRefs.evidence),
+                evidenceJson: mergedEvidenceJson,
                 riskSignalsJson: serializeLedgerJson(riskSignals),
                 statusReason: item.statusReason?.trim() || null,
                 confidence: item.confidence ?? null,
@@ -526,6 +510,9 @@ export class PayoffLedgerSyncService {
           }
 
           for (const row of existingRows) {
+            if (retiredLedgerKeys.has(row.ledgerKey) || isUserRetiredPayoff(row.evidenceJson)) {
+              continue;
+            }
             if (supersededBookContractLedgerKeys.has(row.ledgerKey)) {
               const riskSignals = dedupeRiskSignals([
                 ...clearStaleRiskSignal(safeParseJson(row.riskSignalsJson, [])),
@@ -551,6 +538,7 @@ export class PayoffLedgerSyncService {
               outputByKey.has(row.ledgerKey)
               || row.currentStatus === "paid_off"
               || row.currentStatus === "failed"
+              || !windowedLedgerKeys.has(row.ledgerKey)
             ) {
               continue;
             }
@@ -574,7 +562,11 @@ export class PayoffLedgerSyncService {
               })
             : await this.loadLedgerRows(novelId);
           const items = rows.map(mapPayoffLedgerRow);
-          await this.syncLedgerOpenConflicts(novelId, items, tx);
+          const scopedConflictKeys = new Set<string>([
+            ...windowedLedgerKeys,
+            ...outputByKey.keys(),
+          ]);
+          await this.syncLedgerOpenConflicts(novelId, items, scopedConflictKeys, tx);
           await options.onBeforeCommit?.();
           return buildPayoffLedgerResponse(items, chapterOrder);
         });
@@ -613,6 +605,14 @@ export class PayoffLedgerSyncService {
             throw new PayoffLedgerConcurrentUpdateError();
           }
           for (const row of currentRows) {
+            if (
+              isUserRetiredPayoff(row.evidenceJson)
+              || row.currentStatus === "paid_off"
+              || row.currentStatus === "failed"
+              || (activeWindowedLedgerKeys && !activeWindowedLedgerKeys.has(row.ledgerKey))
+            ) {
+              continue;
+            }
             const staleSignals = appendStaleRiskSignal(
               safeParseJson(row.riskSignalsJson, [] as Array<{ code: string; severity: "low" | "medium" | "high" | "critical"; summary: string; stale?: boolean; }>),
               "伏笔账本同步失败，已保留上次成功结果。",

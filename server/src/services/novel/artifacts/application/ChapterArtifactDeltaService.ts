@@ -254,6 +254,8 @@ export class ChapterArtifactDeltaService {
             chapters,
             output,
             stateSnapshotId,
+            chapterContent: content,
+            contentHash,
           }),
         output.syncPlan.characterDynamics === "skip"
           ? Promise.resolve(0)

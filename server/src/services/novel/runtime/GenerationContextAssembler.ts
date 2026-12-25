@@ -4,6 +4,7 @@ import { readRecentChapterSummaries } from "../artifacts/persistence";
 import { buildDirectorCompletionProfile } from "@novelfoundry/shared/types/directorCompletion";
 import { normalizeChapterPayoffPlans } from "@novelfoundry/shared/types/canonicalState";
 import { readPlanPayoffPlans } from "../../planner/plannerPersistence";
+import { loadPayoffHostRuntimeState } from "../production/domain/payoffAnchorLoader";
 import { mapRuntimePlan } from "./context/planning";
 import { loadRecentChapterAuthorEdits } from "./context/authorEditsDiff";
 import type { GenerationContextPackage } from "@novelfoundry/shared/types/chapterRuntime";
@@ -311,6 +312,13 @@ export class GenerationContextAssembler {
       ...readPlanPayoffPlans(ensuredPlan?.rawPlanJson),
       ...(linkedPageChapter?.payoffPlans ?? []),
     ]);
+    const payoffHostState = await loadPayoffHostRuntimeState({
+      novelId,
+      chapterOrder: chapter.order,
+    }).catch(() => ({
+      retiredLedgerKeys: new Set<string>(),
+      setupAnchorsByLedgerKey: new Map<string, { chapterOrder: number | null; excerpt: string }>(),
+    }));
     const resolvedStateDrivenContext = await contextAssemblyService.build({
       novelId,
       chapterId,
@@ -321,6 +329,10 @@ export class GenerationContextAssembler {
       openAuditIssueCount: openAuditIssues.length,
       hasRepairableDraft: Boolean(chapter.content?.trim()),
       authorizedPayoffPlans,
+      retiredLedgerKeys: payoffHostState.retiredLedgerKeys,
+      setupAnchorsByLedgerKey: payoffHostState.setupAnchorsByLedgerKey,
+      participantIds: resourceCharacterIds,
+      participantNames: ensuredPlan?.participants ?? [],
     });
     // Phase 2 缺陷5：timelineContext 在写作路径已不消费（PR-B 已移除），
     // 停止每章构建，将 timelineContext 置 null。ChapterQualityGateService

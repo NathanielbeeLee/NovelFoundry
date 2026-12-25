@@ -3,6 +3,7 @@ import { runStructuredPrompt } from "../../../prompting/core/promptRunner";
 import { volumeBeatSheetPrompt } from "../../../prompting/prompts/novel/volume/beatSheet.prompts";
 import { buildVolumeBeatSheetContextBlocks } from "../../../prompting/prompts/novel/volume/contextBlocks";
 import type { StoryMacroPlanService } from "../storyMacro/StoryMacroPlanService";
+import { buildVolumeCarryoverContext } from "./carryover/VolumeCarryoverService";
 import {
   allocateChapterBudgets,
   deriveChapterBudget,
@@ -69,6 +70,11 @@ export async function generateBeatSheet(params: {
     label: `正在生成第 ${targetVolume.sortOrder} 卷节奏板`,
     options,
   });
+  const carryover = await buildVolumeCarryoverContext({
+    novelId: document.novelId,
+    volumes: document.volumes,
+    targetVolumeId: targetVolume.id,
+  }).catch(() => null);
   const promptInput = {
     novel,
     workspace,
@@ -81,7 +87,11 @@ export async function generateBeatSheet(params: {
   const generated = await runStructuredPrompt({
     asset: volumeBeatSheetPrompt,
     promptInput,
-    contextBlocks: buildVolumeBeatSheetContextBlocks(promptInput),
+    contextBlocks: [
+      ...buildVolumeBeatSheetContextBlocks(promptInput),
+      ...(carryover?.payoffCarryoverBlock ? [carryover.payoffCarryoverBlock] : []),
+      ...(carryover?.previousCanonBlock ? [carryover.previousCanonBlock] : []),
+    ],
     options: {
       provider: options.provider,
       model: options.model,

@@ -417,10 +417,23 @@ export class ChapterArtifactBackgroundSyncService {
         isVolumeTail: await this.isVolumeTail(novelId, stage2Context.chapterOrder),
       });
       await this.runTrackedActivity(novelId, stage2Context, "payoff_ledger", async () => {
+        const stage1Checkpoint = await this.readCompletedCheckpointOnce({
+          novelId,
+          chapterId,
+          contentHash,
+          artifactType: "artifact_delta",
+          syncMode: artifactSyncMode,
+          saveEventId: options.saveEventId,
+        });
+        const stage1StateSnapshotId = stage1Checkpoint.completed
+          && typeof stage1Checkpoint.metadata.stateSnapshotId === "string"
+          ? stage1Checkpoint.metadata.stateSnapshotId
+          : null;
         await payoffLedgerSyncService.syncLedger(novelId, {
           chapterOrder: stage2Context.chapterOrder,
           sourceChapterId: chapterId,
           expectedContentHash: contentHash,
+          stage1StateSnapshotId,
           signal: options.signal,
           sideEffectFence: options.sideEffectFence,
           onBeforeCommit: async () => {

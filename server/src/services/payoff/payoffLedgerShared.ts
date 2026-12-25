@@ -6,6 +6,7 @@ import type {
   PayoffLedgerStatus,
   PayoffLedgerSummary,
 } from "@novelfoundry/shared/types/payoffLedger";
+import { splitPayoffEvidenceAndHostMetadata } from "./domain/payoffHostMetadata";
 
 type PayoffLedgerRowLike = {
   id: string;
@@ -173,7 +174,17 @@ export function resolvePayoffLedgerSyncLedgerKey(
     .filter((row) => isUnfinishedPayoffStatus(row.currentStatus))
     .filter((row) => normalizePayoffLedgerIdentity(row.title) === identity)
     .sort((left, right) => compareExistingLedgerIdentityRows(item, left, right));
-  return candidates[0]?.ledgerKey ?? item.ledgerKey;
+  const sameScopeCandidates = item.scopeType
+    ? candidates.filter((row) => row.scopeType === item.scopeType)
+    : [];
+  if (sameScopeCandidates.length === 1) {
+    return sameScopeCandidates[0].ledgerKey;
+  }
+  // Never auto-merge ambiguous multi-candidate title collisions across volumes.
+  if (sameScopeCandidates.length > 1 || candidates.length !== 1) {
+    return item.ledgerKey;
+  }
+  return candidates[0].ledgerKey;
 }
 
 export function sanitizePayoffLedgerSyncItem<T extends PayoffLedgerSyncCandidate>(item: T): T {
@@ -213,7 +224,7 @@ export function mapPayoffLedgerRow(row: PayoffLedgerRowLike): PayoffLedgerItem {
     payoffChapterId: row.payoffChapterId,
     lastSnapshotId: row.lastSnapshotId,
     sourceRefs: safeParseJson<PayoffLedgerSourceRef[]>(row.sourceRefsJson, []),
-    evidence: safeParseJson(row.evidenceJson, []),
+    evidence: splitPayoffEvidenceAndHostMetadata(row.evidenceJson).publicEvidence,
     riskSignals: safeParseJson<PayoffLedgerRiskSignal[]>(row.riskSignalsJson, []),
     statusReason: row.statusReason,
     confidence: row.confidence,

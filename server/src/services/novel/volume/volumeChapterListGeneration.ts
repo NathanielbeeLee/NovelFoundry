@@ -9,6 +9,7 @@ import { runStructuredPrompt } from "../../../prompting/core/promptRunner";
 import { logMemoryUsage } from "../../../runtime/memoryTelemetry";
 import { createVolumeChapterListPrompt } from "../../../prompting/prompts/novel/volume/chapterList.prompts";
 import { buildVolumeChapterListContextBlocks } from "../../../prompting/prompts/novel/volume/contextBlocks";
+import { buildVolumeCarryoverContext, type VolumeCarryoverSnapshot } from "./carryover/VolumeCarryoverService";
 import {
   inferRequiredChapterCountFromBeatSheet,
   resolveTargetChapterCount,
@@ -277,6 +278,7 @@ async function generateBeatChapterBlock(params: {
   preservedBeatChapterSummary?: string | null;
   reservedChapterTitles: ReservedChapterTitleEntry[];
   chapterBudgets: number[];
+  carryover?: VolumeCarryoverSnapshot | null;
 }): Promise<GeneratedVolumeChapterBlock> {
   const targetIndex = params.document.volumes.findIndex((volume) => volume.id === params.targetVolume.id);
   const promptInput = {
@@ -317,7 +319,11 @@ async function generateBeatChapterBlock(params: {
       reservedChapterTitles: params.reservedChapterTitles,
     }),
     promptInput,
-    contextBlocks: buildVolumeChapterListContextBlocks(promptInput),
+    contextBlocks: [
+      ...buildVolumeChapterListContextBlocks(promptInput),
+      ...(params.carryover?.payoffCarryoverBlock ? [params.carryover.payoffCarryoverBlock] : []),
+      ...(params.carryover?.previousCanonBlock ? [params.carryover.previousCanonBlock] : []),
+    ],
     options: {
       provider: params.options.provider,
       model: params.options.model,
@@ -438,6 +444,12 @@ export async function generateBeatChunkedChapterList(params: {
     };
   }
 
+  const carryover = await buildVolumeCarryoverContext({
+    novelId: document.novelId,
+    volumes: document.volumes,
+    targetVolumeId: targetVolume.id,
+  }).catch(() => null);
+
   for (const beatPlan of plansToRun) {
     await params.notifyPhase(
       generationMode === "single_beat"
@@ -479,6 +491,7 @@ export async function generateBeatChunkedChapterList(params: {
         generatedBlocks,
       }),
       chapterBudgets,
+      carryover,
     });
     generatedBlocks.push(generatedBlock);
 
