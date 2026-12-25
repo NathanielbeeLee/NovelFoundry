@@ -1,7 +1,14 @@
 import type { LLMProvider } from "@novelfoundry/shared/types/llm";
-import type { AuditReport, OpenConflict, PayoffLedgerResponse } from "@novelfoundry/shared/types/novel";
+import type { AuditReport, PayoffLedgerResponse } from "@novelfoundry/shared/types/novel";
 import type { PayoffLedgerItem } from "@novelfoundry/shared/types/payoffLedger";
-import { artifactPrisma as prisma, runWithChapterSource, StaleChapterSourceError, buildContentHash } from "../novel/artifacts/persistence";
+import {
+  artifactPrisma as prisma,
+  buildContentHash,
+  runWithChapterSource,
+  StaleChapterSourceError,
+  type ChapterProjectionSideEffectFence,
+} from "../novel/artifacts/persistence";
+import { SideEffectLeaseLostError } from "../../events/sideEffects/NovelSideEffectJobTypes";
 import { findLatestTrustedSnapshot } from "../state/infrastructure/TrustedSnapshotSelector";
 import { runStructuredPrompt } from "../../prompting/core/promptRunner";
 import { payoffLedgerSyncPrompt } from "../../prompting/prompts/payoff/payoffLedgerSync.prompts";
@@ -20,7 +27,17 @@ import {
   createNovelChapterReferenceLookup,
   normalizePayoffLedgerPromptChapterRefs,
 } from "./payoffLedgerChapterRefs";
+import { lockProjectionSourceRow } from "../../modules/novel/quality/sourceRowLock";
 import { resolveSupersededBookContractLedgerKeys } from "./domain/payoffLedgerSourceLifecycle";
+import {
+  buildPayoffLedgerVersionFingerprint,
+  buildPayoffUpstreamSnapshot,
+  compactPayoffText as compactText,
+  formatMajorPayoffs,
+  normalizePayoffConflict as normalizeConflict,
+  PayoffLedgerConcurrentUpdateError,
+  safeParsePayoffJson as safeParseJson,
+} from "./domain/payoffLedgerConsistency";
 import { collectPayoffReferencedChapterIds, projectPayoffRowsForChapterOrder } from "./domain/payoffTemporalScope";
 import { buildBookContractPayoffSources } from "./sources/bookContractPayoffSources";
 
@@ -32,79 +49,13 @@ interface PayoffLedgerSyncOptions {
   chapterOrder?: number | null;
   sourceChapterId?: string | null;
   expectedContentHash?: string;
+  sideEffectFence?: ChapterProjectionSideEffectFence;
+  onBeforeCommit?: () => Promise<void>;
 }
 
 interface PayoffLedgerReadOptions extends PayoffLedgerSyncOptions {
   syncIfMissing?: boolean;
   includeCurrentChapter?: boolean;
-}
-
-function compactText(value: string | null | undefined, fallback = "无"): string {
-  const normalized = String(value ?? "").replace(/\s+/g, " ").trim();
-  return normalized || fallback;
-}
-
-function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
-  if (!raw?.trim()) {
-    return fallback;
-  }
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-function normalizeConflict(row: {
-  id: string;
-  novelId: string;
-  chapterId: string | null;
-  sourceSnapshotId: string | null;
-  sourceIssueId: string | null;
-  sourceType: string;
-  conflictType: string;
-  conflictKey: string;
-  title: string;
-  summary: string;
-  severity: string;
-  status: string;
-  evidenceJson: string | null;
-  affectedCharacterIdsJson: string | null;
-  resolutionHint: string | null;
-  lastSeenChapterOrder: number | null;
-  createdAt: Date;
-  updatedAt: Date;
-}): OpenConflict {
-  return {
-    id: row.id,
-    novelId: row.novelId,
-    chapterId: row.chapterId,
-    sourceSnapshotId: row.sourceSnapshotId,
-    sourceIssueId: row.sourceIssueId,
-    sourceType: row.sourceType,
-    conflictType: row.conflictType,
-    conflictKey: row.conflictKey,
-    title: row.title,
-    summary: row.summary,
-    severity: row.severity,
-    status: row.status,
-    evidenceJson: row.evidenceJson,
-    affectedCharacterIdsJson: row.affectedCharacterIdsJson,
-    resolutionHint: row.resolutionHint,
-    lastSeenChapterOrder: row.lastSeenChapterOrder,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
-
-function formatMajorPayoffs(rawPlanJson: string | null | undefined): string {
-  const parsed = safeParseJson<{ major_payoffs?: unknown; }>(rawPlanJson, {});
-  const majorPayoffs = Array.isArray(parsed.major_payoffs)
-    ? parsed.major_payoffs.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-    : [];
-  return majorPayoffs.length > 0
-    ? majorPayoffs.map((item, index) => `${index + 1}. ${item}`).join("\n")
-    : "无";
 }
 
 export class PayoffLedgerSyncService {
@@ -308,62 +259,64 @@ export class PayoffLedgerSyncService {
     };
   }
 
-  private async syncLedgerOpenConflicts(novelId: string, items: PayoffLedgerItem[]): Promise<void> {
+  private async syncLedgerOpenConflicts(
+    novelId: string,
+    items: PayoffLedgerItem[],
+    dbClient: { openConflict: typeof prisma.openConflict } = prisma,
+  ): Promise<void> {
     const syntheticIssues = buildSyntheticPayoffIssues(items);
     const activeConflictKeys = syntheticIssues.map((issue) => `payoff:${issue.ledgerKey}:${issue.code}`);
 
-    await prisma.$transaction(async (tx) => {
-      await tx.openConflict.updateMany({
+    await dbClient.openConflict.updateMany({
+      where: {
+        novelId,
+        sourceType: "payoff_ledger",
+        status: "open",
+        conflictKey: {
+          notIn: activeConflictKeys,
+        },
+      },
+      data: {
+        status: "resolved",
+      },
+    });
+
+    for (const issue of syntheticIssues) {
+      const ledgerItem = items.find((item) => item.ledgerKey === issue.ledgerKey);
+      const conflictKey = `payoff:${issue.ledgerKey}:${issue.code}`;
+      const data = {
+        chapterId: ledgerItem?.lastTouchedChapterId ?? ledgerItem?.setupChapterId ?? ledgerItem?.payoffChapterId ?? null,
+        sourceSnapshotId: ledgerItem?.lastSnapshotId ?? null,
+        sourceIssueId: null,
+        conflictType: issue.code,
+        title: `payoff/${issue.code}`,
+        summary: issue.description,
+        severity: issue.severity,
+        status: "open",
+        evidenceJson: JSON.stringify([issue.evidence]),
+        affectedCharacterIdsJson: JSON.stringify([]),
+        resolutionHint: issue.fixSuggestion,
+        lastSeenChapterOrder: ledgerItem?.lastTouchedChapterOrder ?? ledgerItem?.targetEndChapterOrder ?? null,
+      };
+      const updated = await dbClient.openConflict.updateMany({
         where: {
           novelId,
           sourceType: "payoff_ledger",
-          status: "open",
-          conflictKey: {
-            notIn: activeConflictKeys,
-          },
+          conflictKey,
         },
-        data: {
-          status: "resolved",
-        },
+        data,
       });
-
-      for (const issue of syntheticIssues) {
-        const ledgerItem = items.find((item) => item.ledgerKey === issue.ledgerKey);
-        const conflictKey = `payoff:${issue.ledgerKey}:${issue.code}`;
-        const data = {
-          chapterId: ledgerItem?.lastTouchedChapterId ?? ledgerItem?.setupChapterId ?? ledgerItem?.payoffChapterId ?? null,
-          sourceSnapshotId: ledgerItem?.lastSnapshotId ?? null,
-          sourceIssueId: null,
-          conflictType: issue.code,
-          title: `payoff/${issue.code}`,
-          summary: issue.description,
-          severity: issue.severity,
-          status: "open",
-          evidenceJson: JSON.stringify([issue.evidence]),
-          affectedCharacterIdsJson: JSON.stringify([]),
-          resolutionHint: issue.fixSuggestion,
-          lastSeenChapterOrder: ledgerItem?.lastTouchedChapterOrder ?? ledgerItem?.targetEndChapterOrder ?? null,
-        };
-        const updated = await tx.openConflict.updateMany({
-          where: {
+      if (updated.count === 0) {
+        await dbClient.openConflict.create({
+          data: {
             novelId,
             sourceType: "payoff_ledger",
             conflictKey,
+            ...data,
           },
-          data,
         });
-        if (updated.count === 0) {
-          await tx.openConflict.create({
-            data: {
-              novelId,
-              sourceType: "payoff_ledger",
-              conflictKey,
-              ...data,
-            },
-          });
-        }
       }
-    });
+    }
   }
 
   async getPayoffLedger(novelId: string, options: PayoffLedgerReadOptions = {}): Promise<PayoffLedgerResponse> {
@@ -396,8 +349,46 @@ export class PayoffLedgerSyncService {
   async syncLedger(novelId: string, options: PayoffLedgerSyncOptions = {}): Promise<PayoffLedgerResponse> {
     options.signal?.throwIfAborted();
     const existingRows = await this.loadLedgerRows(novelId);
+    const expectedLedgerVersion = buildPayoffLedgerVersionFingerprint(existingRows);
+    const hasSourceGuard = Boolean(options.expectedContentHash && options.sourceChapterId);
+    const preReadChapters = hasSourceGuard
+      ? await prisma.chapter.findMany({
+          where: { novelId },
+          select: { id: true, order: true, content: true },
+        })
+      : [];
+    const expectedUpstream = hasSourceGuard && options.sourceChapterId
+      ? buildPayoffUpstreamSnapshot(preReadChapters, options.sourceChapterId)
+      : null;
+    if (
+      hasSourceGuard
+      && typeof options.chapterOrder === "number"
+      && expectedUpstream
+      && expectedUpstream.sourceOrder !== null
+      && expectedUpstream.sourceOrder !== options.chapterOrder
+    ) {
+      throw new StaleChapterSourceError("__payoff_upstream_order_changed__");
+    }
+    const effectiveOptions: PayoffLedgerSyncOptions = (
+      hasSourceGuard && expectedUpstream?.sourceOrder !== null && expectedUpstream?.sourceOrder !== undefined
+        ? { ...options, chapterOrder: expectedUpstream.sourceOrder }
+        : options
+    );
     try {
-      const { promptInput, chapterOrder, latestSnapshotId } = await this.buildSyncPromptInput(novelId, options);
+      const { promptInput, chapterOrder, latestSnapshotId } = await this.buildSyncPromptInput(novelId, effectiveOptions);
+      const upstreamDependencies = hasSourceGuard && options.sourceChapterId
+        ? preReadChapters
+            .filter((ch) => (
+              ch.id !== options.sourceChapterId
+              && (expectedUpstream?.sourceOrder !== null
+                ? ch.order < (expectedUpstream?.sourceOrder ?? 0)
+                : typeof chapterOrder === "number" ? ch.order < chapterOrder : true)
+            ))
+            .map((ch) => ({
+              chapterId: ch.id,
+              contentHash: buildContentHash(ch.content ?? ""),
+            }))
+        : [];
       const result = await runStructuredPrompt({
         asset: payoffLedgerSyncPrompt,
         promptInput,
@@ -442,7 +433,32 @@ export class PayoffLedgerSyncService {
       }));
 
       const persist = async () => {
-        await prisma.$transaction(async (tx) => {
+        return prisma.$transaction(async (tx) => {
+          if (!hasSourceGuard) {
+            await lockProjectionSourceRow(tx, "novel", novelId, novelId);
+          }
+          const currentLedgerRows = typeof tx.payoffLedgerItem?.findMany === "function"
+            ? await tx.payoffLedgerItem.findMany({
+                where: { novelId },
+                orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
+              })
+            : await this.loadLedgerRows(novelId);
+          if (buildPayoffLedgerVersionFingerprint(currentLedgerRows) !== expectedLedgerVersion) {
+            throw new PayoffLedgerConcurrentUpdateError();
+          }
+          if (hasSourceGuard && options.sourceChapterId && expectedUpstream && typeof tx.chapter?.findMany === "function") {
+            const currentChapters = await tx.chapter.findMany({
+              where: { novelId },
+              select: { id: true, order: true, content: true },
+            });
+            const currentUpstream = buildPayoffUpstreamSnapshot(currentChapters, options.sourceChapterId);
+            if (
+              currentUpstream.sourceOrder !== expectedUpstream.sourceOrder
+              || currentUpstream.upstreamSignature !== expectedUpstream.upstreamSignature
+            ) {
+              throw new StaleChapterSourceError("__payoff_upstream_order_changed__");
+            }
+          }
           for (const item of resolvedItems) {
             const previous = existingRows.find((row) => row.ledgerKey === item.ledgerKey);
             const normalizedChapterRefs = normalizePayoffLedgerPromptChapterRefs({
@@ -550,23 +566,53 @@ export class PayoffLedgerSyncService {
               },
             });
           }
-        });
 
-        const rows = await this.loadLedgerRows(novelId);
-        const items = rows.map(mapPayoffLedgerRow);
-        await this.syncLedgerOpenConflicts(novelId, items);
-        return buildPayoffLedgerResponse(items, chapterOrder);
+          const rows = typeof tx.payoffLedgerItem?.findMany === "function"
+            ? await tx.payoffLedgerItem.findMany({
+                where: { novelId },
+                orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
+              })
+            : await this.loadLedgerRows(novelId);
+          const items = rows.map(mapPayoffLedgerRow);
+          await this.syncLedgerOpenConflicts(novelId, items, tx);
+          await options.onBeforeCommit?.();
+          return buildPayoffLedgerResponse(items, chapterOrder);
+        });
       };
       return options.expectedContentHash && options.sourceChapterId
-        ? await runWithChapterSource({ novelId, chapterId: options.sourceChapterId, contentHash: options.expectedContentHash, signal: options.signal }, persist)
+        ? await runWithChapterSource({
+          novelId,
+          chapterId: options.sourceChapterId,
+          contentHash: options.expectedContentHash,
+          signal: options.signal,
+          sideEffectFence: options.sideEffectFence,
+          lockNovelRow: true,
+          dependencies: upstreamDependencies,
+        }, persist)
         : await persist();
     } catch (error) {
       options.signal?.throwIfAborted();
-      if (error instanceof StaleChapterSourceError) throw error;
+      if (
+        error instanceof StaleChapterSourceError
+        || error instanceof SideEffectLeaseLostError
+        || error instanceof PayoffLedgerConcurrentUpdateError
+      ) {
+        throw error;
+      }
       if (options.expectedContentHash) throw error;
       if (existingRows.length > 0) {
-        await prisma.$transaction(async (tx) => {
-          for (const row of existingRows) {
+        const markedRows = await prisma.$transaction(async (tx) => {
+          await lockProjectionSourceRow(tx, "novel", novelId, novelId);
+          const currentRows = typeof tx.payoffLedgerItem?.findMany === "function"
+            ? await tx.payoffLedgerItem.findMany({
+                where: { novelId },
+                orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
+              })
+            : await this.loadLedgerRows(novelId);
+          if (buildPayoffLedgerVersionFingerprint(currentRows) !== expectedLedgerVersion) {
+            throw new PayoffLedgerConcurrentUpdateError();
+          }
+          for (const row of currentRows) {
             const staleSignals = appendStaleRiskSignal(
               safeParseJson(row.riskSignalsJson, [] as Array<{ code: string; severity: "low" | "medium" | "high" | "critical"; summary: string; stale?: boolean; }>),
               "伏笔账本同步失败，已保留上次成功结果。",
@@ -578,8 +624,14 @@ export class PayoffLedgerSyncService {
               },
             });
           }
-        }).catch(() => null);
-        return buildPayoffLedgerResponse(existingRows.map(mapPayoffLedgerRow), options.chapterOrder);
+          return typeof tx.payoffLedgerItem?.findMany === "function"
+            ? tx.payoffLedgerItem.findMany({
+                where: { novelId },
+                orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
+              })
+            : currentRows;
+        });
+        return buildPayoffLedgerResponse(markedRows.map(mapPayoffLedgerRow), options.chapterOrder);
       }
       throw error;
     }

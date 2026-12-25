@@ -1,5 +1,22 @@
-import { artifactPrisma as prisma, runWithChapterSource } from "../artifacts/persistence";
+import crypto from "node:crypto";
+import type { ContentProvenance } from "@novelfoundry/shared/types/canonicalState";
+import {
+  SideEffectDeferRetryError,
+  SideEffectLeaseLostError,
+} from "../../../events/sideEffects/NovelSideEffectJobTypes";
 import { payoffLedgerSyncService } from "../../payoff/PayoffLedgerSyncService";
+import {
+  artifactPrisma as prisma,
+  type ChapterProjectionSideEffectFence,
+} from "../artifacts/persistence";
+import { buildContentHash, ChapterArtifactDeltaService, StaleChapterSourceError } from "../artifacts";
+import {
+  ChapterArtifactSyncCheckpointStore,
+  type ArtifactSyncClaimReceipt,
+  type ArtifactSyncClaimStatus,
+  type ChapterArtifactCheckpointKey,
+  type ChapterArtifactCheckpointMutationInput,
+} from "../artifacts/infrastructure/ChapterArtifactSyncCheckpointStore";
 import {
   parsePipelinePayload,
   stringifyPipelinePayload,
@@ -10,9 +27,6 @@ import type {
   PipelineBackgroundSyncKind,
   PipelinePayload,
 } from "../novelCoreShared";
-import type { ContentProvenance } from "@novelfoundry/shared/types/canonicalState";
-import { buildContentHash, ChapterArtifactDeltaService, StaleChapterSourceError } from "../artifacts";
-import { SOURCE_FRESHNESS_VERSION, ARTIFACT_SYNC_RUNNING_STALE_MS } from "../artifacts/sourcePolicy";
 
 interface ChapterBackgroundSyncContext {
   chapterId: string;
@@ -20,19 +34,17 @@ interface ChapterBackgroundSyncContext {
   chapterTitle: string;
 }
 
-interface ChapterArtifactBackgroundSyncOptions {
+export interface ChapterArtifactBackgroundSyncOptions {
   signal?: AbortSignal;
   artifactSyncMode?: ArtifactSyncMode;
   provider?: string;
   model?: string;
   temperature?: number;
   contentProvenance?: ContentProvenance;
-}
-
-type ArtifactSyncClaimStatus = "claimed" | "already_done" | "running";
-
-function hasSourceFreshnessVersion(metadataJson: string | null | undefined): boolean {
-  try { return JSON.parse(metadataJson ?? "{}").sourceFreshnessVersion === SOURCE_FRESHNESS_VERSION; } catch { return false; }
+  saveEventId?: string;
+  expectedContentHash?: string;
+  sideEffectFence?: ChapterProjectionSideEffectFence;
+  rethrowErrors?: boolean;
 }
 
 const DEFAULT_ARTIFACT_SYNC_MODE: ArtifactSyncMode = "adaptive";
@@ -40,6 +52,7 @@ const DEFERRED_SYNC_DELAY_MS = 5000;
 
 export class ChapterArtifactBackgroundSyncService {
   private artifactDeltaService: ChapterArtifactDeltaService | null = null;
+  private readonly checkpointStore = new ChapterArtifactSyncCheckpointStore();
   private readonly activeSyncKeys = new Set<string>();
 
   scheduleChapterSync(
@@ -73,11 +86,18 @@ export class ChapterArtifactBackgroundSyncService {
     options.signal?.throwIfAborted();
     const artifactSyncMode = options.artifactSyncMode ?? DEFAULT_ARTIFACT_SYNC_MODE;
     const contentHash = buildContentHash(content);
+    if (options.expectedContentHash && contentHash !== options.expectedContentHash) {
+      return;
+    }
     const chapterKey = `${novelId}:${chapterId}:${artifactSyncMode}`;
-    const syncKey = `${chapterKey}:${contentHash}`;
-    if (
-      this.activeSyncKeys.has(syncKey)
-    ) {
+    const syncKey = `${chapterKey}:${contentHash}:${options.saveEventId ?? "legacy"}`;
+    if (this.activeSyncKeys.has(syncKey)) {
+      if (options.rethrowErrors) {
+        throw new SideEffectDeferRetryError(
+          `Chapter projection sync ${syncKey} is already executing in this process.`,
+          5_000,
+        );
+      }
       return;
     }
     this.activeSyncKeys.add(syncKey);
@@ -85,7 +105,21 @@ export class ChapterArtifactBackgroundSyncService {
       await this.runChapterSync(novelId, chapterId, content, artifactSyncMode, contentHash, options);
     } catch (error) {
       options.signal?.throwIfAborted();
-      if (error instanceof StaleChapterSourceError) return;
+      if (error instanceof SideEffectLeaseLostError || error instanceof SideEffectDeferRetryError) {
+        throw error;
+      }
+      if (error instanceof StaleChapterSourceError) {
+        if (!options.rethrowErrors) {
+          return;
+        }
+        if (await this.shouldRetryStaleChapterSource(novelId, chapterId, contentHash, error)) {
+          throw error;
+        }
+        return;
+      }
+      if (options.rethrowErrors) {
+        throw error;
+      }
       console.warn("[chapter-artifact-background-sync] background sync failed", {
         novelId,
         chapterId,
@@ -95,6 +129,56 @@ export class ChapterArtifactBackgroundSyncService {
     } finally {
       this.activeSyncKeys.delete(syncKey);
     }
+  }
+
+  private async shouldRetryStaleChapterSource(
+    novelId: string,
+    chapterId: string,
+    contentHash: string,
+    error: StaleChapterSourceError,
+  ): Promise<boolean> {
+    if (error.chapterId !== chapterId) {
+      // An upstream dependency chapter changed during extraction; retry with fresh read set.
+      return true;
+    }
+    const latest = await prisma.chapter.findFirst({
+      where: { id: chapterId, novelId },
+      select: { content: true },
+    });
+    if (!latest || buildContentHash(latest.content ?? "") !== contentHash) {
+      // Chapter was deleted or prose was superseded by a newer edit; end cleanly.
+      return false;
+    }
+    // Prose hash is unchanged, so only chapter metadata (updatedAt/title/lock) shifted; retry.
+    return true;
+  }
+
+  private async readCompletedCheckpointOnce(
+    key: ChapterArtifactCheckpointKey,
+  ): Promise<{ completed: true; metadata: Record<string, unknown> } | { completed: false }> {
+    const isCustomOverride = this.hasCompletedCheckpoint
+      !== ChapterArtifactBackgroundSyncService.prototype.hasCompletedCheckpoint;
+    if (isCustomOverride) {
+      const done = await this.hasCompletedCheckpoint(key);
+      if (!done) {
+        return { completed: false };
+      }
+      const loaded = await this.checkpointStore.readCompletedCheckpoint(key);
+      return loaded.completed ? loaded : { completed: true, metadata: {} };
+    }
+    return this.checkpointStore.readCompletedCheckpoint(key);
+  }
+
+  private async claimStageCheckpoint(
+    input: ChapterArtifactCheckpointMutationInput,
+  ): Promise<ArtifactSyncClaimReceipt> {
+    const isCustomOverride = this.claimCheckpoint
+      !== ChapterArtifactBackgroundSyncService.prototype.claimCheckpoint;
+    if (isCustomOverride) {
+      const status = await this.claimCheckpoint(input);
+      return { status };
+    }
+    return this.checkpointStore.claimCheckpointWithReceipt(input);
   }
 
   private async runChapterSync(
@@ -112,135 +196,267 @@ export class ChapterArtifactBackgroundSyncService {
     if (!chapter || buildContentHash(chapter.content ?? "") !== contentHash) {
       return;
     }
-    if (await this.hasCompletedCheckpoint({
-      novelId,
-      chapterId,
-      contentHash,
-      artifactType: "artifact_delta",
-      syncMode: artifactSyncMode,
-    })) {
-      return;
-    }
-    const deltaClaim = await this.claimCheckpoint({
-      novelId,
-      chapterId,
-      contentHash,
-      artifactType: "artifact_delta",
-      syncMode: artifactSyncMode,
-      sourceType: "chapter_background_sync",
-      sourceStage: "chapter_execution",
-      metadata: {
-        reason: "artifact_delta_started",
-        contentProvenance: options.contentProvenance ?? "confirmed",
-      },
-    });
-    if (deltaClaim !== "claimed") {
-      return;
-    }
     const context: ChapterBackgroundSyncContext = {
       chapterId,
       chapterOrder: chapter.order,
       chapterTitle: chapter.title,
     };
 
-    let deltaMetadata: Record<string, unknown> = {};
-    let requiresFullReconcileFromDelta = false;
-    try {
-      await this.runTrackedActivity(novelId, context, "artifact_delta", async () => {
-        const result = await this.getArtifactDeltaService().syncChapterArtifacts({
-          novelId,
-          chapterId,
-          content,
-          sourceType: "chapter_background_sync",
-          sourceStage: "chapter_execution",
-          provider: options.provider,
-          model: options.model,
-          temperature: options.temperature,
-          contentProvenance: options.contentProvenance,
-          signal: options.signal,
-        });
-        requiresFullReconcileFromDelta = result.requiresFullReconcile;
-        deltaMetadata = {
-          stateSnapshotId: result.stateSnapshotId,
-          characterResourceProposalCount: result.characterResourceProposalCount,
-          characterDynamicsCount: result.characterDynamicsCount,
-          characterKnowledgeStateCount: result.characterKnowledgeStateCount,
-          payoffDeltaCount: result.payoffDeltaCount,
-          canonicalCommittedCount: result.canonicalCommittedCount,
-          concreteFactCount: result.concreteFactCount,
-          syncPlan: result.output.syncPlan,
-          confidence: result.output.confidence,
-          contentProvenance: options.contentProvenance ?? "confirmed",
-        };
-      });
-    } catch (error) {
-      await this.markCheckpointFailed({
-        novelId,
-        chapterId,
-        contentHash,
-        artifactType: "artifact_delta",
-        syncMode: artifactSyncMode,
-        sourceType: "chapter_background_sync",
-        sourceStage: "chapter_execution",
-        metadata: { reason: error instanceof Error ? error.message : String(error), superseded: error instanceof StaleChapterSourceError },
-      });
-      throw error;
-    }
-    options.signal?.throwIfAborted();
-    await this.markCheckpoint({
-      signal: options.signal,
+    const deltaKey: ChapterArtifactCheckpointKey = {
       novelId,
       chapterId,
       contentHash,
       artifactType: "artifact_delta",
       syncMode: artifactSyncMode,
-      sourceType: "chapter_background_sync",
-      sourceStage: "chapter_execution",
-      metadata: deltaMetadata,
+      saveEventId: options.saveEventId,
+    };
+
+    let requiresFullReconcileFromDelta = false;
+    const deltaCompletion = await this.readCompletedCheckpointOnce(deltaKey);
+    if (deltaCompletion.completed) {
+      requiresFullReconcileFromDelta = Boolean(deltaCompletion.metadata.requiresFullReconcile);
+    } else {
+      const deltaClaimToken = crypto.randomUUID();
+      const deltaReceipt = await this.claimStageCheckpoint({
+        ...deltaKey,
+        claimToken: deltaClaimToken,
+        sideEffectFence: options.sideEffectFence,
+        sourceType: "chapter_background_sync",
+        sourceStage: "chapter_execution",
+        metadata: {
+          reason: "artifact_delta_started",
+          contentProvenance: options.contentProvenance ?? "confirmed",
+        },
+      });
+      if (deltaReceipt.status === "already_done") {
+        const reloaded = await this.checkpointStore.readCompletedCheckpoint(deltaKey);
+        if (!reloaded.completed) {
+          throw new Error("章节资产同步检查点状态不一致，等待重试确认。");
+        }
+        requiresFullReconcileFromDelta = Boolean(reloaded.metadata.requiresFullReconcile);
+      } else if (deltaReceipt.status === "running") {
+        if (options.rethrowErrors) {
+          throw new SideEffectDeferRetryError("章节资产同步正在由其他任务执行，等待稍后重试。", 15_000);
+        }
+        return;
+      } else {
+        const useReceiptToken = deltaReceipt.claimedMetadataJson !== undefined;
+        let deltaMetadata: Record<string, unknown> = {};
+        let deltaCheckpointCommittedInTx = false;
+        try {
+          await this.runTrackedActivity(novelId, context, "artifact_delta", async () => {
+            const result = await this.getArtifactDeltaService().syncChapterArtifacts({
+              novelId,
+              chapterId,
+              content,
+              sourceType: "chapter_background_sync",
+              sourceStage: "chapter_execution",
+              provider: options.provider,
+              model: options.model,
+              temperature: options.temperature,
+              contentProvenance: options.contentProvenance,
+              signal: options.signal,
+              sideEffectFence: options.sideEffectFence,
+              onBeforeCommit: async (deltaResult) => {
+                requiresFullReconcileFromDelta = deltaResult.requiresFullReconcile;
+                deltaMetadata = this.buildDeltaCheckpointMetadata(deltaResult, options.contentProvenance);
+                await this.markCheckpoint({
+                  ...deltaKey,
+                  ...(useReceiptToken
+                    ? { claimToken: deltaClaimToken, expectedRunningMetadataJson: deltaReceipt.claimedMetadataJson }
+                    : {}),
+                  signal: options.signal,
+                  sideEffectFence: options.sideEffectFence,
+                  rethrowErrors: Boolean(options.rethrowErrors || options.sideEffectFence),
+                  sourceType: "chapter_background_sync",
+                  sourceStage: "chapter_execution",
+                  metadata: deltaMetadata,
+                });
+                deltaCheckpointCommittedInTx = true;
+              },
+            });
+            requiresFullReconcileFromDelta = result.requiresFullReconcile;
+            deltaMetadata = this.buildDeltaCheckpointMetadata(result, options.contentProvenance);
+          });
+        } catch (error) {
+          await this.markCheckpointFailed({
+            ...deltaKey,
+            ...(useReceiptToken
+              ? { claimToken: deltaClaimToken, expectedRunningMetadataJson: deltaReceipt.claimedMetadataJson }
+              : {}),
+            sideEffectFence: options.sideEffectFence,
+            sourceType: "chapter_background_sync",
+            sourceStage: "chapter_execution",
+            metadata: {
+              reason: error instanceof Error ? error.message : String(error),
+              superseded: error instanceof StaleChapterSourceError || error instanceof SideEffectLeaseLostError,
+              contentProvenance: options.contentProvenance ?? "confirmed",
+            },
+          });
+          throw error;
+        }
+        options.signal?.throwIfAborted();
+        if (!deltaCheckpointCommittedInTx) {
+          await this.markCheckpoint({
+            ...deltaKey,
+            ...(useReceiptToken
+              ? { claimToken: deltaClaimToken, expectedRunningMetadataJson: deltaReceipt.claimedMetadataJson }
+              : {}),
+            signal: options.signal,
+            sideEffectFence: options.sideEffectFence,
+            rethrowErrors: Boolean(options.rethrowErrors || options.sideEffectFence),
+            sourceType: "chapter_background_sync",
+            sourceStage: "chapter_execution",
+            metadata: deltaMetadata,
+          });
+        }
+      }
+    }
+
+    // Re-read the chapter before Stage 2 so chapter-order moves between Stage 1 and Stage 2
+    // cannot feed a stale chapterOrder into payoff reconciliation or trigger decisions.
+    const latestChapter = await prisma.chapter.findFirst({
+      where: { id: chapterId, novelId },
+      select: { id: true, order: true, title: true, content: true },
     });
+    if (!latestChapter || buildContentHash(latestChapter.content ?? "") !== contentHash) {
+      return;
+    }
+    const stage2Context: ChapterBackgroundSyncContext = {
+      chapterId,
+      chapterOrder: latestChapter.order,
+      chapterTitle: latestChapter.title,
+    };
 
     const shouldReconcile = await this.shouldRunPayoffFullReconcile({
       novelId,
-      chapterOrder: chapter.order,
+      chapterOrder: latestChapter.order,
       artifactSyncMode,
       requiresFullReconcileFromDelta,
     });
-    if (shouldReconcile && !(await this.hasCompletedCheckpoint({
+    if (!shouldReconcile) {
+      return;
+    }
+
+    const payoffKey: ChapterArtifactCheckpointKey = {
       novelId,
       chapterId,
       contentHash,
       artifactType: "payoff_ledger_full_reconcile",
       syncMode: artifactSyncMode,
-    }))) {
+      saveEventId: options.saveEventId,
+    };
+    const payoffCompletion = await this.readCompletedCheckpointOnce(payoffKey);
+    if (payoffCompletion.completed) {
+      return;
+    }
+
+    const payoffClaimToken = crypto.randomUUID();
+    const payoffReceipt = await this.claimStageCheckpoint({
+      ...payoffKey,
+      claimToken: payoffClaimToken,
+      sideEffectFence: options.sideEffectFence,
+      sourceType: "chapter_background_sync",
+      sourceStage: "chapter_execution",
+      metadata: {
+        reason: "payoff_ledger_full_reconcile_started",
+      },
+    });
+    if (payoffReceipt.status === "already_done") {
+      return;
+    }
+    if (payoffReceipt.status === "running") {
+      if (options.rethrowErrors) {
+        throw new SideEffectDeferRetryError("章节伏笔全量对账正在由其他任务执行，等待稍后重试。", 15_000);
+      }
+      return;
+    }
+
+    const usePayoffReceiptToken = payoffReceipt.claimedMetadataJson !== undefined;
+    let payoffCheckpointCommittedInTx = false;
+    let trigger = "manual";
+    try {
       options.signal?.throwIfAborted();
-      await this.runTrackedActivity(novelId, context, "payoff_ledger", async () => {
+      trigger = this.describePayoffReconcileTrigger({
+        chapterOrder: latestChapter.order,
+        artifactSyncMode,
+        requiresFullReconcileFromDelta,
+        isVolumeTail: await this.isVolumeTail(novelId, latestChapter.order),
+      });
+      await this.runTrackedActivity(novelId, stage2Context, "payoff_ledger", async () => {
         await payoffLedgerSyncService.syncLedger(novelId, {
-          chapterOrder: chapter.order,
+          chapterOrder: latestChapter.order,
           sourceChapterId: chapterId,
           expectedContentHash: contentHash,
           signal: options.signal,
+          sideEffectFence: options.sideEffectFence,
+          onBeforeCommit: async () => {
+            await this.markCheckpoint({
+              ...payoffKey,
+              ...(usePayoffReceiptToken
+                ? { claimToken: payoffClaimToken, expectedRunningMetadataJson: payoffReceipt.claimedMetadataJson }
+                : {}),
+              signal: options.signal,
+              sideEffectFence: options.sideEffectFence,
+              rethrowErrors: Boolean(options.rethrowErrors || options.sideEffectFence),
+              sourceType: "chapter_background_sync",
+              sourceStage: "chapter_execution",
+              metadata: { trigger },
+            });
+            payoffCheckpointCommittedInTx = true;
+          },
         });
       });
-      options.signal?.throwIfAborted();
-      await this.markCheckpoint({
-        signal: options.signal,
-        novelId,
-        chapterId,
-        contentHash,
-        artifactType: "payoff_ledger_full_reconcile",
-        syncMode: artifactSyncMode,
+    } catch (error) {
+      await this.markCheckpointFailed({
+        ...payoffKey,
+        ...(usePayoffReceiptToken
+          ? { claimToken: payoffClaimToken, expectedRunningMetadataJson: payoffReceipt.claimedMetadataJson }
+          : {}),
+        sideEffectFence: options.sideEffectFence,
         sourceType: "chapter_background_sync",
         sourceStage: "chapter_execution",
         metadata: {
-          trigger: this.describePayoffReconcileTrigger({
-            chapterOrder: chapter.order,
-            artifactSyncMode,
-            requiresFullReconcileFromDelta,
-            isVolumeTail: await this.isVolumeTail(novelId, chapter.order),
-          }),
+          reason: error instanceof Error ? error.message : String(error),
+          superseded: error instanceof StaleChapterSourceError || error instanceof SideEffectLeaseLostError,
         },
       });
+      throw error;
     }
+    options.signal?.throwIfAborted();
+    if (!payoffCheckpointCommittedInTx) {
+      await this.markCheckpoint({
+        ...payoffKey,
+        ...(usePayoffReceiptToken
+          ? { claimToken: payoffClaimToken, expectedRunningMetadataJson: payoffReceipt.claimedMetadataJson }
+          : {}),
+        signal: options.signal,
+        sideEffectFence: options.sideEffectFence,
+        rethrowErrors: Boolean(options.rethrowErrors || options.sideEffectFence),
+        sourceType: "chapter_background_sync",
+        sourceStage: "chapter_execution",
+        metadata: { trigger },
+      });
+    }
+  }
+
+  private buildDeltaCheckpointMetadata(
+    result: Awaited<ReturnType<ChapterArtifactDeltaService["syncChapterArtifacts"]>>,
+    contentProvenance?: ContentProvenance,
+  ): Record<string, unknown> {
+    return {
+      stateSnapshotId: result.stateSnapshotId,
+      characterResourceProposalCount: result.characterResourceProposalCount,
+      characterDynamicsCount: result.characterDynamicsCount,
+      characterKnowledgeStateCount: result.characterKnowledgeStateCount,
+      payoffDeltaCount: result.payoffDeltaCount,
+      canonicalCommittedCount: result.canonicalCommittedCount,
+      concreteFactCount: result.concreteFactCount,
+      syncPlan: result.output.syncPlan,
+      confidence: result.output.confidence,
+      contentProvenance: result.contentProvenance ?? contentProvenance ?? "confirmed",
+      requiresFullReconcile: Boolean(result.requiresFullReconcile),
+    };
   }
 
   private getArtifactDeltaService(): ChapterArtifactDeltaService {
@@ -311,160 +527,20 @@ export class ChapterArtifactBackgroundSyncService {
     return chapterOrder === maxChapterOrder;
   }
 
-  private async hasCompletedCheckpoint(input: {
-    novelId: string;
-    chapterId: string;
-    contentHash: string;
-    artifactType: string;
-    syncMode: ArtifactSyncMode;
-  }): Promise<boolean> {
-    const row = await prisma.chapterArtifactSyncCheckpoint.findUnique({
-      where: {
-        novelId_chapterId_contentHash_artifactType_syncMode: {
-          novelId: input.novelId,
-          chapterId: input.chapterId,
-          contentHash: input.contentHash,
-          artifactType: input.artifactType,
-          syncMode: input.syncMode,
-        },
-      },
-      select: { status: true, metadataJson: true, updatedAt: true },
-    }).catch(() => null);
-    return Boolean(row?.status === "succeeded" && hasSourceFreshnessVersion(row.metadataJson)
-      && await this.hasCurrentDerivedSummary(input, row.updatedAt));
+  private async hasCompletedCheckpoint(input: ChapterArtifactCheckpointKey): Promise<boolean> {
+    return this.checkpointStore.hasCompletedCheckpoint(input);
   }
 
-  private async hasCurrentDerivedSummary(input: { novelId: string; chapterId: string; contentHash: string; }, completedAt: Date): Promise<boolean> {
-    const [chapter, summary] = await Promise.all([
-      prisma.chapter.findFirst({ where: { id: input.chapterId, novelId: input.novelId }, select: { content: true } }),
-      prisma.chapterSummary.findUnique({ where: { chapterId: input.chapterId }, select: { sourceContentHash: true, updatedAt: true } }),
-    ]);
-    return Boolean(chapter && summary && buildContentHash(chapter.content ?? "") === input.contentHash
-      && summary.sourceContentHash === input.contentHash && summary.updatedAt <= completedAt);
+  private async claimCheckpoint(input: ChapterArtifactCheckpointMutationInput): Promise<ArtifactSyncClaimStatus> {
+    return this.checkpointStore.claimCheckpoint(input);
   }
 
-  private async claimCheckpoint(input: {
-    novelId: string;
-    chapterId: string;
-    contentHash: string;
-    artifactType: string;
-    syncMode: ArtifactSyncMode;
-    sourceType?: string | null;
-    sourceStage?: string | null;
-    metadata?: Record<string, unknown>;
-  }): Promise<ArtifactSyncClaimStatus> {
-    const where = {
-      novelId_chapterId_contentHash_artifactType_syncMode: {
-        novelId: input.novelId,
-        chapterId: input.chapterId,
-        contentHash: input.contentHash,
-        artifactType: input.artifactType,
-        syncMode: input.syncMode,
-      },
-    };
-    const metadataJson = JSON.stringify(input.metadata ?? {});
-    try {
-      await prisma.chapterArtifactSyncCheckpoint.create({
-        data: {
-          novelId: input.novelId,
-          chapterId: input.chapterId,
-          contentHash: input.contentHash,
-          artifactType: input.artifactType,
-          syncMode: input.syncMode,
-          status: "running",
-          sourceType: input.sourceType ?? null,
-          sourceStage: input.sourceStage ?? null,
-          metadataJson,
-        },
-      });
-      return "claimed";
-    } catch {
-      const existing = await prisma.chapterArtifactSyncCheckpoint.findUnique({
-        where,
-        select: { status: true, updatedAt: true, metadataJson: true },
-      }).catch(() => null);
-      if (existing?.status === "succeeded" && hasSourceFreshnessVersion(existing.metadataJson)
-        && await this.hasCurrentDerivedSummary(input, existing.updatedAt)) {
-        return "already_done";
-      }
-      const staleBefore = new Date(Date.now() - ARTIFACT_SYNC_RUNNING_STALE_MS);
-      if (existing?.status === "running" && existing.updatedAt > staleBefore) {
-        return "running";
-      }
-      const claimed = await prisma.chapterArtifactSyncCheckpoint.updateMany({
-        where: {
-          novelId: input.novelId,
-          chapterId: input.chapterId,
-          contentHash: input.contentHash,
-          artifactType: input.artifactType,
-          syncMode: input.syncMode,
-          ...(existing ? { updatedAt: existing.updatedAt } : {}),
-          OR: [
-            { status: { not: "running" } },
-            { updatedAt: { lt: staleBefore } },
-          ],
-        },
-        data: {
-          status: "running",
-          sourceType: input.sourceType ?? null,
-          sourceStage: input.sourceStage ?? null,
-          metadataJson,
-          updatedAt: new Date(),
-        },
-      }).catch(() => ({ count: 0 }));
-      return claimed.count > 0 ? "claimed" : "running";
-    }
+  private async markCheckpoint(input: ChapterArtifactCheckpointMutationInput): Promise<void> {
+    return this.checkpointStore.markCheckpoint(input);
   }
 
-  private async markCheckpoint(input: {
-    signal?: AbortSignal;
-    novelId: string;
-    chapterId: string;
-    contentHash: string;
-    artifactType: string;
-    syncMode: ArtifactSyncMode;
-    sourceType?: string | null;
-    sourceStage?: string | null;
-    metadata?: Record<string, unknown>;
-  }): Promise<void> {
-    await runWithChapterSource(input, () => prisma.chapterArtifactSyncCheckpoint.upsert({
-      where: {
-        novelId_chapterId_contentHash_artifactType_syncMode: {
-          novelId: input.novelId,
-          chapterId: input.chapterId,
-          contentHash: input.contentHash,
-          artifactType: input.artifactType,
-          syncMode: input.syncMode,
-        },
-      },
-      create: {
-        novelId: input.novelId,
-        chapterId: input.chapterId,
-        contentHash: input.contentHash,
-        artifactType: input.artifactType,
-        syncMode: input.syncMode,
-        status: "succeeded",
-        sourceType: input.sourceType ?? null,
-        sourceStage: input.sourceStage ?? null,
-        metadataJson: JSON.stringify({ ...input.metadata, sourceFreshnessVersion: SOURCE_FRESHNESS_VERSION }),
-      },
-      update: {
-        status: "succeeded",
-        sourceType: input.sourceType ?? null,
-        sourceStage: input.sourceStage ?? null,
-        metadataJson: JSON.stringify({ ...input.metadata, sourceFreshnessVersion: SOURCE_FRESHNESS_VERSION }),
-        updatedAt: new Date(),
-      },
-    })).catch((error) => {
-      input.signal?.throwIfAborted();
-      if (error instanceof StaleChapterSourceError) throw error;
-      console.warn("[chapter-artifact-background-sync] checkpoint write failed", {
-        novelId: input.novelId,
-        chapterId: input.chapterId,
-        artifactType: input.artifactType,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
+  private async markCheckpointFailed(input: ChapterArtifactCheckpointMutationInput): Promise<void> {
+    return this.checkpointStore.markCheckpointFailed(input);
   }
 
   private async runTrackedActivity(
@@ -481,35 +557,6 @@ export class ChapterArtifactBackgroundSyncService {
       await this.clearBackgroundActivity(novelId, chapter.chapterId, kind);
       throw error;
     }
-  }
-
-  private async markCheckpointFailed(input: {
-    novelId: string;
-    chapterId: string;
-    contentHash: string;
-    artifactType: string;
-    syncMode: ArtifactSyncMode;
-    sourceType?: string | null;
-    sourceStage?: string | null;
-    metadata?: Record<string, unknown>;
-  }): Promise<void> {
-    await prisma.chapterArtifactSyncCheckpoint.updateMany({
-      where: {
-        novelId: input.novelId,
-        chapterId: input.chapterId,
-        contentHash: input.contentHash,
-        artifactType: input.artifactType,
-        syncMode: input.syncMode,
-        status: "running",
-      },
-      data: {
-        status: "failed",
-        sourceType: input.sourceType ?? null,
-        sourceStage: input.sourceStage ?? null,
-        metadataJson: JSON.stringify({ ...input.metadata, sourceFreshnessVersion: SOURCE_FRESHNESS_VERSION }),
-        updatedAt: new Date(),
-      },
-    }).catch(() => null);
   }
 
   private async updateBackgroundActivity(

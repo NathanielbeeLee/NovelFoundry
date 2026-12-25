@@ -1,8 +1,10 @@
+import crypto from "node:crypto";
 import type { NovelSideEffectJob } from "@prisma/client";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../db/prisma";
 import {
   NOVEL_SIDE_EFFECT_PAYLOAD_VERSION,
+  SideEffectLeaseLostError,
   type EnqueueNovelSideEffectJobInput,
   type NovelSideEffectJobStatus,
   type NovelSideEffectLeaseOptions,
@@ -14,7 +16,17 @@ const DEFAULT_RETRY_BASE_MS = 1_000;
 const DEFAULT_RETRY_MAX_MS = 60_000;
 const DEFAULT_RETRY_JITTER_MS = 1_000;
 
-type NovelSideEffectDb = Pick<typeof prisma, "novelSideEffectJob">;
+type NovelSideEffectDelegateLike = {
+  findUnique: typeof prisma.novelSideEffectJob.findUnique;
+  findFirst: typeof prisma.novelSideEffectJob.findFirst;
+  findMany?: typeof prisma.novelSideEffectJob.findMany;
+  create: typeof prisma.novelSideEffectJob.create;
+  updateMany: typeof prisma.novelSideEffectJob.updateMany;
+};
+
+type NovelSideEffectDb = {
+  novelSideEffectJob: NovelSideEffectDelegateLike;
+};
 
 export interface NovelSideEffectJobServiceOptions {
   db?: NovelSideEffectDb;
@@ -126,6 +138,9 @@ export class NovelSideEffectJobService {
     }
 
     const leaseExpiresAt = new Date(now.getTime() + options.leaseMs);
+    // Unique per-claim lease token prevents an earlier crashed attempt from committing
+    // after the same worker instance restarts and reclaims the job.
+    const claimLeaseOwner = `${options.workerId}:${crypto.randomUUID()}`;
     const claimed = await this.db.novelSideEffectJob.updateMany({
       where: {
         id: candidate.id,
@@ -134,7 +149,7 @@ export class NovelSideEffectJobService {
       },
       data: {
         status: "running",
-        leaseOwner: options.workerId,
+        leaseOwner: claimLeaseOwner,
         leaseExpiresAt,
         attempts: { increment: 1 },
         lastError: null,
@@ -143,30 +158,89 @@ export class NovelSideEffectJobService {
     if (claimed.count !== 1) {
       return null;
     }
-    return this.db.novelSideEffectJob.findUnique({ where: { id: candidate.id } });
+    return this.db.novelSideEffectJob.findFirst({
+      where: {
+        id: candidate.id,
+        status: "running",
+        leaseOwner: claimLeaseOwner,
+      },
+    });
   }
 
-  async markSucceeded(job: NovelSideEffectJob): Promise<void> {
+  async renewLease(job: Pick<NovelSideEffectJob, "id" | "leaseOwner">, leaseMs: number, now = this.now()): Promise<boolean> {
+    if (!job.leaseOwner) {
+      return false;
+    }
     const updated = await this.db.novelSideEffectJob.updateMany({
       where: {
         id: job.id,
         status: "running",
         leaseOwner: job.leaseOwner,
+        leaseExpiresAt: { gt: now },
+      },
+      data: {
+        leaseExpiresAt: new Date(now.getTime() + leaseMs),
+      },
+    });
+    return updated.count === 1;
+  }
+
+  async markSucceeded(job: NovelSideEffectJob, now = this.now()): Promise<void> {
+    const updated = await this.db.novelSideEffectJob.updateMany({
+      where: {
+        id: job.id,
+        status: "running",
+        leaseOwner: job.leaseOwner,
+        leaseExpiresAt: { gt: now },
       },
       data: {
         status: "succeeded",
         leaseOwner: null,
         leaseExpiresAt: null,
         lastError: null,
-        finishedAt: this.now(),
+        finishedAt: now,
       },
     });
     if (updated.count !== 1) {
-      throw new Error(`Novel side effect job ${job.id} was not running for this worker.`);
+      throw new SideEffectLeaseLostError(`Novel side effect job ${job.id} was not running with an active lease for this worker.`);
     }
   }
 
-  async markFailedOrDead(job: NovelSideEffectJob, error: unknown, options?: { forceDead?: boolean }): Promise<NovelSideEffectJobStatus> {
+  async deferRetry(
+    job: NovelSideEffectJob,
+    delayMs: number,
+    reason: string,
+    now = this.now(),
+  ): Promise<void> {
+    const safeDelayMs = Math.max(50, Math.floor(delayMs));
+    const updated = await this.db.novelSideEffectJob.updateMany({
+      where: {
+        id: job.id,
+        status: "running",
+        leaseOwner: job.leaseOwner,
+        leaseExpiresAt: { gt: now },
+      },
+      data: {
+        status: "failed",
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        attempts: Math.max(0, job.attempts - 1),
+        lastError: reason,
+        runAfter: new Date(now.getTime() + safeDelayMs),
+        finishedAt: null,
+      },
+    });
+    if (updated.count !== 1) {
+      throw new SideEffectLeaseLostError(`Novel side effect job ${job.id} defer state update was rejected.`);
+    }
+  }
+
+  async markFailedOrDead(
+    job: NovelSideEffectJob,
+    error: unknown,
+    options?: { forceDead?: boolean; now?: Date },
+  ): Promise<NovelSideEffectJobStatus> {
+    const now = options?.now ?? this.now();
     const nextStatus: NovelSideEffectJobStatus = options?.forceDead || job.attempts >= job.maxAttempts ? "dead" : "failed";
     const retryDelayMs = nextStatus === "failed"
       ? computeNovelSideEffectRetryDelayMs({
@@ -182,23 +256,69 @@ export class NovelSideEffectJobService {
         id: job.id,
         status: "running",
         leaseOwner: job.leaseOwner,
+        leaseExpiresAt: { gt: now },
       },
       data: {
         status: nextStatus,
         leaseOwner: null,
         leaseExpiresAt: null,
         lastError: toErrorMessage(error),
-        runAfter: nextStatus === "failed" ? new Date(this.now().getTime() + retryDelayMs) : job.runAfter,
-        finishedAt: nextStatus === "dead" ? this.now() : null,
+        runAfter: nextStatus === "failed" ? new Date(now.getTime() + retryDelayMs) : job.runAfter,
+        finishedAt: nextStatus === "dead" ? now : null,
       },
     });
     if (updated.count !== 1) {
-      throw new Error(`Novel side effect job ${job.id} failed state update was rejected.`);
+      throw new SideEffectLeaseLostError(`Novel side effect job ${job.id} failed state update was rejected.`);
     }
     return nextStatus;
   }
 
   async recoverExpiredRunningJobs(now = this.now()): Promise<number> {
+    if (typeof this.db.novelSideEffectJob.findMany === "function") {
+      const expired = await this.db.novelSideEffectJob.findMany({
+        where: {
+          status: "running",
+          leaseExpiresAt: { lt: now },
+        },
+        select: {
+          id: true,
+          leaseOwner: true,
+          attempts: true,
+          maxAttempts: true,
+        },
+        take: 200,
+      });
+      let recovered = 0;
+      for (const job of expired) {
+        const exhausted = job.attempts >= job.maxAttempts;
+        const updated = await this.db.novelSideEffectJob.updateMany({
+          where: {
+            id: job.id,
+            status: "running",
+            leaseOwner: job.leaseOwner,
+            leaseExpiresAt: { lt: now },
+          },
+          data: exhausted
+            ? {
+                status: "dead",
+                leaseOwner: null,
+                leaseExpiresAt: null,
+                finishedAt: now,
+                lastError: "Novel side effect job exceeded max attempts after lease expiry.",
+              }
+            : {
+                status: "failed",
+                leaseOwner: null,
+                leaseExpiresAt: null,
+                runAfter: now,
+                lastError: "Novel side effect worker restarted or lease expired; job requeued.",
+              },
+        });
+        recovered += updated.count;
+      }
+      return recovered;
+    }
+
     const updated = await this.db.novelSideEffectJob.updateMany({
       where: {
         status: "running",

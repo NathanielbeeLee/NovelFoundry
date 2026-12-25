@@ -4,7 +4,14 @@ import { prisma } from "../../../../db/prisma";
 import { AppError } from "../../../../middleware/errorHandler";
 import { STORY_WORLD_SLICE_SCHEMA_VERSION } from "../../storyWorldSlice/storyWorldSlicePersistence";
 import { syncChapterArtifacts } from "../../novelChapterArtifacts";
-import { buildContentHash, runWithChapterSource } from "../../artifacts/persistence";
+import {
+  buildContentHash,
+  createChapterSaveEventId,
+  enqueueChapterProjectionSyncInTransaction,
+  notifyChapterProjectionOutbox,
+  runWithChapterSource,
+  supersedePendingChapterProjectionJobs,
+} from "../../artifacts/persistence";
 import { ChapterInput, CreateNovelInput, normalizeNovelOutput, normalizeOptionalTextForCreate, normalizeOptionalTextForUpdate, parseContinuationBookAnalysisSections, serializeContinuationBookAnalysisSections, UpdateNovelInput } from "../../novelCoreShared";
 import { queueRagDelete, queueRagUpsert } from "../../novelCoreSupport";
 import { persistChapterUpdate } from "../infrastructure/ChapterUpdatePersistence";
@@ -249,29 +256,48 @@ export class NovelCoreCrudService extends NovelListQueryService {
   }
 
   async createChapter(novelId: string, input: ChapterInput) {
-    const chapter = await prisma.chapter.create({
-      data: {
-        novelId,
-        title: input.title,
-        order: input.order,
-        content: input.content ?? "",
-        expectation: input.expectation,
-        chapterStatus: input.chapterStatus,
-        targetWordCount: input.targetWordCount ?? null,
-        conflictLevel: input.conflictLevel ?? null,
-        revealLevel: input.revealLevel ?? null,
-        mustAvoid: input.mustAvoid ?? null,
-        taskSheet: input.taskSheet ?? null,
-        sceneCards: input.sceneCards ?? null,
-        repairHistory: input.repairHistory ?? null,
-        qualityScore: input.qualityScore ?? null,
-        continuityScore: input.continuityScore ?? null,
-        characterScore: input.characterScore ?? null,
-        pacingScore: input.pacingScore ?? null,
-        riskFlags: input.riskFlags ?? null,
-        generationState: "planned",
-      },
+    const saveEventId = createChapterSaveEventId();
+    let enqueuedOutbox = false;
+    const chapter = await prisma.$transaction(async (tx) => {
+      const created = await tx.chapter.create({
+        data: {
+          novelId,
+          title: input.title,
+          order: input.order,
+          content: input.content ?? "",
+          expectation: input.expectation,
+          chapterStatus: input.chapterStatus,
+          targetWordCount: input.targetWordCount ?? null,
+          conflictLevel: input.conflictLevel ?? null,
+          revealLevel: input.revealLevel ?? null,
+          mustAvoid: input.mustAvoid ?? null,
+          taskSheet: input.taskSheet ?? null,
+          sceneCards: input.sceneCards ?? null,
+          repairHistory: input.repairHistory ?? null,
+          qualityScore: input.qualityScore ?? null,
+          continuityScore: input.continuityScore ?? null,
+          characterScore: input.characterScore ?? null,
+          pacingScore: input.pacingScore ?? null,
+          riskFlags: input.riskFlags ?? null,
+          generationState: "planned",
+        },
+      });
+      if (created.content?.trim()) {
+        const queued = await enqueueChapterProjectionSyncInTransaction(tx, {
+          novelId,
+          chapterId: created.id,
+          saveEventId,
+          content: created.content,
+          artifactSyncMode: "adaptive",
+          contentProvenance: created.chapterStatus === "needs_repair" ? "debt" : "confirmed",
+        });
+        enqueuedOutbox = Boolean(queued);
+      }
+      return created;
     });
+    if (enqueuedOutbox) {
+      notifyChapterProjectionOutbox();
+    }
 
     await this.syncSavedChapter(novelId, chapter, true);
     return chapter;
@@ -281,6 +307,7 @@ export class NovelCoreCrudService extends NovelListQueryService {
     await runWithChapterSource({
       novelId, chapterId: chapter.id, contentHash: buildContentHash(chapter.content ?? ""),
       expectedUpdatedAt: chapter.updatedAt,
+      lockNovelRow: true,
     }, () => this.volumeService.mirrorChapterIntoWorkspace(novelId, {
       id: chapter.id,
       order: chapter.order,
@@ -343,6 +370,7 @@ export class NovelCoreCrudService extends NovelListQueryService {
 
   async deleteChapter(novelId: string, chapterId: string) {
     await deleteEmptyManualChapter(prisma, novelId, chapterId, async (tx) => {
+      await supersedePendingChapterProjectionJobs(tx, novelId, chapterId, "chapter_deleted");
       for (const ownerType of ["chapter", "chapter_summary"] as const) {
         await ragServices.ragIndexService.enqueueOwnerJob("delete", ownerType, chapterId, { db: tx });
       }

@@ -3,7 +3,7 @@ import { ChapterProseLockedError } from "../../../../../services/novel/coreCrud/
 import { AsyncLocalStorage } from "node:async_hooks";
 import { prisma } from "../../../../../db/prisma";
 import { polishEntities, novelScope, diffImages, rawContentHash, modelFor, type JournalImage, type PolishEntity, type StoredRow } from "../../domain/polish/PolishJournal";
-import { registerPolishSourceLockClient } from "./PolishSourceRowLock";
+import { lockProjectionSourceRow, registerPolishSourceLockClient } from "./PolishSourceRowLock";
 import type { Prisma } from "@prisma/client";
 
 type Db = Record<string, any>;
@@ -102,16 +102,32 @@ function guardClient(client: Db): Db {
   return guarded;
 }
 
-async function withJournal<T>(run: (tx: Db) => Promise<T>, options?: Record<string, unknown>): Promise<T> {
+async function withJournal<T>(
+  run: (tx: Db) => Promise<T>,
+  options?: Record<string, unknown> & { isRecoverableError?: (error: unknown) => boolean },
+): Promise<T> {
   const active = scope.getStore();
   if (!active) return run(prisma as unknown as Db);
   if (active.closed) throw new Error("Polish revision is sealed; delayed writes cannot be recorded.");
   const existing = transaction.getStore();
   if (existing) return run(existing);
+  const { isRecoverableError, ...txOptions } = options ?? {};
   let committedContent = active.expectedContent;
   let result: T;
   try { result = await prisma.$transaction(async (rawTx) => {
     const tx = rawTx as unknown as Db;
+    // Global lock order: Novel FIRST -> all book Chapters in ascending id order -> derived tables.
+    if (typeof tx.$executeRaw === "function") {
+      await lockProjectionSourceRow(rawTx, "novel", active.novelId, active.novelId);
+      const bookChapters = await tx.chapter.findMany({
+        where: { novelId: active.novelId },
+        select: { id: true },
+        orderBy: { id: "asc" },
+      });
+      for (const item of bookChapters) {
+        await lockProjectionSourceRow(rawTx, "chapter", item.id, active.novelId);
+      }
+    }
     const revision = await tx.chapterPolishRevision.findFirst({ where: { id: active.revisionId, status: "recording" } });
     if (!revision) throw new Error("Polish revision is no longer recording.");
     const chapter = await tx.chapter.findFirst({ where: { id: active.chapterId, novelId: active.novelId } });
@@ -134,8 +150,12 @@ async function withJournal<T>(run: (tx: Db) => Promise<T>, options?: Record<stri
     committedContent = String(after.get("chapter")?.get(active.chapterId)?.content ?? "");
     await tx.chapterPolishRevision.update({ where: { id: active.revisionId }, data: { afterContent: committedContent, afterRawHash: rawContentHash(committedContent) } });
     return value;
-  }, { ...options, isolationLevel: "Serializable", timeout: 30000 });
+  }, { ...txOptions, isolationLevel: "Serializable", timeout: 30000 });
   } catch (error) {
+    if (isRecoverableError?.(error)) {
+      // Database transaction rolled back cleanly; allow caller-managed retry without poisoning captureComplete.
+      throw error;
+    }
     if (isTransientSqliteTimeoutError(error)) {
       const chapter = await prisma.chapter.findFirst({
         where: { id: active.chapterId, novelId: active.novelId }, select: { proseLocked: true },
@@ -147,6 +167,17 @@ async function withJournal<T>(run: (tx: Db) => Promise<T>, options?: Record<stri
   }
   active.expectedContent = committedContent;
   return result;
+}
+
+/** Runs a Polish-journaled transaction where specific rolled-back race errors (e.g. P2002) may retry cleanly. */
+export async function runPolishRecoverableTransaction<T>(
+  run: (tx: Db) => Promise<T>,
+  isRecoverableError: (error: unknown) => boolean,
+): Promise<T> {
+  if (!scope.getStore()) {
+    return prisma.$transaction((tx) => run(tx as unknown as Db));
+  }
+  return withJournal(run, { isRecoverableError });
 }
 
 /** Explicit opt-in client; never replaces or modifies the shared/global Prisma client. */

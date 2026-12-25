@@ -1,23 +1,32 @@
 import type { Prisma } from "@prisma/client";
-import { polishPrisma as prisma } from "../../../../modules/novel/quality/polishPersistence";
+import { currentPolishScope, polishPrisma as prisma } from "../../../../modules/novel/quality/polishPersistence";
 import { withSqliteRetry } from "../../../../db/sqliteRetry";
 import {
   mergeChapterPatchForGenerationStateBump,
   type OperationalChapterStatus,
   type PipelineGenerationState,
 } from "../../chapterLifecycleState";
+import {
+  enqueueChapterProjectionSyncInTransaction,
+  notifyChapterProjectionOutbox,
+  supersedePendingChapterProjectionJobs,
+  type ChapterProjectionOutboxInput,
+} from "../../artifacts/manualPersistence";
 import { assertChapterContentNotEmpty } from "../chapterEmptyContentError";
 import { ChapterProseLockedError } from "../../coreCrud/ChapterProseLock";
 import { ChapterSaveConflictError } from "../../coreCrud/infrastructure/ChapterUpdatePersistence";
+
+type ChapterWriteClient = Pick<typeof prisma, "chapter">;
 
 async function updateWritableChapter(
   chapterId: string,
   data: Prisma.ChapterUpdateInput,
   novelId?: string,
   expectedContent?: string | null,
+  client: ChapterWriteClient = prisma,
 ) {
   if (expectedContent !== undefined) {
-    const updated = await prisma.chapter.updateMany({
+    const updated = await client.chapter.updateMany({
       where: {
         id: chapterId,
         ...(novelId && { novelId }),
@@ -29,7 +38,7 @@ async function updateWritableChapter(
     if (updated.count === 1) {
       return updated;
     }
-    const chapter = await prisma.chapter.findFirst({
+    const chapter = await client.chapter.findFirst({
       where: { id: chapterId, ...(novelId && { novelId }) },
       select: { proseLocked: true, content: true, updatedAt: true },
     });
@@ -50,10 +59,10 @@ async function updateWritableChapter(
     );
   }
   try {
-    return await prisma.chapter.update({ where: { id: chapterId, ...(novelId && { novelId }), proseLocked: false }, data });
+    return await client.chapter.update({ where: { id: chapterId, ...(novelId && { novelId }), proseLocked: false }, data });
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "P2025") {
-      const chapter = await prisma.chapter.findFirst({ where: { id: chapterId, novelId }, select: { proseLocked: true } });
+      const chapter = await client.chapter.findFirst({ where: { id: chapterId, novelId }, select: { proseLocked: true } });
       if (chapter?.proseLocked) throw new ChapterProseLockedError(chapterId);
     }
     throw error;
@@ -77,19 +86,40 @@ export class ChapterLifecycleService {
     content: string;
     generationState: "drafted" | "repaired";
     expectedContent?: string | null;
+    outboxProjection?: "supersede_only" | Omit<ChapterProjectionOutboxInput, "novelId" | "chapterId" | "content">;
   }): Promise<string> {
     const content = assertChapterContentNotEmpty(input.content, {
       novelId: input.novelId,
       chapterId: input.chapterId,
       source: "chapter_lifecycle_save",
     });
+    let enqueuedOutbox = false;
     try {
       await withSqliteRetry(
-        () => updateWritableChapter(input.chapterId, {
-          content,
-          generationState: input.generationState,
-          chapterStatus: "generating",
-        }, input.novelId, input.expectedContent),
+        () => prisma.$transaction(async (tx) => {
+          await updateWritableChapter(input.chapterId, {
+            content,
+            generationState: input.generationState,
+            chapterStatus: "generating",
+          }, input.novelId, input.expectedContent, tx);
+          if (input.outboxProjection && input.outboxProjection !== "supersede_only") {
+            const queued = await enqueueChapterProjectionSyncInTransaction(tx, {
+              ...input.outboxProjection,
+              novelId: input.novelId,
+              chapterId: input.chapterId,
+              content,
+            });
+            enqueuedOutbox = Boolean(queued);
+          } else {
+            const polishScope = currentPolishScope();
+            await supersedePendingChapterProjectionJobs(
+              tx,
+              input.novelId,
+              input.chapterId,
+              polishScope ? `superseded_by_polish_revision:${polishScope.revisionId}` : "superseded_by_working_draft",
+            );
+          }
+        }),
         { label: "chapterLifecycle.saveWorkingContent" },
       );
     } catch (error) {
@@ -102,6 +132,9 @@ export class ChapterLifecycleService {
       }
       const detail = error instanceof Error ? error.message : String(error);
       throw new ChapterContentPersistenceError(input.chapterId, `正文保存失败：${detail}`);
+    }
+    if (enqueuedOutbox) {
+      notifyChapterProjectionOutbox();
     }
     return content;
   }

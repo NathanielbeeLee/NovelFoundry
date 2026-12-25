@@ -5,6 +5,7 @@ import {
 import type { stateService } from "../../../state/StateService";
 import type { characterResourceLedgerService } from "../../characterResource/CharacterResourceLedgerService";
 import { compactText } from "../../characterResource/characterResourceShared";
+import type { ChapterProjectionSideEffectFence } from "../infrastructure/ChapterProjectionOutbox";
 
 export const ARTIFACT_DELTA_SOURCE_TYPE = "chapter_artifact_delta";
 export const ARTIFACT_DELTA_SOURCE_STAGE = "chapter_execution";
@@ -52,10 +53,13 @@ export interface ChapterArtifactDeltaSyncInput {
   model?: string;
   temperature?: number;
   contentProvenance?: ContentProvenance;
+  sideEffectFence?: ChapterProjectionSideEffectFence;
+  onBeforeCommit?: (result: ChapterArtifactDeltaSyncResult) => Promise<void>;
 }
 
 export interface ChapterArtifactDeltaSyncResult {
   contentHash: string;
+  contentProvenance: ContentProvenance;
   output: ChapterArtifactDeltaOutput;
   stateSnapshotId: string | null;
   characterResourceProposalCount: number;

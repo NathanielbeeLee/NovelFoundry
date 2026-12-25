@@ -13,8 +13,8 @@ const {
 } = require("../dist/services/novel/production/NovelPipelineExecutor.js");
 
 test("saveWorkingContent exposes uncertain正文 persistence as a safety error", async () => {
-  const originalUpdate = prisma.chapter.update;
-  prisma.chapter.update = async () => {
+  const originalTransaction = prisma.$transaction;
+  prisma.$transaction = async () => {
     throw new Error("database write unavailable");
   };
 
@@ -35,7 +35,7 @@ test("saveWorkingContent exposes uncertain正文 persistence as a safety error",
       },
     );
   } finally {
-    prisma.chapter.update = originalUpdate;
+    prisma.$transaction = originalTransaction;
   }
 });
 

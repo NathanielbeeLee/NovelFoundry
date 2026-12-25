@@ -1,5 +1,6 @@
-import { restoreSnapshotContent } from "./coreCrud/infrastructure/SnapshotRestorePersistence";
 import { prisma } from "../../db/prisma";
+import { buildContentHash, resolveProvenanceFromCheckpoints } from "./artifacts/manualPersistence";
+import { restoreSnapshotContent } from "./coreCrud/infrastructure/SnapshotRestorePersistence";
 import { normalizeNovelOutput } from "./novelCoreShared";
 
 const DEFAULT_NOVEL_SNAPSHOT_RETENTION_COUNT = 10;
@@ -95,22 +96,113 @@ export class NovelCoreSnapshotService {
     const novel = await prisma.novel.findUnique({
       where: { id: novelId },
       include: {
-        chapters: { orderBy: { order: "asc" }, select: { id: true, title: true, order: true, content: true } },
+        chapters: {
+          orderBy: { order: "asc" },
+          select: { id: true, title: true, order: true, content: true, chapterStatus: true },
+        },
       },
     });
     if (!novel) {
       throw new Error("Novel not found.");
     }
 
+    let provenanceQueryFailed = false;
+    const [checkpoints, activeProjectionJobs] = await Promise.all([
+      typeof prisma.chapterArtifactSyncCheckpoint?.findMany === "function"
+        ? prisma.chapterArtifactSyncCheckpoint.findMany({
+            where: {
+              novelId,
+              artifactType: "artifact_delta",
+            },
+            orderBy: { updatedAt: "desc" },
+            select: { chapterId: true, contentHash: true, status: true, updatedAt: true, metadataJson: true },
+          }).catch(() => {
+            provenanceQueryFailed = true;
+            return [];
+          })
+        : Promise.resolve([]),
+      typeof prisma.novelSideEffectJob?.findMany === "function"
+        ? prisma.novelSideEffectJob.findMany({
+            where: {
+              novelId,
+              jobType: "chapter.projectionSync",
+              status: { in: ["pending", "running", "failed"] },
+            },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            select: { status: true, payloadJson: true },
+          }).catch(() => {
+            provenanceQueryFailed = true;
+            return [];
+          })
+        : Promise.resolve([]),
+    ]);
+    // Active jobs may always assert "debt" (including failed debt jobs), while a "failed"
+    // job may NEVER vouch for "confirmed" over missing or debt checkpoint evidence.
+    const activeJobProvenanceByChapterHash = new Map<string, { status: string; provenance: "confirmed" | "debt" }>();
+    for (const job of activeProjectionJobs) {
+      if (!job.payloadJson) continue;
+      try {
+        const parsed = JSON.parse(job.payloadJson) as {
+          chapterId?: unknown;
+          contentHash?: unknown;
+          contentProvenance?: unknown;
+        };
+        if (
+          typeof parsed?.chapterId === "string"
+          && typeof parsed?.contentHash === "string"
+          && (parsed.contentProvenance === "debt" || parsed.contentProvenance === "confirmed")
+        ) {
+          const key = `${parsed.chapterId}:${parsed.contentHash}`;
+          if (!activeJobProvenanceByChapterHash.has(key)) {
+            activeJobProvenanceByChapterHash.set(key, {
+              status: job.status,
+              provenance: parsed.contentProvenance,
+            });
+          }
+        }
+      } catch {
+        // Ignore malformed payload.
+      }
+    }
+    const checkpointsByChapterHash = new Map<string, Array<{ status: string; updatedAt: Date; metadataJson: string | null }>>();
+    for (const checkpoint of checkpoints) {
+      const key = `${checkpoint.chapterId}:${checkpoint.contentHash}`;
+      const list = checkpointsByChapterHash.get(key);
+      if (list) {
+        list.push(checkpoint);
+      } else {
+        checkpointsByChapterHash.set(key, [checkpoint]);
+      }
+    }
+
     const snapshotData = JSON.stringify({
       outline: novel.outline,
       structuredOutline: novel.structuredOutline,
-      chapters: novel.chapters.map((chapter) => ({
-        id: chapter.id,
-        title: chapter.title,
-        order: chapter.order,
-        content: chapter.content,
-      })),
+      chapters: novel.chapters.map((chapter) => {
+        const contentHash = buildContentHash(chapter.content ?? "");
+        const chapterHashKey = `${chapter.id}:${contentHash}`;
+        const activeOutbox = activeJobProvenanceByChapterHash.get(chapterHashKey);
+        const recordedProvenance = resolveProvenanceFromCheckpoints(
+          checkpointsByChapterHash.get(chapterHashKey) ?? [],
+        );
+        // Unfinished outbox jobs (pending/running/failed) may ONLY assert "debt" — they can
+        // NEVER vouch for "confirmed". Only a succeeded checkpoint may endorse "confirmed".
+        const activeOutboxDebt: "debt" | undefined = activeOutbox?.provenance === "debt" ? "debt" : undefined;
+        // Priority: current needs_repair status > conservative debt when provenance lookup failed
+        // > active outbox debt > newest succeeded checkpoint endorsement.
+        const contentProvenance: "confirmed" | "debt" | undefined = chapter.chapterStatus === "needs_repair"
+          ? "debt"
+          : (provenanceQueryFailed && Boolean(chapter.content?.trim())
+            ? "debt"
+            : (activeOutboxDebt ?? recordedProvenance));
+        return {
+          id: chapter.id,
+          title: chapter.title,
+          order: chapter.order,
+          content: chapter.content,
+          ...(contentProvenance ? { contentProvenance } : {}),
+        };
+      }),
     });
 
     const snapshot = await prisma.novelSnapshot.create({

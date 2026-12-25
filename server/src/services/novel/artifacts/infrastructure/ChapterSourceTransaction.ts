@@ -4,6 +4,10 @@ import { polishPrisma as prisma } from "../../../../modules/novel/quality/polish
 import { withSqliteRetry } from "../../../../db/sqliteRetry";
 import { buildContentHash } from "../domain/ChapterSourceIdentity";
 import { lockProjectionSourceRow } from "../../../../modules/novel/quality/sourceRowLock";
+import {
+  assertSideEffectJobLeaseInTransaction,
+  type ChapterProjectionSideEffectFence,
+} from "./ChapterProjectionOutbox";
 
 export interface ChapterSourceIdentity {
   novelId: string;
@@ -11,6 +15,8 @@ export interface ChapterSourceIdentity {
   contentHash: string;
   expectedUpdatedAt?: Date;
   signal?: AbortSignal;
+  sideEffectFence?: ChapterProjectionSideEffectFence;
+  lockNovelRow?: boolean;
   dependencies?: Array<{ chapterId: string; contentHash: string }>;
 }
 interface ArtifactTransactionContext {
@@ -59,6 +65,14 @@ export async function runWithChapterSource<T>(source: ChapterSourceIdentity, per
       || active.source.contentHash !== source.contentHash) {
       throw new Error("Cannot join an artifact transaction for a different chapter source.");
     }
+    if (
+      source.sideEffectFence
+      && (!active.source.sideEffectFence
+        || active.source.sideEffectFence.jobId !== source.sideEffectFence.jobId
+        || active.source.sideEffectFence.leaseOwner !== source.sideEffectFence.leaseOwner)
+    ) {
+      throw new Error("Cannot join an artifact transaction without a matching side-effect lease.");
+    }
     source.signal?.throwIfAborted();
     const result = await persist();
     source.signal?.throwIfAborted();
@@ -67,6 +81,10 @@ export async function runWithChapterSource<T>(source: ChapterSourceIdentity, per
   source.signal?.throwIfAborted();
   return withSqliteRetry(() => prisma.$transaction(async (tx) => {
     source.signal?.throwIfAborted();
+    // Global lock order: Novel (when book-wide lock requested) -> Chapter ASC -> NovelSideEffectJob.
+    if (source.lockNovelRow) {
+      await lockProjectionSourceRow(tx, "novel", source.novelId, source.novelId);
+    }
     const sources = new Map((source.dependencies ?? []).map((item) => [item.chapterId, item.contentHash]));
     sources.set(source.chapterId, source.contentHash);
     for (const [chapterId, expectedHash] of [...sources].sort(([a], [b]) => a.localeCompare(b))) {
@@ -83,6 +101,11 @@ export async function runWithChapterSource<T>(source: ChapterSourceIdentity, per
           && chapter.updatedAt.getTime() !== source.expectedUpdatedAt.getTime())) {
         throw new StaleChapterSourceError(chapterId);
       }
+    }
+    // Always acquire NovelSideEffectJob lock AFTER Chapter locks to preserve a single global
+    // lock order (Chapter -> NovelSideEffectJob) across prose saves and projection commits.
+    if (source.sideEffectFence) {
+      await assertSideEffectJobLeaseInTransaction(tx, source.sideEffectFence);
     }
     source.signal?.throwIfAborted();
     const result = await context.run({ tx, source }, persist);

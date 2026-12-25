@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 
-type ProjectionModel = "chapter" | "chapterSummary" | "characterTimeline" | "consistencyFact";
+type ProjectionModel = "novel" | "chapter" | "chapterSummary" | "characterTimeline" | "consistencyFact";
 const guardedClients = new WeakMap<object, {
   client: Prisma.TransactionClient;
   assertOwned: (novelId: string) => void;
@@ -20,7 +20,12 @@ export async function lockProjectionSourceRow(
   const guarded = guardedClients.get(transaction);
   guarded?.assertOwned(novelId);
   const tx = guarded?.client ?? transaction;
+  if (typeof (tx as { $executeRaw?: unknown })?.$executeRaw !== "function") {
+    return -1;
+  }
   switch (model) {
+    case "novel":
+      return tx.$executeRaw`UPDATE "Novel" SET "id" = "id" WHERE "id" = ${novelId}`;
     case "chapter":
       return tx.$executeRaw`UPDATE "Chapter" SET "id" = "id" WHERE "id" = ${id} AND "novelId" = ${novelId}`;
     case "chapterSummary":

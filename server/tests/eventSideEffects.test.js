@@ -31,6 +31,7 @@ function createFakeJobDb() {
       if (condition.in && !condition.in.includes(value)) return false;
       if (condition.lte && !(value <= condition.lte)) return false;
       if (condition.lt && !(value < condition.lt)) return false;
+      if (condition.gt && !(value > condition.gt)) return false;
       return true;
     }
     return value === condition;
@@ -340,4 +341,43 @@ test("expired running jobs are recovered as retryable failures", async () => {
   assert.equal(count, 1);
   assert.equal(fake.jobs[0].status, "failed");
   assert.equal(fake.jobs[0].runAfter.toISOString(), "2026-05-26T00:00:02.000Z");
+});
+
+test("leaseNext read-back cannot hand worker-2's token to a paused worker-1", async () => {
+  const fake = createFakeJobDb();
+  const baseFindFirst = fake.db.novelSideEffectJob.findFirst;
+  let now = new Date("2026-05-26T00:00:00.000Z");
+  const service = createService(fake, { now: () => now });
+  await service.enqueueJob({
+    novelId: "novel-1",
+    jobType: "novel.pipelineSnapshot",
+    idempotencyKey: "snapshot:token-race",
+    payload: { novelId: "novel-1", jobId: "job-1", label: "token-race" },
+  });
+
+  let releaseW1ReadBack;
+  const w1ReadPaused = new Promise((resolve) => { releaseW1ReadBack = resolve; });
+  let w1PausedAtReadBack;
+  const w1ReachedReadBack = new Promise((resolve) => { w1PausedAtReadBack = resolve; });
+
+  fake.db.novelSideEffectJob.findFirst = async (args) => {
+    if (args.where?.leaseOwner && String(args.where.leaseOwner).startsWith("worker-1:")) {
+      w1PausedAtReadBack();
+      await w1ReadPaused;
+    }
+    return baseFindFirst(args);
+  };
+
+  const w1Promise = service.leaseNext({ workerId: "worker-1", leaseMs: 1000, now });
+  await w1ReachedReadBack;
+
+  // Lease expires and worker-2 recovers & claims a brand-new token before worker-1 reads back.
+  now = new Date("2026-05-26T00:00:02.000Z");
+  await service.recoverExpiredRunningJobs(now);
+  const w2Job = await service.leaseNext({ workerId: "worker-2", leaseMs: 1000, now });
+  assert.ok(w2Job && w2Job.leaseOwner.startsWith("worker-2:"));
+
+  releaseW1ReadBack();
+  const w1Job = await w1Promise;
+  assert.equal(w1Job, null, "paused worker-1 must not receive worker-2's reclaimed job/token");
 });

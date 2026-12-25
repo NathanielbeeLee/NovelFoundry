@@ -54,9 +54,10 @@ const fake = new Proxy({
   $transaction: async (run) => { const before = copy(tables); try { return await run(fake); } catch (error) { tables = before; throw error; } },
   $executeRaw: async (strings, id, novelId) => {
     const sql = strings.join("?");
-    const match = /^UPDATE "(Chapter|ChapterSummary|CharacterTimeline|ConsistencyFact)" SET "id" = "id" WHERE "(id|chapterId)" = \? AND "novelId" = \?$/.exec(sql);
+    const match = /^UPDATE "(Novel|Chapter|ChapterSummary|CharacterTimeline|ConsistencyFact)" SET "id" = "id" WHERE "(id|chapterId)" = \?(?: AND "novelId" = \?)?$/.exec(sql);
     assert.ok(match, "only owned parameterized no-op source locks may reach this fixture");
     const model = match[1][0].toLowerCase() + match[1].slice(1);
+    if (model === "novel") return 1;
     return rows(model).filter(row => row[match[2]] === id && row.novelId === novelId).length;
   },
 }, { get(target, key) { if (key in target) return target[key]; return target[key] = delegate(key); } });

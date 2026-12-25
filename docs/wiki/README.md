@@ -27,6 +27,7 @@ behind product decisions.
 - [LLM request protocols](./architecture/llm-request-protocols.md)
 - [Model selection](./architecture/model-selection.md)
 - [Chapter runtime boundaries](./architecture/chapter-runtime-boundaries.md)
+- [Event side-effect boundaries](./architecture/event-side-effect-boundaries.md)
 - [World context gateway](./architecture/world-context-gateway.md)
 - [Testing foundations](./architecture/testing.md)
 

@@ -29,4 +29,15 @@ export async function queueChapterProjectionIndexes(): Promise<void> {
       db: artifactPrisma, payload: { sourceRevision },
     });
   }
+  if (typeof artifactPrisma.consistencyFact?.findMany === "function") {
+    const facts = await artifactPrisma.consistencyFact.findMany({
+      where: { novelId: source.novelId, chapterId: source.chapterId, source: "chapter_auto_extract" },
+      select: { id: true },
+    });
+    for (const { id } of facts) {
+      await ragServices.ragIndexService.enqueueOwnerJob("upsert", "consistency_fact", id, {
+        db: artifactPrisma, payload: { sourceRevision },
+      });
+    }
+  }
 }

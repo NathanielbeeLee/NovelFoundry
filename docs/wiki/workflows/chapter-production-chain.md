@@ -167,6 +167,18 @@ All AI prose-mutating and state-approving paths share the same exact `expectedCo
 - Saving edited prose manually atomically exits any stale `generating` status back to an editable state (`pending_review` or `pending_generation`).
 - Agent chapter write tools (`save_chapter_draft`, `apply_chapter_patch`) skip approval on `dryRun`, freeze `expectedContent` at approval creation (from the dry-run baseline or database snapshot), fail closed if an approved continuation lacks that baseline, and never fall back to writing a full draft when a patch approval is rejected.
 
+- `ChapterLifecycleService`, `ChapterUpdatePersistence`, `NovelCoreCrudService`, `SnapshotRestorePersistence`, `VolumeChapterSyncService`, and `PolishUndoStore` enqueue or supersede `chapter.projectionSync` durable outbox jobs inside the same database transaction as the prose or status change, using a unique `saveEventId` and waking `NovelSideEffectWorker` after commit.
+- `VolumeChapterSyncService` protects `clearContent` and chapter `deletes` with pre-lock `expectedContent` compare-and-set (`409`, `CHAPTER_CONTENT_CONFLICT`), preventing volume synchronization from overwriting concurrent author edits while invalidating and superseding stale projections when a clear or delete succeeds.
+
+### Transactional projection outbox, lock hierarchy, and monotonic provenance
+
+Post-save chapter synchronization runs through the durable `chapter.projectionSync` outbox rather than fire-and-forget in-memory scheduling:
+
+- **Global 4-tier lock hierarchy**: every multi-row transaction across chapter saves, artifact delta/payoff sync, checkpoint claiming, snapshot restore, volume sync, and batch polish acquires locks strictly in a subsequence of `Novel -> Chapter (id ASC) -> NovelSideEffectJob -> ChapterArtifactSyncCheckpoint / derived tables` to prevent PostgreSQL deadlocks.
+- **Stage-independent resumable checkpoints**: `ChapterArtifactBackgroundSyncService` claims and commits Stage 1 (`artifact_delta`) and Stage 2 (`payoff_ledger_full_reconcile`) independently through `ChapterArtifactSyncCheckpointStore` with lease-gated TEXT CAS (`status`, `metadataJson`). A crash or retry during Stage 2 resumes Stage 2 directly without repeating Stage 1 AI extraction, and stale source/lease races abort cleanly without overwriting newer chapter state.
+- **Payoff ledger concurrency guard**: Stage 1 payoff delta, Stage 2 full payoff reconcile, and failure fallback all acquire the `Novel` lock and validate a complete 22-field payoff-ledger version fingerprint (`PayoffLedgerConcurrentUpdateError` on concurrent modification). Stage 2 re-reads the live chapter order and upstream chapter signature before commit so late jobs cannot regress newer foreshadowing state.
+- **Monotonic `debt` provenance**: `resolveProvenanceFromCheckpoints` enforces strict monotonicity across saves, book snapshots, snapshot restores, and batch-polish undo. Unfinished outbox jobs (`pending`, `running`, `failed`) and non-succeeded checkpoints may assert `"debt"` but can never certify `"confirmed"`. Only a `succeeded` checkpoint matching the current prose hash—with no newer `"debt"` evidence and `chapterStatus !== "needs_repair"`—may yield `"confirmed"`. Metadata-only downgrades to `needs_repair` enqueue a `"debt"` sync job and preserve quality-debt provenance.
+
 ## Chapter prose lock
 
 Authors can lock a chapter's saved prose (`PUT /api/novels/:id/chapters/:chapterId/prose-lock`) with the same `expectedContent` CAS precondition used by manual saves. A locked chapter rejects direct prose edits, deletion, AI rewrites, repairs, batch polish, snapshot prose restores, and destructive outline-sync clears with HTTP `409` carrying `{ code: "CHAPTER_PROSE_LOCKED", chapterId }`. Metadata-only volume sync on a locked empty chapter without `clearContent` remains allowed.
@@ -174,12 +186,14 @@ Authors can lock a chapter's saved prose (`PUT /api/novels/:id/chapters/:chapter
 Toggling the prose lock refreshes the chapter and summary RAG index metadata timestamps so locked chapters remain searchable and never show stale index diagnostics. Batch pipelines and full-book auto-director runs skip locked chapters cleanly, record `skippedLockedChapterOrders` / `lockedChapterOrders`, and treat pure locked-chapter skips as non-blocking (never triggering a false `PIPELINE_QUALITY_REVIEW` pause). Rolling autopilot chapter append skips already-completed unlocked chapters as well as locked chapters.
 
 The committed prose result is independent of subsequent mirror, extraction or
-index scheduling failures. Existing artifact checkpoints and diagnostic warnings
-record failed work; saving the same prose can retry it. Do not claim a separate
-restart recovery scheduler. Empty prose invalidates automatic projections and
-skips AI extraction. Prose compare-and-set and edit-preview identities are exact;
-AI artifact checkpoints retain their canonical-whitespace identity. Metadata
-mirror and index revisions additionally include their source revision.
+index execution failures. Durable `chapter.projectionSync` outbox jobs,
+stage-independent artifact checkpoints, and diagnostic warnings track unfinished
+or failed work and resume across restarts and retries; saving the same prose or
+triggering manual sync can also re-run it. Empty prose invalidates automatic
+projections, supersedes pending sync jobs, and skips AI extraction. Prose
+compare-and-set and edit-preview identities are exact; AI artifact checkpoints
+retain their canonical-whitespace identity. Metadata mirror and index revisions
+additionally include their source revision.
 
 The editor instance belongs to the novel/chapter identity, not its query timestamp.
 A save acknowledges only submitted text. Later typing stays dirty through query

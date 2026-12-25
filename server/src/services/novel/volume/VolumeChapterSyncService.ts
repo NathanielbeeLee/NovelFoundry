@@ -1,4 +1,9 @@
 import { AppError } from "../../../middleware/errorHandler";
+import { lockProjectionSourceRow } from "../../../modules/novel/quality/sourceRowLock";
+import {
+  invalidateManualChapterProjections,
+  supersedePendingChapterProjectionJobs,
+} from "../artifacts/manualPersistence";
 import { ChapterProseLockedError } from "../coreCrud/ChapterProseLock";
 import type { Prisma } from "@prisma/client";
 import type {
@@ -112,10 +117,24 @@ export class VolumeChapterSyncService {
         applyDeletes: input.applyDeletes === true,
       },
     );
+    const expectedContentByChapterId = new Map(
+      existingChapters.map((chapter) => [chapter.id, chapter.content ?? null]),
+    );
 
     await runVolumeWorkspaceTransaction(async (tx) => {
+      // Phase 0 & 1: Global lock order: Novel FIRST -> Chapter ASC -> NovelSideEffectJob.
+      await lockProjectionSourceRow(tx, "novel", novelId, novelId);
+      const lockChapterIds = Array.from(new Set([
+        ...plan.updates.map((item) => item.chapterId),
+        ...plan.deletes.map((item) => item.chapterId),
+      ])).sort((left, right) => left.localeCompare(right));
+      for (const chapterId of lockChapterIds) {
+        await lockProjectionSourceRow(tx, "chapter", chapterId, novelId);
+      }
+
       const { versionId } = await this.deps.ensureActiveVersionRecord(tx, novelId, mergedDocument);
       const linkUpdates: Array<{ volumeChapterId: string; chapterId: string }> = [...plan.links];
+      const jobsToSupersede: Array<{ chapterId: string; reason: string }> = [];
       for (const item of plan.creates) {
         const created = await tx.chapter.create({
           data: {
@@ -148,8 +167,14 @@ export class VolumeChapterSyncService {
           taskSheet: item.chapter.taskSheet?.trim() || null,
           sceneCards: item.chapter.sceneCards ?? null,
         };
+        const expectedContent = expectedContentByChapterId.get(item.chapterId);
         const updated = await tx.chapter.updateMany({
-          where: { id: item.chapterId, novelId, ...(!item.preserveWorkflowState && { proseLocked: false }) },
+          where: {
+            id: item.chapterId,
+            novelId,
+            ...(!item.preserveWorkflowState && { proseLocked: false }),
+            ...(item.clearContent && expectedContent !== undefined ? { content: expectedContent } : {}),
+          },
           data: {
             ...metadataPatch,
             ...(!item.preserveWorkflowState
@@ -172,6 +197,18 @@ export class VolumeChapterSyncService {
           }
         }
         if (!updated.count) await rejectChangedChapter(tx, novelId, item.chapterId);
+        if (item.clearContent) {
+          if (
+            tx.chapterSummary
+            && tx.consistencyFact
+            && tx.characterTimeline
+            && tx.characterCandidate
+            && tx.knowledgeChunk
+          ) {
+            await invalidateManualChapterProjections(tx, novelId, item.chapterId);
+          }
+          jobsToSupersede.push({ chapterId: item.chapterId, reason: "chapter_cleared" });
+        }
         await tryCompletePageContractSyncIfRefreshed(tx, novelId, item.chapter);
       }
       if (plan.updates.length > 0) {
@@ -181,8 +218,21 @@ export class VolumeChapterSyncService {
         });
       }
       for (const item of plan.deletes) {
-        const deleted = await tx.chapter.deleteMany({ where: { id: item.chapterId, novelId, proseLocked: false } });
+        const expectedContent = expectedContentByChapterId.get(item.chapterId);
+        const deleted = await tx.chapter.deleteMany({
+          where: {
+            id: item.chapterId,
+            novelId,
+            proseLocked: false,
+            ...(expectedContent !== undefined ? { content: expectedContent } : {}),
+          },
+        });
         if (!deleted.count) await rejectChangedChapter(tx, novelId, item.chapterId);
+        jobsToSupersede.push({ chapterId: item.chapterId, reason: "chapter_deleted" });
+      }
+      // Phase 3: Mutate NovelSideEffectJob AFTER all Chapter writes complete.
+      for (const item of jobsToSupersede) {
+        await supersedePendingChapterProjectionJobs(tx, novelId, item.chapterId, item.reason);
       }
       const linkedDocument = {
         ...mergedDocument,

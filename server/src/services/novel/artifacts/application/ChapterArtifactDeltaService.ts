@@ -1,5 +1,10 @@
+import type { ContentProvenance } from "@novelfoundry/shared/types/canonicalState";
 import { runStructuredPrompt } from "../../../../prompting/core/promptRunner";
 import { chapterArtifactDeltaPrompt } from "../../../../prompting/prompts/novel/chapterArtifactDelta.prompts";
+import {
+  buildPayoffLedgerVersionFingerprint,
+  PayoffLedgerConcurrentUpdateError,
+} from "../../../payoff/domain/payoffLedgerConsistency";
 import { stateService } from "../../../state/StateService";
 import { characterMindService } from "../../characterMind/CharacterMindService";
 import { characterResourceLedgerService } from "../../characterResource/CharacterResourceLedgerService";
@@ -66,16 +71,6 @@ export class ChapterArtifactDeltaService {
       prisma.payoffLedgerItem.findMany({
         where: { novelId: input.novelId },
         orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
-        select: {
-          ledgerKey: true,
-          title: true,
-          currentStatus: true,
-          summary: true,
-          targetStartChapterOrder: true,
-          targetEndChapterOrder: true,
-          lastTouchedChapterOrder: true,
-        },
-        take: 30,
       }),
     ]);
 
@@ -83,6 +78,7 @@ export class ChapterArtifactDeltaService {
       throw new Error("小说或章节不存在，无法提取资产 delta。");
     }
 
+    const expectedPayoffLedgerVersion = buildPayoffLedgerVersionFingerprint(payoffRows);
     const activeCharacterDialogueInfluences = await this.characters.listActiveCharacterDialogueInfluences({
       novelId: input.novelId,
       chapterOrder: chapter.order,
@@ -103,7 +99,7 @@ export class ChapterArtifactDeltaService {
         characterRosterText: this.buildCharacterRosterText(characters),
         previousStateText: stringifyPreviousState(previousSnapshot),
         existingResourceText: stringifyChapterResourceText(existingResources),
-        existingPayoffText: stringifyPayoffText(payoffRows),
+        existingPayoffText: stringifyPayoffText(payoffRows.slice(0, 30)),
         activeCharacterDialogueInfluenceText: stringifyActiveCharacterDialogueInfluenceText(activeCharacterDialogueInfluences),
         chapterContent: content,
       },
@@ -121,18 +117,39 @@ export class ChapterArtifactDeltaService {
     const output = result.output;
     const sourceType = input.sourceType?.trim() || ARTIFACT_DELTA_SOURCE_TYPE;
     const sourceStage = input.sourceStage ?? ARTIFACT_DELTA_SOURCE_STAGE;
-    const sourceQuality = normalizeContentProvenance(input.contentProvenance);
+    const requestedSourceQuality = normalizeContentProvenance(input.contentProvenance);
+    const willApplyPayoffDeltas = output.syncPlan.payoffLedger !== "skip" && output.payoffDeltas.length > 0;
     const committed = await runWithChapterSource({
       novelId: input.novelId,
       chapterId: input.chapterId,
       contentHash,
       expectedUpdatedAt: chapter.updatedAt,
       signal: input.signal,
+      sideEffectFence: input.sideEffectFence,
+      lockNovelRow: willApplyPayoffDeltas,
       dependencies: chapters.filter((item) => item.order < chapter.order).map((item) => ({
         chapterId: item.id,
         contentHash: buildContentHash(item.content ?? ""),
       })),
     }, async () => {
+      // Re-check current chapterStatus under the chapter row lock so a metadata-only
+      // downgrade to needs_repair can never be committed as confirmed.
+      const lockedChapter = await prisma.chapter.findFirst({
+        where: { id: input.chapterId, novelId: input.novelId },
+        select: { chapterStatus: true },
+      });
+      const sourceQuality: ContentProvenance = lockedChapter?.chapterStatus === "needs_repair"
+        ? "debt"
+        : requestedSourceQuality;
+      if (willApplyPayoffDeltas && typeof prisma.payoffLedgerItem?.findMany === "function") {
+        const currentPayoffRows = await prisma.payoffLedgerItem.findMany({
+          where: { novelId: input.novelId },
+          orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
+        });
+        if (buildPayoffLedgerVersionFingerprint(currentPayoffRows) !== expectedPayoffLedgerVersion) {
+          throw new PayoffLedgerConcurrentUpdateError();
+        }
+      }
       const characterDialogueInfluenceExpiredCount = await this.characters.expirePastCharacterDialogueInfluences({
         novelId: input.novelId,
         chapterOrder: chapter.order,
@@ -231,8 +248,9 @@ export class ChapterArtifactDeltaService {
       ]);
 
       await queueChapterProjectionIndexes();
-      return {
+      const deltaResult: ChapterArtifactDeltaSyncResult = {
         contentHash,
+        contentProvenance: sourceQuality,
         output,
         stateSnapshotId,
         characterResourceProposalCount: resourceProposals.length,
@@ -247,6 +265,8 @@ export class ChapterArtifactDeltaService {
         staleMarkedCount,
         requiresFullReconcile: output.requiresFullReconcile || output.syncPlan.payoffLedger === "full_reconcile",
       };
+      await input.onBeforeCommit?.(deltaResult);
+      return deltaResult;
     });
     return committed;
   }

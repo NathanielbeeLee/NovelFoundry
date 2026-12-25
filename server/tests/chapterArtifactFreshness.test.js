@@ -100,9 +100,9 @@ test("legacy successful artifact checkpoints are reclaimed for real source-aware
   t.after(() => { Object.assign(model, saved); prisma.chapter.findFirst = sourceSaved.chapter; prisma.chapterSummary.findUnique = sourceSaved.summary; });
   const previous = { status: "succeeded", updatedAt: new Date(), metadataJson: "{}" };
   model.findUnique = async () => previous;
-  model.create = async () => { throw new Error("existing key"); };
+  model.create = async () => { const error = new Error("existing key"); error.code = "P2002"; throw error; };
   let reclaimed = false;
-  model.updateMany = async (args) => { assert.deepEqual(args.where.updatedAt, previous.updatedAt); reclaimed = true; return { count: 1 }; };
+  model.updateMany = async (args) => { assert.equal(args.where.status, previous.status); assert.equal(args.where.metadataJson, previous.metadataJson); reclaimed = true; return { count: 1 }; };
   const key = { novelId: "n1", chapterId: "c1", contentHash: buildContentHash("正文"), artifactType: "artifact_delta", syncMode: "adaptive" };
   assert.equal(await service.hasCompletedCheckpoint(key), false);
   assert.equal(await service.claimCheckpoint(key), "claimed");
