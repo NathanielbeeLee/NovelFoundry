@@ -52,7 +52,8 @@ test("late embedding cannot recreate index metadata after manual-save projection
   });
   await assert.rejects(store.replaceOwnerChunks({ ownerType: "character_timeline", ownerId: "row", tenantId: "default",
     candidates: [candidate("character_timeline")], vectors: [[1]] }), /projection changed/);
-  assert.deepEqual(events, ["staged-vector", ["cleanup", ["new-point"]]]);
+  // Local-first commit refuses stale projection before staging vectors.
+  assert.deepEqual(events, []);
 });
 
 test("retrieval excludes missing/replaced fact and timeline owners even if vectors remain", async () => {

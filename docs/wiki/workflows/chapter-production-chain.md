@@ -269,9 +269,16 @@ not create a global quality gate.
 Retrieval completion requires matching local chunk metadata. A completed index
 job can have no chunks; its queued source revision is not proof of the source
 actually indexed. The projection checks the two chapter owners only and does not
-probe the external vector service or certify book-wide retrieval health. Pending
-and failed jobs remain visible for their own source revision. Bounded or missing
-evidence cannot produce a completion claim.
+probe the external vector service or certify book-wide retrieval health. When
+matching local chunks carry explicit vector metadata, diagnostics report
+`current` only when all chunks are `vectorStatus === "ready"` with the active
+`vectorConfigFingerprint` (legacy pre-P1.3 chunks without `vectorStatus` keep
+their existing `current` check), and report `degraded` when local lexical search
+is ready while vector enhancement is `local_only`, `failed`, or built for a
+different model/collection configuration. Optional `vector_backfill` jobs do not
+turn working local chunks into `failed`. Pending and failed upsert jobs remain
+visible for their own source revision. Bounded or missing evidence cannot
+produce a completion claim.
 
 The read uses a consistent database snapshot and rechecks chapter/summary source
 identity before responding. Concurrent source changes return unconfirmed results.

@@ -2,7 +2,7 @@ import type { ChapterSyncDiagnosticItem, ChapterSyncDiagnosticKey, ChapterSyncDi
 import { buildContentHash } from "../../../../../services/novel/artifacts/persistence";
 import { ARTIFACT_SYNC_RUNNING_STALE_MS, SOURCE_FRESHNESS_VERSION } from "../../../../../services/novel/artifacts/sourcePolicy";
 import { hashContent, TIMELINE_FINALIZATION_RUNNING_STALE_MS } from "../../../../../services/novel/runtime/timelineFinalization/sourceIdentity";
-import { buildSummarySourceHash } from "../../../../../services/rag/indexing/sourceIdentity";
+import { buildSummarySourceHash, readChunkVectorMetadata } from "../../../../../services/rag/indexing/sourceIdentity";
 import type { ChapterSyncSnapshot, SyncCheckpoint } from "./contracts";
 import { parseEvidence, sourceRevision } from "./sourceIdentity";
 
@@ -55,7 +55,7 @@ function projectIndex(snapshot: ChapterSyncSnapshot, ownerType: "chapter" | "cha
     return item(key, summary ? "stale" : "unknown", "需先有匹配本次正文的摘要，才能确认摘要检索资料。", summary?.updatedAt ?? null, summary ? false : null);
   }
   const revision = sourceRevision(snapshot.chapter, summary);
-  const jobs = snapshot.jobs.filter((row) => row.ownerType === ownerType);
+  const jobs = snapshot.jobs.filter((row) => row.ownerType === ownerType && parseEvidence(row.payloadJson).mode !== "vector_backfill");
   const currentJob = jobs.find((row) => parseEvidence(row.payloadJson).sourceRevision === revision);
   if (currentJob?.status === "queued" || currentJob?.status === "running" || currentJob?.status === "failed") {
     const detail = currentJob.status === "queued" ? "本次正文的检索更新已排队。"
@@ -79,9 +79,25 @@ function projectIndex(snapshot: ChapterSyncSnapshot, ownerType: "chapter" | "cha
           : metadata.sourceSummaryHash === buildSummarySourceHash(summary!));
     });
     const latest = new Date(Math.max(...chunks.map((row) => row.indexedAt!.getTime())));
-    return matches
-      ? item(key, "current", "本地检索资料匹配本次保存内容；此检查不验证外部向量服务的连通性。", latest, true)
-      : item(key, "stale", "本地检索资料缺少当前版本证据，或仍包含其他版本的内容。", latest, false);
+    if (!matches) {
+      return item(key, "stale", "本地检索资料缺少当前版本证据，或仍包含其他版本的内容。", latest, false);
+    }
+    const vectorMetas = chunks.map((row) => readChunkVectorMetadata(row.metadataJson));
+    const hasExplicitVectorState = vectorMetas.some((meta) => meta.vectorStatus !== undefined);
+    if (!hasExplicitVectorState) {
+      return item(key, "current", "本地检索资料匹配本次保存内容；此检查不验证外部向量服务的连通性。", latest, true);
+    }
+    if (vectorMetas.some((meta) => meta.vectorStatus === "failed")) {
+      return item(key, "degraded", "本地词法检索资料匹配本次保存内容；向量增强同步未完成，可稍后补建，不影响本地检索与写作。", latest, true);
+    }
+    if (vectorMetas.some((meta) => meta.vectorStatus === "local_only" || meta.vectorStatus === undefined)) {
+      return item(key, "degraded", "本地词法检索资料匹配本次保存内容；向量增强暂未生成，不影响本地检索与写作。", latest, true);
+    }
+    const activeFingerprint = snapshot.activeVectorConfigFingerprint;
+    if (activeFingerprint && vectorMetas.some((meta) => meta.vectorConfigFingerprint !== activeFingerprint)) {
+      return item(key, "degraded", "本地词法检索资料匹配本次保存内容；向量索引对应其他模型或集合配置，补建后才会参与向量检索。", latest, true);
+    }
+    return item(key, "current", "本地词法与向量检索资料均匹配本次保存内容。", latest, true);
   }
   if (currentJob?.status === "succeeded") return item(key, "unknown", "更新任务已结束，但没有可核对的本地检索资料，暂不能确认可检索。", currentJob.updatedAt);
   const latestJob = jobs[0];

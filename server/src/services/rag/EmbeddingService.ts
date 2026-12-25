@@ -240,6 +240,33 @@ export class EmbeddingService {
     }
   }
 
+  async isConfiguredForCurrentSettings(): Promise<{
+    configured: boolean;
+    provider: LLMProvider;
+    model: string;
+    reason?: string;
+  }> {
+    const settings = await this.resolveRuntimeSettings();
+    const provider = settings.provider;
+    try {
+      await this.resolveApiKey(provider);
+      await this.resolveBaseUrl(provider);
+      const model = this.resolveModel(provider, settings.model);
+      return {
+        configured: true,
+        provider,
+        model,
+      };
+    } catch (error) {
+      return {
+        configured: false,
+        provider,
+        model: settings.model,
+        reason: toErrorMessage(error),
+      };
+    }
+  }
+
   async embedTexts(inputTexts: string[]): Promise<EmbeddingResult> {
     const texts = inputTexts
       .map((item) => normalizeRagText(item))

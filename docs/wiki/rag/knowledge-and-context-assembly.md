@@ -30,6 +30,29 @@ reranking. Reranking is fail-open and cannot be a hard dependency for basic
 recall. Retrieval traces keep a digest, scope, candidate counts, hit summaries,
 timings, and fallback markers without storing chunk text.
 
+Local lexical retrieval (`ChineseLexicalSearch` + `HybridRetrievalService`)
+works with zero external embedding or vector dependencies:
+
+- Queries extract prioritized quoted/exact phrases, grammatical stop-word-split
+  clauses, and round-robin CJK 3-grams and 2-grams so unspaced Chinese questions
+  and long chapter-mission clauses match without native tokenizer dependencies.
+- In temporal modes with a known `maxChapterOrder`, keyword search pre-filters
+  eligible chapter-scoped IDs before running per-term bounded lookups (up to 16
+  prioritized terms) and BM25-lite IDF scoring. Saturated high-frequency terms
+  (such as a protagonist's name appearing in every chapter) lose IDF weight and
+  cannot truncate rare distant evidence.
+- Fusion preserves normalized lexical strength alongside RRF rank, and narrative
+  distance applies a bounded recency boost (`1 + 0.15 * exp(-decayRate * distance)`,
+  with `critical` chunks taking the full `1.15` multiplier and `decayRate <= 0`
+  disabling distance bias) instead of destructive exponential decay that crushes
+  early-book exact matches.
+- Vector-only hits must pass `CurrentRagChunkReadStore` vector-readiness gating:
+  chunks carrying explicit vector metadata require `vectorStatus === "ready"`
+  and a matching active `vectorConfigFingerprint` (legacy pre-P1.3 chunks
+  require non-local `embedProvider` matching active `(provider, model,
+  embedVersion)`). Local keyword hits remain eligible under the same live
+  source, temporal, and binding fences regardless of vector state.
+
 The chapter retrieval query also includes a bounded set of payoff titles from
 the current chapter's structured directives. This helps find an older setup
 passage when a due thread is relevant to the chapter mission. The query is a
@@ -97,12 +120,39 @@ new index build. Facets and chapter anchors must use one shared field contract
 across local chunks and vector payloads.
 
 Manual chapter saves invalidate obsolete automatic projection metadata in the
-same transaction as prose. An in-flight index build cannot restore deleted or
-replaced facts/timelines: commit locks and checks the current owner revision,
-and retrieval checks owner existence and revision again. Chapter metadata and
-summary revisions are distinct from the normalized prose identity. An updated
-projection needs a queued successor when an earlier index job is running; a
-shared prose hash alone cannot deduplicate those events safely.
+same transaction as prose. Indexing commits local source-locked `KnowledgeChunk`
+rows first (`embedProvider = "local"`, `vectorStatus = "local_only"`,
+`indexedAt` set immediately) with zero external network calls, then executes
+optional vector embedding and Qdrant upsert as a second fail-open stage.
+Stage B computes a secret-free `vectorConfigFingerprint` over
+`(provider, model, embedVersion, qdrantUrl, qdrantCollection)`, checks that the
+committed chunks and pinned vector config have not drifted, and acquires the
+live source lock again before marking `vectorStatus = "ready"`; concurrent
+source edits abort vector publication and clean up orphaned Qdrant points.
+Offline deletes remove captured local `KnowledgeChunk` IDs first and clean
+Qdrant best-effort so local recall invalidation succeeds even when Qdrant is
+unreachable. An updated projection still queues a successor when an earlier
+index job is running; a shared prose hash alone cannot deduplicate those events
+safely.
+
+Vector backfill uses three lightweight triggers without a permanent Qdrant
+health polling daemon:
+
+1. Saving RAG settings (`PUT /api/settings/rag`) or saving credentials for the
+   active embedding provider (`PUT /api/settings/api-keys/:provider`), where
+   chunking/provider/model changes queue full rebuilds and collection/URL
+   changes queue `vector_backfill`.
+2. Explicit reindex or backfill (`POST /api/rag/reindex` with optional
+   `mode: "rebuild" | "vector_backfill"`), which skips already-ready owners and
+   automatically re-chunks owners whose local chunks exceed a smaller model's
+   token budget.
+3. Opportunistic idle piggyback inside `RagWorker` armed only after a real
+   vector write succeeds: normal jobs always preempt backfill, each idle tick
+   obeys strict owner/chunk/scan/time caps, stale sources are skipped before
+   embedding with owner backoff, and any vector error immediately circuit-breaks
+   idle backfill until the next successful write or config update. Failed
+   `vector_backfill` jobs never revoke an already-searchable
+   `KnowledgeDocument`'s `latestIndexStatus = "succeeded"`.
 
 ## Failure diagnosis
 

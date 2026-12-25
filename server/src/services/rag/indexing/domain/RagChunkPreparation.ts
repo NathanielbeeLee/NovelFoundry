@@ -1,7 +1,71 @@
 import { ragConfig } from "../../../../config/rag";
-import type { RagSourceDocument, RagChunkCandidate } from "../../types";
+import type { RagSourceDocument, RagChunkCandidate, RagOwnerType } from "../../types";
 import { buildChunkId, computeChunkHash, estimateTokenCount, splitRagChunks } from "../../utils";
 import { encodeFacetKeys, extractChapterAnchorFromChunk, extractCharacterRolesFromChunk, type RagChunkAnchor, type RagChunkFacets } from "../../chunkFacets";
+import {
+  LOCAL_EMBED_MODEL,
+  LOCAL_EMBED_PROVIDER,
+  LOCAL_EMBED_VERSION,
+  parseChunkMetadataRecord,
+} from "./RagVectorMetadata";
+
+export interface StoredKnowledgeChunkRow {
+  id: string;
+  ownerType: string;
+  ownerId: string;
+  tenantId: string;
+  title: string | null;
+  chunkText: string;
+  chunkHash: string;
+  chunkOrder: number;
+  tokenEstimate: number;
+  language: string;
+  metadataJson: string | null;
+  facetKeys: string | null;
+  chapterAnchor: string | null;
+  embedProvider: string;
+  embedModel: string;
+  embedVersion: number;
+  novelId: string | null;
+  worldId: string | null;
+}
+
+export function rehydrateCommittedChunkCandidates(rows: StoredKnowledgeChunkRow[]): RagChunkCandidate[] {
+  return rows.map((row) => {
+    const metadata = parseChunkMetadataRecord(row.metadataJson);
+    const searchText = typeof metadata.searchText === "string" && metadata.searchText.trim()
+      ? metadata.searchText
+      : row.chunkText;
+    const facets = metadata.facets && typeof metadata.facets === "object" && !Array.isArray(metadata.facets)
+      ? metadata.facets as RagChunkCandidate["facets"]
+      : undefined;
+    return {
+      id: row.id,
+      ownerType: row.ownerType as RagOwnerType,
+      ownerId: row.ownerId,
+      tenantId: row.tenantId,
+      title: row.title ?? undefined,
+      chunkText: row.chunkText,
+      chunkHash: row.chunkHash,
+      chunkOrder: row.chunkOrder,
+      tokenEstimate: row.tokenEstimate,
+      language: row.language,
+      metadataJson: row.metadataJson ?? undefined,
+      contextPrefix: typeof metadata.contextPrefix === "string" ? metadata.contextPrefix : undefined,
+      contextVersion: typeof metadata.contextVersion === "number" ? metadata.contextVersion : undefined,
+      contextSourceHash: typeof metadata.contextSourceHash === "string" ? metadata.contextSourceHash : undefined,
+      searchText,
+      facets,
+      facetKeys: row.facetKeys,
+      chapterAnchor: row.chapterAnchor,
+      embedProvider: row.embedProvider || LOCAL_EMBED_PROVIDER,
+      embedModel: row.embedModel || LOCAL_EMBED_MODEL,
+      embedVersion: row.embedVersion ?? LOCAL_EMBED_VERSION,
+      novelId: row.novelId ?? undefined,
+      worldId: row.worldId ?? undefined,
+    };
+  });
+}
 
 function isCjk(text: string): boolean {
   return /[\u4E00-\u9FFF]/.test(text);

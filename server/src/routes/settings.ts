@@ -3,6 +3,7 @@ import type { ApiResponse } from "@novelfoundry/shared/types/api";
 import { z } from "zod";
 import { authMiddleware } from "../middleware/auth";
 import { validate } from "../middleware/validate";
+import { ragConfig } from "../config/rag";
 import { ragServices } from "../services/rag";
 import { getRagEmbeddingModelOptions } from "../services/settings/RagEmbeddingModelService";
 import { getRagEmbeddingProviders, getRagEmbeddingSettings, saveRagEmbeddingSettings } from "../services/settings/RagSettingsService";
@@ -152,21 +153,32 @@ router.put(
       ]);
 
       if (runtimeResult.settings.enabled) {
+        ragServices.ragWorker.notifyVectorConfigUpdated();
         ragServices.ragWorker.start();
       } else {
         ragServices.ragWorker.stop();
       }
 
-      const shouldReindex = (embeddingResult.shouldReindex || runtimeResult.shouldReindex)
+      const needsFullRebuild = (runtimeResult.chunkingChanged || embeddingResult.providerChanged || embeddingResult.modelChanged)
+        && embeddingResult.settings.autoReindexOnChange
+        && runtimeResult.settings.enabled;
+      const needsVectorBackfill = !needsFullRebuild
+        && (runtimeResult.connectionChanged || embeddingResult.collectionChanged)
         && embeddingResult.settings.autoReindexOnChange
         && runtimeResult.settings.enabled;
 
       let reindexQueuedCount = 0;
       let message = "Saved RAG settings.";
-      if (shouldReindex) {
+      if (needsFullRebuild) {
         const reindexResult = await ragServices.ragIndexService.enqueueReindex("all");
         reindexQueuedCount = reindexResult.count;
         message = `Saved RAG settings and queued ${reindexQueuedCount} reindex job(s).`;
+      } else if (needsVectorBackfill) {
+        const backfillResult = await ragServices.ragIndexService.enqueueVectorBackfill({ scope: "all" });
+        reindexQueuedCount = backfillResult.count;
+        message = backfillResult.count > 0
+          ? `Saved RAG settings and queued ${reindexQueuedCount} vector backfill job(s).`
+          : "Saved RAG settings.";
       } else if ((embeddingResult.shouldReindex || runtimeResult.shouldReindex) && !runtimeResult.settings.enabled) {
         message = "Saved RAG settings. Reindex was skipped because RAG is currently disabled.";
       }
@@ -208,6 +220,12 @@ router.get(
 );
 
 
-registerProviderSettingsRoutes(router);
+registerProviderSettingsRoutes(router, {
+  onProviderSaved: (provider) => {
+    if (ragConfig.enabled && provider.trim().toLowerCase() === ragConfig.embeddingProvider.trim().toLowerCase()) {
+      ragServices.ragWorker.notifyVectorConfigUpdated();
+    }
+  },
+});
 
 export default router;

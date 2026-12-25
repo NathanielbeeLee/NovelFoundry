@@ -2,6 +2,7 @@ import { prisma } from "../../../../../db/prisma";
 import { ragConfig } from "../../../../../config/rag";
 import { buildContentHash } from "../../../../../services/novel/artifacts/persistence";
 import { hashContent } from "../../../../../services/novel/runtime/timelineFinalization/sourceIdentity";
+import { buildActiveVectorConfigFingerprint } from "../../../../../services/rag/indexing/sourceIdentity";
 import { sourceRevision } from "../domain/sourceIdentity";
 import type { ChapterSyncDiagnosticsReader, ChapterSyncSnapshot } from "../domain/contracts";
 
@@ -64,7 +65,15 @@ export class ChapterSyncDiagnosticsRepository implements ChapterSyncDiagnosticsR
         if (ownerChunks.length > CHUNK_LIMIT) truncatedChunkOwners.push(ownerType);
         chunks.push(...ownerChunks.slice(0, CHUNK_LIMIT));
       }
-      return { chapter, summary, checkpoints, jobs, chunks, truncatedChunkOwners };
+      const activeVectorConfigFingerprint = (
+        typeof ragConfig.embeddingProvider === "string" && ragConfig.embeddingProvider.trim()
+        && typeof ragConfig.embeddingModel === "string" && ragConfig.embeddingModel.trim()
+        && typeof ragConfig.qdrantUrl === "string" && ragConfig.qdrantUrl.trim()
+        && typeof ragConfig.qdrantCollection === "string" && ragConfig.qdrantCollection.trim()
+      )
+        ? buildActiveVectorConfigFingerprint()
+        : undefined;
+      return { chapter, summary, checkpoints, jobs, chunks, truncatedChunkOwners, activeVectorConfigFingerprint };
     }, { isolationLevel: "Serializable" });
   }
 

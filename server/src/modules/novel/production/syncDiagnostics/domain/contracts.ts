@@ -44,6 +44,8 @@ export interface ChapterSyncSnapshot {
   chunks: IndexChunkEvidence[];
   /** Capped index evidence must never establish complete local index coverage. */
   truncatedChunkOwners: string[];
+  /** Active vector configuration fingerprint from runtime RAG config (if configured). */
+  activeVectorConfigFingerprint?: string;
 }
 
 export interface ChapterSyncDiagnosticsReader {

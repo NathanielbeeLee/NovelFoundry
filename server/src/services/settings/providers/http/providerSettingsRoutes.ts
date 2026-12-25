@@ -14,7 +14,10 @@ import { buildBuiltInProviderStatus, buildCustomProviderStatus, normalizeOptiona
 import { beginProviderDiscovery, readProviderDiscovery } from "../infrastructure/ProviderDiscoveryStore";
 import { resolveProviderDiscovery } from "../application/ProviderDiscoveryService";
 
-export function registerProviderSettingsRoutes(router: Router): void {
+export function registerProviderSettingsRoutes(
+  router: Router,
+  options?: { onProviderSaved?: (provider: string) => void },
+): void {
   router.get("/api-keys", async (_req, res, next) => {
     try {
       const keys = await secretStore.listProviders();
@@ -67,7 +70,9 @@ export function registerProviderSettingsRoutes(router: Router): void {
     async (req, res, next) => {
       try {
         const { provider } = req.params as z.infer<typeof providerSchema>;
-        res.status(200).json(await saveProviderSettings(provider, req.body));
+        const result = await saveProviderSettings(provider, req.body);
+        options?.onProviderSaved?.(provider);
+        res.status(200).json(result);
       } catch (error) { next(error); }
     },
   );

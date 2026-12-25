@@ -178,6 +178,35 @@ test("bounded index evidence and mixed source chunks cannot produce a green resu
   assert.equal(result(s, "ragChapter").status, "stale");
 });
 
+test("index distinguishes local_only, vector failed, stale fingerprint, and vector ready states", () => {
+  const s = fixture();
+  s.activeVectorConfigFingerprint = "vf1:active1234567890abcdef12";
+  s.chunks = [chunk(s, "chapter", { vectorStatus: "local_only", vectorConfigFingerprint: null })];
+  const localOnly = result(s, "ragChapter");
+  assert.equal(localOnly.status, "degraded");
+  assert.equal(localOnly.matchesCurrentSource, true);
+  assert.match(localOnly.detail, /本地词法检索资料匹配/);
+
+  s.chunks = [chunk(s, "chapter", { vectorStatus: "failed", vectorConfigFingerprint: null, vectorErrorCode: "qdrant_unavailable" })];
+  const vectorFailed = result(s, "ragChapter");
+  assert.equal(vectorFailed.status, "degraded");
+  assert.ok(!vectorFailed.detail.includes("qdrant_unavailable"));
+
+  s.chunks = [chunk(s, "chapter", { vectorStatus: "ready", vectorConfigFingerprint: "vf1:old00000000000000000000" })];
+  assert.equal(result(s, "ragChapter").status, "degraded");
+
+  s.chunks = [chunk(s, "chapter", { vectorStatus: "ready", vectorConfigFingerprint: s.activeVectorConfigFingerprint })];
+  assert.equal(result(s, "ragChapter").status, "current");
+
+  // Failed vector_backfill job must not overwrite working local index as failed.
+  s.jobs = [job(s, "chapter", "failed", { payloadJson: JSON.stringify({
+    sourceRevision: api.sourceRevision(s.chapter, s.summary),
+    mode: "vector_backfill",
+  }) })];
+  s.chunks = [chunk(s, "chapter", { vectorStatus: "failed", vectorConfigFingerprint: null })];
+  assert.equal(result(s, "ragChapter").status, "degraded");
+});
+
 test("empty prose is not applicable and absent evidence is unknown for manual text", () => {
   const s = fixture(); s.chapter.content = " \n ";
   assert.ok(api.projectChapterSyncDiagnostics(s, now, true).items.every(item => item.status === "not_applicable"));

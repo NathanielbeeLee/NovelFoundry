@@ -1,4 +1,9 @@
-import { RagOwnerIndexingService } from "./indexing";
+import {
+  RagOwnerIndexingService,
+  RagVectorBackfillService,
+  type BoundedVectorBackfillResult,
+  type RagOwnerIndexResult,
+} from "./indexing";
 import type { Prisma, RagIndexJob } from "@prisma/client";
 import { prisma } from "../../db/prisma";
 import { ragConfig } from "../../config/rag";
@@ -6,10 +11,12 @@ import { getRagEmbeddingSettings } from "../settings/RagSettingsService";
 import { EmbeddingService } from "./EmbeddingService";
 import { VectorStoreService } from "./VectorStoreService";
 import { RagContextualChunkService } from "./RagContextualChunkService";
-import type { RagJobStatus, RagJobType, RagOwnerType } from "./types";
+import type { RagIndexExecutionMode, RagJobStatus, RagJobType, RagOwnerType } from "./types";
 import { type RagPreChunk } from "./chunkFacets";
 
 type ReindexScope = "novel" | "world" | "all";
+
+export type { BoundedVectorBackfillResult };
 
 export class RagJobCancelledError extends Error {
   constructor() {
@@ -49,6 +56,7 @@ export interface RagJobProgressSnapshot {
 interface RagJobPayloadRecord extends Record<string, unknown> {
   progress?: RagJobProgressSnapshot;
   preChunks?: RagPreChunk[];
+  mode?: RagIndexExecutionMode;
 }
 
 export interface RagJobSummaryRecord {
@@ -69,6 +77,7 @@ export interface RagJobSummaryRecord {
 
 export class RagIndexService {
   private readonly ownerIndexing: RagOwnerIndexingService;
+  private readonly vectorBackfill: RagVectorBackfillService;
 
   constructor(
     private readonly embeddingService: EmbeddingService,
@@ -79,6 +88,9 @@ export class RagIndexService {
       parseJobPayload: (payload) => this.parseJobPayload(payload),
       assertJobNotCancelled: (jobId) => this.assertJobNotCancelled(jobId),
       updateJobProgress: (jobId, progress) => this.updateJobProgress(jobId, progress),
+    });
+    this.vectorBackfill = new RagVectorBackfillService(embeddingService, this.ownerIndexing, {
+      enqueueOwnerJob: (jobType, ownerType, ownerId, options) => this.enqueueOwnerJob(jobType, ownerType, ownerId, options),
     });
   }
 
@@ -95,6 +107,10 @@ export class RagIndexService {
     } catch {
       return {};
     }
+  }
+
+  isVectorBackfillJob(job: Pick<RagIndexJob, "payloadJson">): boolean {
+    return this.parseJobPayload(job.payloadJson).mode === "vector_backfill";
   }
 
   private createProgressSnapshot(input: Omit<RagJobProgressSnapshot, "updatedAt">): RagJobProgressSnapshot {
@@ -180,21 +196,25 @@ export class RagIndexService {
       },
       orderBy: { createdAt: "desc" },
     });
-    // A newer source needs a queued successor when the previous revision is in flight.
     const sourceRevision = options?.payload?.sourceRevision;
+    const existingPayload = existing ? this.parseJobPayload(existing.payloadJson) : {};
     const supersedesRunning = existing?.status === "running" && sourceRevision
-      && sourceRevision !== this.parseJobPayload(existing.payloadJson).sourceRevision;
+      && sourceRevision !== existingPayload.sourceRevision;
     if (existing && !supersedesRunning) {
       if (options?.payload && existing.status === "queued") {
-        const currentPayload = this.parseJobPayload(existing.payloadJson);
+        // Never downgrade a queued full rebuild/upsert into a vector-only backfill.
+        const incomingIsBackfillOnly = options.payload.mode === "vector_backfill";
+        const existingIsFull = existingPayload.mode !== "vector_backfill";
+        const mergedPayload: RagJobPayloadRecord = {
+          ...existingPayload,
+          ...options.payload,
+          ...(incomingIsBackfillOnly && existingIsFull ? { mode: existingPayload.mode } : {}),
+          progress: existingPayload.progress,
+        };
         await db.ragIndexJob.update({
           where: { id: existing.id },
           data: {
-            payloadJson: JSON.stringify({
-              ...currentPayload,
-              ...options.payload,
-              progress: currentPayload.progress,
-            } satisfies RagJobPayloadRecord),
+            payloadJson: JSON.stringify(mergedPayload),
           },
         });
       }
@@ -215,7 +235,9 @@ export class RagIndexService {
           progress: this.createProgressSnapshot({
             stage: "queued",
             label: "等待执行",
-            detail: "索引任务已进入队列。",
+            detail: options?.payload?.mode === "vector_backfill"
+              ? "向量补建任务已进入队列。"
+              : "索引任务已进入队列。",
             percent: 0,
           }),
         } satisfies RagJobPayloadRecord),
@@ -314,14 +336,41 @@ export class RagIndexService {
     };
   }
 
+  async enqueueVectorBackfill(options: {
+    scope: ReindexScope;
+    id?: string;
+    tenantId?: string;
+    limit?: number;
+  }) {
+    return this.vectorBackfill.enqueueVectorBackfill(options);
+  }
+
+  async runBoundedVectorBackfillStep(options?: {
+    tenantId?: string;
+    maxOwners?: number;
+    maxChunks?: number;
+    maxScanRows?: number;
+    maxDurationMs?: number;
+    skippedOwners?: ReadonlySet<string>;
+  }): Promise<BoundedVectorBackfillResult> {
+    return this.vectorBackfill.runBoundedVectorBackfillStep(options);
+  }
+
   async getNextRunnableJob(): Promise<RagIndexJob | null> {
-    return prisma.ragIndexJob.findFirst({
+    const candidates = await prisma.ragIndexJob.findMany({
       where: {
         status: "queued",
         runAfter: { lte: new Date() },
       },
       orderBy: [{ runAfter: "asc" }, { createdAt: "asc" }],
+      take: 25,
     });
+    if (candidates.length === 0) {
+      return null;
+    }
+    // Always prioritize normal upsert/delete/full-rebuild jobs ahead of vector_backfill jobs.
+    const normalJob = candidates.find((job) => !this.isVectorBackfillJob(job));
+    return normalJob ?? candidates[0];
   }
 
   async updateJobStatus(jobId: string, payload: {
@@ -356,6 +405,8 @@ export class RagIndexService {
     if (!job) throw new Error("RAG job not found.");
     // Cancellation can win after the initial read. Never resurrect that job or advance its old progress.
     if (transitioned.count !== 1) return job;
+    const currentPayload = this.parseJobPayload(current.payloadJson);
+    const isBackfillOnly = currentPayload.mode === "vector_backfill";
     if (payload.status === "queued") {
       await this.updateJobProgress(job.id, {
         stage: "queued",
@@ -367,18 +418,21 @@ export class RagIndexService {
       await this.updateJobProgress(job.id, {
         stage: "loading_source",
         label: "开始处理",
-        detail: "索引 worker 已开始处理任务。",
+        detail: isBackfillOnly ? "索引 worker 已开始向量补建。" : "索引 worker 已开始处理任务。",
         percent: 0.02,
       });
     } else if (payload.status === "succeeded") {
-      await this.updateJobProgress(job.id, {
-        stage: "completed",
-        label: "索引完成",
-        detail: "索引任务已完成。",
-        percent: 1,
-      });
+      const existingProgress = this.parseJobPayload(job.payloadJson).progress;
+      if (existingProgress?.stage !== "completed") {
+        await this.updateJobProgress(job.id, {
+          stage: "completed",
+          label: "索引完成",
+          detail: "索引任务已完成。",
+          percent: 1,
+        });
+      }
     } else if (payload.status === "cancelled") {
-      const progress = this.parseJobPayload(current.payloadJson).progress;
+      const progress = currentPayload.progress;
       await this.updateJobProgress(job.id, {
         stage: "cancelled",
         label: "任务已取消",
@@ -392,7 +446,7 @@ export class RagIndexService {
     } else if (payload.status === "failed") {
       await this.updateJobProgress(job.id, {
         stage: "failed",
-        label: "索引失败",
+        label: isBackfillOnly ? "向量补建未完成" : "索引失败",
         detail: payload.lastError ?? "索引任务失败。",
         percent: 1,
       });
@@ -402,6 +456,7 @@ export class RagIndexService {
       job.ownerId,
       payload.status,
       job.jobType as RagJobType,
+      isBackfillOnly,
     );
     return job;
   }
@@ -419,7 +474,7 @@ export class RagIndexService {
     return jobs.map((job) => this.serializeJob(job));
   }
 
-  async processJob(job: RagIndexJob): Promise<{ chunks: number }> {
+  async processJob(job: RagIndexJob): Promise<RagOwnerIndexResult> {
     await getRagEmbeddingSettings();
     await this.assertJobNotCancelled(job.id);
     const tenantId = job.tenantId || ragConfig.defaultTenantId;
@@ -442,7 +497,10 @@ export class RagIndexService {
         chunks: result.deleted,
         percent: 1,
       });
-      return { chunks: 0 };
+      return { chunks: 0, vectorStatus: "local_only" };
+    }
+    if (this.isVectorBackfillJob(job)) {
+      return this.ownerIndexing.backfillOwnerVectors(ownerType, job.ownerId, tenantId, job.id);
     }
     return this.ownerIndexing.upsertOwnerChunks(ownerType, job.ownerId, tenantId, job.id);
   }
@@ -452,9 +510,20 @@ export class RagIndexService {
     ownerId: string,
     status: RagJobStatus,
     jobType: RagJobType,
+    isBackfillOnly = false,
   ): Promise<void> {
     if (ownerType !== "knowledge_document") {
       return;
+    }
+
+    if (isBackfillOnly && status !== "succeeded") {
+      const localChunkCount = await prisma.knowledgeChunk.count({
+        where: { ownerType: "knowledge_document", ownerId },
+      }).catch(() => 0);
+      if (localChunkCount > 0) {
+        // Local chunks remain searchable; never downgrade knowledge_document recall availability on backfill failure.
+        return;
+      }
     }
 
     const nextStatus = jobType === "delete" && (status === "succeeded" || status === "cancelled")

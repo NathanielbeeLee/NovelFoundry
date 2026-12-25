@@ -13,6 +13,7 @@ const reindexSchema = z.object({
   scope: z.enum(["novel", "world", "all"]),
   id: z.string().trim().optional(),
   tenantId: z.string().trim().optional(),
+  mode: z.enum(["rebuild", "vector_backfill"]).default("rebuild"),
 });
 
 const jobsQuerySchema = z.object({
@@ -29,11 +30,20 @@ router.use(authMiddleware);
 router.post("/reindex", validate({ body: reindexSchema }), async (req, res, next) => {
   try {
     const body = req.body as z.infer<typeof reindexSchema>;
-    const data = await ragServices.ragIndexService.enqueueReindex(body.scope, body.id, body.tenantId);
+    ragServices.ragWorker.notifyVectorConfigUpdated();
+    const data = body.mode === "vector_backfill"
+      ? await ragServices.ragIndexService.enqueueVectorBackfill({
+        scope: body.scope,
+        id: body.id,
+        tenantId: body.tenantId,
+      })
+      : await ragServices.ragIndexService.enqueueReindex(body.scope, body.id, body.tenantId);
     res.status(202).json({
       success: true,
       data,
-      message: "RAG reindex jobs queued.",
+      message: body.mode === "vector_backfill"
+        ? "RAG vector backfill jobs queued."
+        : "RAG reindex jobs queued.",
     } satisfies ApiResponse<typeof data>);
   } catch (error) {
     next(error);

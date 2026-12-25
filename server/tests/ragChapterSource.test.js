@@ -45,7 +45,8 @@ test("same-body summary regeneration rejects an obsolete prepared index and retr
   replace(t,prisma,"$transaction",async(callback)=>callback(tx));
   const store=new RagIndexStore({upsertPoints:async()=>events.push("staged"),deletePoints:async(ids)=>events.push(ids)});
   await assert.rejects(store.replaceOwnerChunks({ownerType:"chapter_summary",ownerId:"c1",tenantId:"default",candidates:[row],vectors:[[1]]}),/summary changed/);
-  assert.deepEqual(events,["staged",["summary-old"]]);
+  // Local-first commit rejects obsolete summary before touching Qdrant.
+  assert.deepEqual(events,[]);
   replace(t,prisma.knowledgeChunk,"findMany",async()=>[row]);
   replace(t,prisma.chapter,"findMany",async()=>[{id:"c1",novelId:"n1",content:"正文"}]);
   replace(t,prisma.chapterSummary,"findMany",async()=>[summary]);
@@ -60,12 +61,17 @@ test("current summary replacement checks and locks the actual summary row before
   const row=chunk("summary-new","chapter_summary");
   row.metadataJson=JSON.stringify({sourceContentHash:summary.sourceContentHash,sourceSummaryHash:buildSummarySourceHash(summary)});
   const events=[];
+  const stored=new Map();
   const tx={$executeRaw:async(sql)=>{if(sql.join("").includes("ChapterSummary"))events.push("summary-lock");return 1;},chapter:{findFirst:async()=>({content:"正文",updatedAt:new Date()})},
-    chapterSummary:{findUnique:async()=>summary},knowledgeChunk:{findMany:async()=>[],createMany:async()=>events.push("metadata")}};
+    chapterSummary:{findUnique:async()=>summary},knowledgeChunk:{
+      findMany:async()=>Array.from(stored.values()),
+      createMany:async({data})=>{events.push("metadata");for(const d of data)stored.set(d.id,d);},
+      update:async({where,data})=>{events.push("vector-ready");stored.set(where.id,{...stored.get(where.id),...data});},
+    }};
   replace(t,prisma,"$transaction",async(callback)=>callback(tx));
-  const store=new RagIndexStore({upsertPoints:async()=>{},deletePoints:async()=>{}});
+  const store=new RagIndexStore({upsertPoints:async()=>events.push("upsert-vector"),deletePoints:async()=>{}});
   await store.replaceOwnerChunks({ownerType:"chapter_summary",ownerId:"c1",tenantId:"default",candidates:[row],vectors:[[1]]});
-  assert.deepEqual(events,["summary-lock","metadata"]);
+  assert.deepEqual(events,["summary-lock","metadata","upsert-vector","summary-lock","vector-ready"]);
 });
 
 test("deleting a captured index cannot erase a concurrently committed new chunk id", async (t) => {
@@ -78,24 +84,32 @@ test("deleting a captured index cannot erase a concurrently committed new chunk 
   assert.deepEqual(ids,["new"]);
 });
 
-test("stale chapter index cannot commit metadata even after vectors were prepared", async (t) => {
+test("stale chapter index cannot commit metadata and never stages vectors when source drifted", async (t) => {
   const events=[]; const row=chunk("new");
   const tx={$executeRaw:async()=>1,chapter:{findFirst:async()=>({content:"正文被改写",updatedAt:new Date()}),updateMany:async()=>{throw new Error("must not lock stale source");}},knowledgeChunk:{createMany:async()=>events.push("metadata")}};
   replace(t,prisma,"$transaction",async(callback)=>callback(tx));
   const store=new RagIndexStore({upsertPoints:async()=>events.push("staged"),deletePoints:async(ids)=>events.push(["clean",...ids])});
   await assert.rejects(store.replaceOwnerChunks({ownerType:"chapter",ownerId:"c1",tenantId:"default",candidates:[row],vectors:[[1]]}),StaleChapterSourceError);
-  assert.deepEqual(events,["staged",["clean","new"]]);
+  assert.deepEqual(events,[]);
 });
 
-test("current index metadata replacement holds source fence and cleans only superseded ids", async (t) => {
+test("current index commits local metadata first, cleans superseded ids, then publishes vectors under source fence", async (t) => {
   const events=[];const row=chunk("new");
+  let phase=0;
+  const stored=new Map([["old",{id:"old",chunkHash:"old",metadataJson:"{}"}]]);
   const tx={$executeRaw:async()=>{events.push("locked");return 1;},chapter:{findFirst:async()=>({content:"正文",updatedAt:new Date()})},knowledgeChunk:{
-    findMany:async()=>[{id:"old"}],createMany:async({data})=>{events.push(["insert",data[0].id]);},deleteMany:async({where})=>events.push(["retire",...where.id.in]),
+    findMany:async()=>phase===0?[{id:"old"}]:Array.from(stored.values()),
+    createMany:async({data})=>{events.push(["insert",data[0].id]);for(const d of data)stored.set(d.id,d);},
+    deleteMany:async({where})=>{events.push(["retire",...where.id.in]);for(const id of where.id.in)stored.delete(id);},
+    update:async({where,data})=>{events.push(["vector-ready",where.id]);stored.set(where.id,{...stored.get(where.id),...data});},
   }};
-  replace(t,prisma,"$transaction",async(callback)=>{events.push("transaction");const result=await callback(tx);events.push("commit");return result;});
-  const store=new RagIndexStore({upsertPoints:async()=>events.push("staged"),deletePoints:async(ids)=>events.push(["clean",...ids])});
+  replace(t,prisma,"$transaction",async(callback)=>{events.push("transaction");const result=await callback(tx);events.push("commit");phase+=1;return result;});
+  const store=new RagIndexStore({upsertPoints:async()=>events.push("upsert-vectors"),deletePoints:async(ids)=>events.push(["clean",...ids])});
   await store.replaceOwnerChunks({ownerType:"chapter",ownerId:"c1",tenantId:"default",candidates:[row],vectors:[[1]]});
-  assert.deepEqual(events,["staged","transaction","locked",["insert","new"],["retire","old"],"commit",["clean","old"]]);
+  assert.deepEqual(events,[
+    "transaction","locked",["insert","new"],["retire","old"],"commit",["clean","old"],
+    "upsert-vectors","transaction","locked",["vector-ready","new"],"commit",
+  ]);
 });
 
 test("retrieval excludes orphan vectors, legacy/old hashes and stale summaries", async (t) => {
@@ -133,7 +147,7 @@ test("empty chapter source and empty preparation cannot delete a concurrent newe
       });
       service.sourceLoader.loadSourceDocuments=async()=>documents;
       service.deleteOwnerChunks=async()=>{deletes++;};
-      assert.deepEqual(await service.upsertOwnerChunks(ownerType,"c1","default","job"),{chunks:0});
+      assert.equal((await service.upsertOwnerChunks(ownerType,"c1","default","job")).chunks,0);
       assert.equal(deletes,0);
     }
   }

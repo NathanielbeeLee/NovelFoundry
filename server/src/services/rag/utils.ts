@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "crypto";
+import { extractLexicalQueryTerms } from "./lexical/ChineseLexicalSearch";
 
 export function normalizeRagText(source: string): string {
   return source
@@ -178,12 +179,7 @@ export function toKeywordTerms(query: string): string[] {
   if (!normalized) {
     return [];
   }
-  const terms = normalized
-    .split(/[\s,，。！？!?;；、\n]+/)
-    .map((item) => item.trim())
-    .filter((item) => item.length >= 2)
-    .slice(0, 8);
-  return Array.from(new Set(terms));
+  return extractLexicalQueryTerms(normalized).dbTerms.map((item) => item.text);
 }
 
 export function compactSnippet(source: string, maxChars = 280): string {

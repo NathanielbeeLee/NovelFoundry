@@ -20,6 +20,8 @@ export type RagJobType = (typeof RAG_JOB_TYPES)[number];
 export const RAG_JOB_STATUSES = ["queued", "running", "succeeded", "failed", "cancelled"] as const;
 export type RagJobStatus = (typeof RAG_JOB_STATUSES)[number];
 
+export type RagIndexExecutionMode = "full" | "vector_backfill";
+
 export interface RagSourceDocument {
   ownerType: RagOwnerType;
   ownerId: string;
@@ -71,6 +73,7 @@ export interface RetrievedChunk {
   metadataJson?: string;
   contextPrefix?: string;
   retrievalSource?: "vector" | "keyword" | "reranked";
+  matchedKeyword?: boolean;
   source: "vector" | "keyword" | "reranked";
 }
 

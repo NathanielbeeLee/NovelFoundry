@@ -2,7 +2,7 @@ import type { KnowledgeBindingTargetType } from "@novelfoundry/shared/types/know
 import { prisma } from "../../../../db/prisma";
 import { buildContentHash } from "../../../novel/artifacts/persistence";
 import type { RagOwnerType, RagRetrievalPurpose, RetrievedChunk } from "../../types";
-import { buildSummarySourceHash } from "../../indexing/sourceIdentity";
+import { buildSummarySourceHash, isVectorChunkReadyForConfig } from "../../indexing/sourceIdentity";
 
 export interface FilterCurrentRagChunksOptions {
   maxChapterOrder?: number;
@@ -11,6 +11,12 @@ export interface FilterCurrentRagChunksOptions {
   bindingTarget?: {
     targetType: KnowledgeBindingTargetType;
     targetId: string;
+  };
+  vectorConfigFingerprint?: string;
+  vectorConfig?: {
+    provider: string;
+    model: string;
+    embedVersion: number;
   };
 }
 
@@ -153,6 +159,14 @@ export async function filterCurrentRagChunks(
     const record = recordsById.get(chunk.id);
     if (!record || record.ownerType !== chunk.ownerType || record.ownerId !== chunk.ownerId
       || (record.novelId ?? undefined) !== chunk.novelId || (record.worldId ?? undefined) !== chunk.worldId) {
+      return [];
+    }
+    const requiresVectorReadiness = !chunk.matchedKeyword
+      && (chunk.source === "vector" || chunk.retrievalSource === "vector");
+    if (
+      requiresVectorReadiness
+      && !isVectorChunkReadyForConfig(record, options.vectorConfigFingerprint, options.vectorConfig)
+    ) {
       return [];
     }
     const metadata = readMetadata(record.metadataJson);
