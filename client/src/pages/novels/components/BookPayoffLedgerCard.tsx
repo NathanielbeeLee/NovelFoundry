@@ -1,5 +1,9 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { retireNovelPayoffLedgerItem, restoreNovelPayoffLedgerItem } from "@/api/novel/planning";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { toast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 import type {
   PayoffLedgerItem,
@@ -9,6 +13,7 @@ import type {
 import CollapsibleSummary from "./CollapsibleSummary";
 
 interface BookPayoffLedgerCardProps {
+  novelId?: string;
   latestStateSnapshot?: StoryStateSnapshot | null;
   payoffLedger?: PayoffLedgerResponse | null;
 }
@@ -91,7 +96,45 @@ function sourceSummary(item: PayoffLedgerItem): string {
 }
 
 export default function BookPayoffLedgerCard(props: BookPayoffLedgerCardProps) {
-  const { latestStateSnapshot, payoffLedger } = props;
+  const { novelId, latestStateSnapshot, payoffLedger } = props;
+  const queryClient = useQueryClient();
+  const retireMutation = useMutation({
+    mutationFn: (ledgerKey: string) =>
+      retireNovelPayoffLedgerItem(novelId!, {
+        ledgerKey,
+        reason: "作者主动归档退场，后续章节跳过回收安排。",
+      }),
+    onSuccess: async () => {
+      if (novelId) {
+        await queryClient.invalidateQueries({ queryKey: ["novels", "payoff-ledger", novelId] });
+      }
+      toast.success("已将该伏笔标记退场，后续章节会跳过回收提醒。");
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : "伏笔退场操作失败。");
+    },
+  });
+  const restoreMutation = useMutation({
+    mutationFn: (ledgerKey: string) =>
+      restoreNovelPayoffLedgerItem(novelId!, {
+        ledgerKey,
+        restoreStatus: "pending_payoff",
+      }),
+    onSuccess: async () => {
+      if (novelId) {
+        await queryClient.invalidateQueries({ queryKey: ["novels", "payoff-ledger", novelId] });
+      }
+      toast.success("已恢复该伏笔的后续章节跟踪。");
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : "恢复伏笔跟踪失败。");
+    },
+  });
+  const mutatingLedgerKey = retireMutation.isPending
+    ? retireMutation.variables
+    : restoreMutation.isPending
+      ? restoreMutation.variables
+      : null;
   const ledgerItems = payoffLedger?.items ?? [];
   const ledgerSummary = payoffLedger?.summary;
   const snapshotForeshadows = latestStateSnapshot?.foreshadowStates ?? [];
@@ -144,16 +187,47 @@ export default function BookPayoffLedgerCard(props: BookPayoffLedgerCardProps) {
                       key={item.id}
                       className="rounded-lg border border-border/70 bg-background p-3"
                     >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <div className="font-medium text-foreground">{item.title}</div>
-                        <Badge
-                          variant={payoffStatusVariant(item.currentStatus)}
-                          className={cn(payoffStatusTone(item.currentStatus))}
-                        >
-                          {payoffStatusLabel(item.currentStatus)}
-                        </Badge>
-                        <Badge variant="outline">{scopeLabel(item.scopeType)}</Badge>
-                        <Badge variant="outline">{formatWindow(item)}</Badge>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="font-medium text-foreground">{item.title}</div>
+                          <Badge
+                            variant={payoffStatusVariant(item.currentStatus)}
+                            className={cn(payoffStatusTone(item.currentStatus))}
+                          >
+                            {payoffStatusLabel(item.currentStatus)}
+                          </Badge>
+                          <Badge variant="outline">{scopeLabel(item.scopeType)}</Badge>
+                          <Badge variant="outline">{formatWindow(item)}</Badge>
+                        </div>
+                        {novelId && item.currentStatus !== "paid_off" ? (
+                          item.currentStatus === "failed" ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2.5 text-xs"
+                              disabled={mutatingLedgerKey === item.ledgerKey}
+                              onClick={() => restoreMutation.mutate(item.ledgerKey)}
+                            >
+                              {mutatingLedgerKey === item.ledgerKey ? "恢复中..." : "恢复跟踪"}
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                              disabled={mutatingLedgerKey === item.ledgerKey}
+                              onClick={() => {
+                                if (window.confirm(`确认将伏笔“${item.title}”标记退场？退场后后续章节会跳过回收提醒，历史记录仍会保留。`)) {
+                                  retireMutation.mutate(item.ledgerKey);
+                                }
+                              }}
+                            >
+                              {mutatingLedgerKey === item.ledgerKey ? "处理中..." : "标记退场"}
+                            </Button>
+                          )
+                        ) : null}
                       </div>
                       <div className="mt-2 text-xs text-muted-foreground">{item.summary}</div>
                       <div className="mt-2 grid gap-2 text-xs text-muted-foreground sm:grid-cols-3">

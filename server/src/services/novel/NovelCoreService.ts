@@ -274,6 +274,18 @@ export class NovelCoreService {
     return this.reviewService.getPayoffLedger(novelId, chapterOrder);
   }
 
+  async retirePayoffLedgerItem(novelId: string, ledgerKey: string, reason?: string) {
+    return this.reviewService.retirePayoffLedgerItem(novelId, ledgerKey, reason);
+  }
+
+  async restorePayoffLedgerItem(
+    novelId: string,
+    ledgerKey: string,
+    restoreStatus?: "setup" | "hinted" | "pending_payoff",
+  ) {
+    return this.reviewService.restorePayoffLedgerItem(novelId, ledgerKey, restoreStatus);
+  }
+
   async generateChapterHook(novelId: string, options: HookGenerateOptions = {}) {
     return this.generationService.generateChapterHook(novelId, options);
   }

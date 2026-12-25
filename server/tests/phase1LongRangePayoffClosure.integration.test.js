@@ -352,6 +352,7 @@ test("Phase 1 P2-P4: Volume carryover temporal isolation (Ch. 90 paid_off stays 
     statusReason: null,
     evidenceJson: JSON.stringify([{ summary: "第10章埋笔", chapterOrder: 10 }]),
   };
+  const resolvedConflictUpdates = [];
   const retireDb = {
     payoffLedgerItem: {
       findUnique: async () => storeRow,
@@ -360,10 +361,19 @@ test("Phase 1 P2-P4: Volume carryover temporal isolation (Ch. 90 paid_off stays 
         return storeRow;
       },
     },
+    openConflict: {
+      updateMany: async (args) => {
+        resolvedConflictUpdates.push(args);
+        return { count: 1 };
+      },
+    },
   };
   assert.equal(await retirePayoffLedgerItemByUser({ novelId: "n1", ledgerKey: "drop_me", reason: "改纲砍掉", db: retireDb }), true);
   assert.equal(storeRow.currentStatus, "failed");
   assert.equal(isUserRetiredPayoff(storeRow.evidenceJson), true);
+  assert.equal(resolvedConflictUpdates.length, 1);
+  assert.equal(resolvedConflictUpdates[0].where.conflictKey.startsWith, "payoff:drop_me:");
+  assert.equal(resolvedConflictUpdates[0].data.status, "resolved");
   assert.equal(await restoreUserRetiredPayoffLedgerItem({ novelId: "n1", ledgerKey: "drop_me", db: retireDb }), true);
   assert.equal(storeRow.currentStatus, "pending_payoff");
   assert.equal(isUserRetiredPayoff(storeRow.evidenceJson), false);

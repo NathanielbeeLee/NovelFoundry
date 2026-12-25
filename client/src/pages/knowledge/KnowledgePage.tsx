@@ -45,6 +45,7 @@ export default function KnowledgePage() {
   const [status, setStatus] = useState<KnowledgeDocumentStatus | "">("");
   const [selectedDocumentId, setSelectedDocumentId] = useState("");
   const [uploadTitle, setUploadTitle] = useState("");
+  const [uploadKind, setUploadKind] = useState<"user_upload" | "reference_novel">("user_upload");
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [versionBusy, setVersionBusy] = useState(false);
@@ -400,6 +401,7 @@ export default function KnowledgePage() {
       title: uploadTitle.trim() || undefined,
       fileName: file.name,
       content,
+      kind: uploadKind,
     });
   };
 
@@ -425,6 +427,7 @@ export default function KnowledgePage() {
       setUploadBusy(true);
       await handleUpload(file);
       setUploadTitle("");
+      setUploadKind("user_upload");
       await queryClient.invalidateQueries({ queryKey: documentListQueryKey });
     } finally {
       setUploadBusy(false);
@@ -539,6 +542,8 @@ export default function KnowledgePage() {
           <KnowledgeDocumentsTab
             uploadTitle={uploadTitle}
             onUploadTitleChange={setUploadTitle}
+            uploadKind={uploadKind}
+            onUploadKindChange={setUploadKind}
             uploadDialogOpen={uploadDialogOpen}
             onUploadDialogOpenChange={setUploadDialogOpen}
             uploadBusy={uploadBusy}

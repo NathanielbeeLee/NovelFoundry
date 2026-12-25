@@ -67,6 +67,28 @@ export async function getNovelPayoffLedger(id: string, chapterOrder?: number) {
   return data;
 }
 
+export async function retireNovelPayoffLedgerItem(
+  id: string,
+  payload: { ledgerKey: string; reason?: string },
+) {
+  const { data } = await apiClient.post<ApiResponse<PayoffLedgerResponse>>(
+    `/novels/${id}/payoff-ledger/retire`,
+    payload,
+  );
+  return data;
+}
+
+export async function restoreNovelPayoffLedgerItem(
+  id: string,
+  payload: { ledgerKey: string; restoreStatus?: "setup" | "hinted" | "pending_payoff" },
+) {
+  const { data } = await apiClient.post<ApiResponse<PayoffLedgerResponse>>(
+    `/novels/${id}/payoff-ledger/restore`,
+    payload,
+  );
+  return data;
+}
+
 export async function getChapterStateSnapshot(id: string, chapterId: string) {
   const { data } = await apiClient.get<ApiResponse<StoryStateSnapshot | null>>(`/novels/${id}/chapters/${chapterId}/state-snapshot`);
   return data;

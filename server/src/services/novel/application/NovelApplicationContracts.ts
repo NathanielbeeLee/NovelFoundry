@@ -85,6 +85,8 @@ export interface NovelApplicationServices {
   listChapterAuditReports: NovelApplicationMethod;
   resolveAuditIssues: NovelApplicationMethod;
   getPayoffLedger: NovelApplicationMethod;
+  retirePayoffLedgerItem: NovelApplicationMethod;
+  restorePayoffLedgerItem: NovelApplicationMethod;
   getWorldSlice: NovelApplicationMethod;
   refreshWorldSlice: NovelApplicationMethod;
   updateWorldSliceOverrides: NovelApplicationMethod;
@@ -207,6 +209,8 @@ export const novelApplicationServiceMethodNames = [
   "listChapterAuditReports",
   "resolveAuditIssues",
   "getPayoffLedger",
+  "retirePayoffLedgerItem",
+  "restorePayoffLedgerItem",
   "getWorldSlice",
   "refreshWorldSlice",
   "updateWorldSliceOverrides",

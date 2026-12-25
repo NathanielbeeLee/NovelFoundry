@@ -1,18 +1,22 @@
+import { useQuery } from "@tanstack/react-query";
 import {
   BOOK_ANALYSIS_PRESETS,
   BOOK_ANALYSIS_SECTIONS,
   DEFAULT_BOOK_ANALYSIS_BUDGET_TOKENS,
+  type BookAnalysisPreflightPreset,
   type BookAnalysisPreset,
 } from "@novelfoundry/shared/types/bookAnalysis";
 import type { DocumentChapter, KnowledgeDocumentDetail, KnowledgeDocumentSummary } from "@novelfoundry/shared/types/knowledge";
+import { preflightBookAnalysis } from "@/api/bookAnalysis";
 import LLMSelector from "@/components/common/LLMSelector";
-import BookAnalysisSourceRangePicker from "./BookAnalysisSourceRangePicker";
+import SelectControl from "@/components/common/SelectControl";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AppDialogContent, Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import BookAnalysisSourceRangePicker from "./BookAnalysisSourceRangePicker";
 import type { LLMConfigState } from "../bookAnalysis.types";
 import type { BookAnalysisMode, BookAnalysisSourceRangeDraft, NovelOption } from "../hooks/bookAnalysisWorkspace.types";
-import SelectControl from "@/components/common/SelectControl";
 
 interface BookAnalysisCreateDialogProps {
   open: boolean;
@@ -50,21 +54,20 @@ interface BookAnalysisCreateDialogProps {
   onCreateDiagnosis: () => void;
 }
 
-const ESTIMATED_SEGMENT_CHARS = 10_000;
-const MAX_ESTIMATED_SEGMENTS = 12;
+const FALLBACK_LEAF_CHARS = 10_000;
 
 function formatCount(value: number): string {
   return new Intl.NumberFormat("zh-CN").format(value);
 }
 
 function getBookAnalysisScaleLabel(charCount: number): { label: string; tone: string } {
-  if (charCount >= 300_000) {
-    return { label: "大型书籍", tone: "建议使用成本更可控的模型，或先拆分文档范围。" };
+  if (charCount >= 500_000) {
+    return { label: "百万字长篇", tone: "建议先拆黄金前 30 章快速看懂开篇与节奏，或按预估预算分阶段续跑。" };
   }
-  if (charCount >= 100_000) {
-    return { label: "中等体量", tone: "适合标准拆书，生成时间和 token 用量会随章节规模增加。" };
+  if (charCount >= 120_000) {
+    return { label: "中大型书籍", tone: "支持按安全分段与树状归并处理，可先用预检方案确认成本与预算。" };
   }
-  return { label: "轻量体量", tone: "适合快速检查结构、人物和写法特征。" };
+  return { label: "轻量体量", tone: "适合直接全本拆书，快速检查结构、人物与写法特征。" };
 }
 
 function getPresetSectionTitles(sectionKeys: readonly string[]): string {
@@ -112,6 +115,7 @@ export default function BookAnalysisCreateDialog(props: BookAnalysisCreateDialog
   } = props;
 
   const isDiagnosisMode = analysisMode === "diagnosis";
+  const selectedPreset = BOOK_ANALYSIS_PRESETS.find((preset) => preset.key === analysisPreset) ?? BOOK_ANALYSIS_PRESETS[1];
   const selectedSourceVersion = sourceDocument?.versions.find((version) => version.id === selectedVersionId)
     ?? sourceDocument?.versions.find((version) => version.isActive)
     ?? sourceDocument?.versions[0];
@@ -126,15 +130,65 @@ export default function BookAnalysisCreateDialog(props: BookAnalysisCreateDialog
   const selectedRangeCharCount = rangeStartChapter && rangeEndChapter
     ? Math.max(0, rangeEndChapter.endOffset - rangeStartChapter.startOffset)
     : sourceCharCount;
-  const effectiveSourceCharCount = selectedSourceRange ? selectedRangeCharCount : sourceCharCount;
-  const sourceRangeValid = !selectedSourceRange || Boolean(rangeStartChapter && rangeEndChapter && selectedRangeCharCount > 0);
-  const estimatedSegmentCount = effectiveSourceCharCount > 0
-    ? Math.min(MAX_ESTIMATED_SEGMENTS, Math.max(1, Math.ceil(effectiveSourceCharCount / ESTIMATED_SEGMENT_CHARS)))
-    : 0;
-  const selectedPreset = BOOK_ANALYSIS_PRESETS.find((preset) => preset.key === analysisPreset) ?? BOOK_ANALYSIS_PRESETS[1];
-  const estimatedSectionCount = selectedPreset.sectionKeys.length;
-  const estimatedLlmCalls = estimatedSegmentCount > 0 ? estimatedSegmentCount + estimatedSectionCount : 0;
+
+  const preflightQuery = useQuery({
+    queryKey: [
+      "book-analysis",
+      "preflight",
+      selectedDocumentId,
+      selectedVersionId || "active",
+      llmConfig.provider,
+      llmConfig.model || "default",
+      llmConfig.maxTokens ?? "default",
+      selectedSourceRange ? `${selectedSourceRange.startChapterIndex}-${selectedSourceRange.endChapterIndex}` : "full",
+      analysisPreset,
+    ],
+    queryFn: () =>
+      preflightBookAnalysis({
+        documentId: selectedDocumentId,
+        versionId: selectedVersionId || undefined,
+        provider: llmConfig.provider,
+        model: llmConfig.model || undefined,
+        maxTokens: llmConfig.maxTokens,
+        sourceRange: selectedSourceRange ?? null,
+        enabledSectionKeys: selectedPreset.sectionKeys,
+      }),
+    enabled: open && !isDiagnosisMode && Boolean(selectedDocumentId),
+    staleTime: 30_000,
+  });
+
+  const preflight = preflightQuery.data?.data ?? null;
+  const effectiveSourceCharCount = preflight
+    ? preflight.selectedEstimate.scopeChars
+    : (selectedSourceRange ? selectedRangeCharCount : sourceCharCount);
+  const preflightRangeValid = Boolean(
+    selectedSourceRange
+    && preflight
+    && preflight.detectedChapterCount > selectedSourceRange.endChapterIndex,
+  );
+  const sourceRangeValid = !selectedSourceRange
+    || Boolean(rangeStartChapter && rangeEndChapter && selectedRangeCharCount > 0)
+    || preflightRangeValid;
+  const estimatedLeafCount = preflight
+    ? preflight.selectedEstimate.leafCount
+    : (effectiveSourceCharCount > 0 ? Math.max(1, Math.ceil(effectiveSourceCharCount / FALLBACK_LEAF_CHARS)) : 0);
+  const estimatedLlmCalls = preflight
+    ? preflight.selectedEstimate.estimatedTotalCalls
+    : (estimatedLeafCount > 0 ? estimatedLeafCount + selectedPreset.sectionKeys.length : 0);
   const scale = getBookAnalysisScaleLabel(effectiveSourceCharCount);
+
+  const applyPreflightPreset = (preset: BookAnalysisPreflightPreset) => {
+    onAnalysisPresetChange(preset.id === "complete_full" ? "complete" : "standard");
+    onBudgetTokensChange(preset.estimate.recommendedBudgetTokens);
+    if (preset.sourceRange) {
+      if (!sourceChaptersRequested) {
+        onRequestSourceChapters();
+      }
+      onSourceRangeChange(preset.sourceRange);
+    } else {
+      onSourceRangeChange(null);
+    }
+  };
 
   const canSubmit = isDiagnosisMode
     ? Boolean(selectedDiagnosisNovelId) && !createDiagnosisPending
@@ -165,7 +219,7 @@ export default function BookAnalysisCreateDialog(props: BookAnalysisCreateDialog
           </div>
         }
       >
-        <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
+        <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-2 rounded-md border bg-muted/20 p-1">
               <Button
@@ -208,38 +262,38 @@ export default function BookAnalysisCreateDialog(props: BookAnalysisCreateDialog
             ) : (
               <>
                 <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-2">
-                  <div className="text-sm font-medium">知识文档</div>
-                  <SelectControl
-                    className="h-10 w-full rounded-md border bg-background px-3 text-sm"
-                    value={selectedDocumentId}
-                    onChange={(event) => onSelectDocument(event.target.value)}
-                  >
-                    <option value="">选择文档</option>
-                    {documentOptions.map((document) => (
-                      <option key={document.id} value={document.id}>
-                        {document.title}
-                      </option>
-                    ))}
-                  </SelectControl>
+                  <div className="space-y-2">
+                    <div className="text-sm font-medium">知识文档</div>
+                    <SelectControl
+                      className="h-10 w-full rounded-md border bg-background px-3 text-sm"
+                      value={selectedDocumentId}
+                      onChange={(event) => onSelectDocument(event.target.value)}
+                    >
+                      <option value="">选择文档</option>
+                      {documentOptions.map((document) => (
+                        <option key={document.id} value={document.id}>
+                          {document.kind === "reference_novel" ? `[参考书] ${document.title}` : document.title}
+                        </option>
+                      ))}
+                    </SelectControl>
+                  </div>
+                  <div className="space-y-2">
+                    <div className="text-sm font-medium">文档版本</div>
+                    <SelectControl
+                      className="h-10 w-full rounded-md border bg-background px-3 text-sm"
+                      value={selectedVersionId}
+                      onChange={(event) => onSelectVersion(event.target.value)}
+                      disabled={!selectedDocumentId}
+                    >
+                      <option value="">使用当前激活版本</option>
+                      {versionOptions.map((version) => (
+                        <option key={version.id} value={version.id}>
+                          v{version.versionNumber} {version.isActive ? "（当前）" : ""}
+                        </option>
+                      ))}
+                    </SelectControl>
+                  </div>
                 </div>
-                <div className="space-y-2">
-                  <div className="text-sm font-medium">文档版本</div>
-                  <SelectControl
-                    className="h-10 w-full rounded-md border bg-background px-3 text-sm"
-                    value={selectedVersionId}
-                    onChange={(event) => onSelectVersion(event.target.value)}
-                    disabled={!selectedDocumentId}
-                  >
-                    <option value="">使用当前激活版本</option>
-                    {versionOptions.map((version) => (
-                      <option key={version.id} value={version.id}>
-                        v{version.versionNumber} {version.isActive ? "（当前）" : ""}
-                      </option>
-                    ))}
-                  </SelectControl>
-                </div>
-              </div>
                 <BookAnalysisSourceRangePicker
                   selectedRange={selectedSourceRange}
                   sourceChapters={sourceChapters}
@@ -272,7 +326,7 @@ export default function BookAnalysisCreateDialog(props: BookAnalysisCreateDialog
                 <div>
                   <div className="text-sm font-medium">预算上限</div>
                   <div className="mt-1 text-xs leading-5 text-muted-foreground">
-                    留空使用服务端默认值。累计用量达到上限后停止任务，已完成的小节会保留。
+                    留空使用服务端默认值。剩余预算不足单次调用时会自动停机，已完成分段与小节会保留供续跑。
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -342,18 +396,75 @@ export default function BookAnalysisCreateDialog(props: BookAnalysisCreateDialog
           <aside className="space-y-3">
             <div className="rounded-md border border-warning/30 bg-warning/5 p-3 text-xs leading-5 text-foreground">
               {isDiagnosisMode
-                ? "诊断会根据小说正文长度消耗模型 token。章节越多，分析时间和 token 用量通常越高；建议先选择适合本次检查的拆书范围。"
-                : "拆书会根据书籍内容长度消耗模型 token。书籍越长，分析时间和 token 用量通常越高；建议先确认文档范围，再开始分析。"}
+                ? "诊断会根据小说正文长度消耗模型 token。建议先确认需要检查的维度与预算上限。"
+                : "下方预检结果不调用 AI、零费用实时估算。长篇参考书建议优先从黄金前 30 章起步，再按需扩展全本。"}
             </div>
 
-            {!isDiagnosisMode && selectedSourceVersion ? (
-              <div className="rounded-md border bg-muted/20 p-3 text-xs leading-5 text-muted-foreground">
-                <div className="font-medium text-foreground">本次拆书体量：{scale.label}</div>
-                <div className="mt-1">
-                  约 {formatCount(effectiveSourceCharCount)} 字，预计拆成 {estimatedSegmentCount} 个原文片段，
-                  约 {estimatedLlmCalls} 次模型调用。
+            {!isDiagnosisMode && (preflight || selectedSourceVersion) ? (
+              <div className="space-y-2 rounded-md border bg-muted/20 p-3 text-xs leading-5 text-muted-foreground">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-medium text-foreground">拆书体量预检：{scale.label}</div>
+                  {preflightQuery.isFetching ? <span>估算中...</span> : null}
                 </div>
-                <div className="mt-1">{scale.tone}</div>
+                <div>
+                  范围约 {formatCount(effectiveSourceCharCount)} 字
+                  {preflight?.detectedChapterCount ? `（识别 ${preflight.detectedChapterCount} 章）` : ""}
+                </div>
+                <div>
+                  安全分段：{estimatedLeafCount} 个叶窗口
+                  {preflight?.selectedEstimate.estimatedRollupDepth
+                    ? ` + ${preflight.selectedEstimate.estimatedRollupDepth} 层树状归并`
+                    : ""}
+                </div>
+                <div>
+                  预计调用：约 {formatCount(estimatedLlmCalls)} 次
+                  {preflight ? ` · 约 ${formatCount(preflight.selectedEstimate.estimatedTotalTokens)} tokens` : ""}
+                </div>
+                {preflight ? (
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="font-medium text-foreground">
+                      建议预算：{formatCount(preflight.selectedEstimate.recommendedBudgetTokens)} tokens
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => onBudgetTokensChange(preflight.selectedEstimate.recommendedBudgetTokens)}
+                    >
+                      填入预算
+                    </Button>
+                  </div>
+                ) : null}
+                <div>{scale.tone}</div>
+              </div>
+            ) : null}
+
+            {!isDiagnosisMode && preflight?.presets.length ? (
+              <div className="space-y-2 rounded-md border bg-muted/10 p-3">
+                <div className="text-xs font-medium text-foreground">快捷推荐方案（点击一键填入范围与预算）</div>
+                <div className="space-y-2">
+                  {preflight.presets.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => applyPreflightPreset(preset)}
+                      className="w-full rounded-md border bg-background p-2.5 text-left transition-colors hover:border-primary/50 hover:bg-primary/[0.03]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-foreground">{preset.label}</span>
+                        {preset.recommended ? (
+                          <Badge variant="default" className="h-5 px-1.5 text-[10px]">推荐</Badge>
+                        ) : null}
+                      </div>
+                      <div className="mt-1 text-[11px] leading-4 text-muted-foreground">{preset.description}</div>
+                      <div className="mt-1.5 text-[11px] font-mono text-muted-foreground">
+                        约 {formatCount(preset.estimate.estimatedTotalCalls)} 次调用 · 建议预算{" "}
+                        {formatCount(preset.estimate.recommendedBudgetTokens)} tokens
+                      </div>
+                    </button>
+                  ))}
+                </div>
               </div>
             ) : null}
 

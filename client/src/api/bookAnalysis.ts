@@ -2,6 +2,8 @@ import type {
   BookAnalysis,
   BookAnalysisBudgetUpdateInput,
   BookAnalysisDetail,
+  BookAnalysisPreflightRequest,
+  BookAnalysisPreflightResult,
   BookAnalysisPublishResult,
   BookAnalysisResumeWithBudgetInput,
   BookAnalysisSectionOptimizePreview,
@@ -42,6 +44,11 @@ export async function listBookAnalyses(params?: {
 
 export async function getBookAnalysis(id: string) {
   const { data } = await apiClient.get<ApiResponse<BookAnalysisDetail>>(`/book-analysis/${id}`);
+  return data;
+}
+
+export async function preflightBookAnalysis(payload: BookAnalysisPreflightRequest) {
+  const { data } = await apiClient.post<ApiResponse<BookAnalysisPreflightResult>>("/book-analysis/preflight", payload);
   return data;
 }
 

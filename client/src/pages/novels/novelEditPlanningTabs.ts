@@ -201,6 +201,7 @@ export function buildNovelEditPlanningTabs(input: BuildNovelEditPlanningTabsInpu
   };
 
   const outlineTab: OutlineTabViewProps = {
+    novelId: input.id,
     worldInjectionSummary: input.worldInjectionSummary,
     hasCharacters: input.hasCharacters,
     hasUnsavedVolumeDraft: input.hasUnsavedVolumeDraft,

@@ -212,4 +212,12 @@ export class NovelPlanningApplication extends NovelApplicationContext {
   getPayoffLedger(...args: Parameters<NovelCoreService["getPayoffLedger"]>) {
     return this.core.getPayoffLedger(...args);
   }
+
+  retirePayoffLedgerItem(...args: Parameters<NovelCoreService["retirePayoffLedgerItem"]>) {
+    return this.core.retirePayoffLedgerItem(...args);
+  }
+
+  restorePayoffLedgerItem(...args: Parameters<NovelCoreService["restorePayoffLedgerItem"]>) {
+    return this.core.restorePayoffLedgerItem(...args);
+  }
 }

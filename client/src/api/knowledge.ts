@@ -168,6 +168,7 @@ export async function createKnowledgeDocument(payload: {
   title?: string;
   fileName: string;
   content: string;
+  kind?: "user_upload" | "reference_novel";
 }) {
   const { data } = await apiClient.post<ApiResponse<KnowledgeDocumentDetail>>("/knowledge/documents", payload);
   return data;

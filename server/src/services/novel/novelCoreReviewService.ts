@@ -11,6 +11,10 @@ import {
 import { ragServices } from "../rag";
 import { auditService } from "../audit/AuditService";
 import { payoffLedgerSyncService } from "../payoff/PayoffLedgerSyncService";
+import {
+  restoreUserRetiredPayoffLedgerItem,
+  retirePayoffLedgerItemByUser,
+} from "../payoff/domain/payoffReconcileWindow";
 import { plannerService } from "../planner/PlannerService";
 import { stateService } from "../state/StateService";
 import {
@@ -260,6 +264,26 @@ export class NovelCoreReviewService {
       chapterOrder,
       includeCurrentChapter: true,
     });
+  }
+
+  async retirePayoffLedgerItem(novelId: string, ledgerKey: string, reason?: string) {
+    const updated = await retirePayoffLedgerItemByUser({ novelId, ledgerKey, reason });
+    if (!updated) {
+      throw new AppError("Payoff ledger item not found.", 404);
+    }
+    return this.getPayoffLedger(novelId);
+  }
+
+  async restorePayoffLedgerItem(
+    novelId: string,
+    ledgerKey: string,
+    restoreStatus?: "setup" | "hinted" | "pending_payoff",
+  ) {
+    const updated = await restoreUserRetiredPayoffLedgerItem({ novelId, ledgerKey, restoreStatus });
+    if (!updated) {
+      throw new AppError("Payoff ledger item not found.", 404);
+    }
+    return this.getPayoffLedger(novelId);
   }
 
   private async reviewChapterContent(

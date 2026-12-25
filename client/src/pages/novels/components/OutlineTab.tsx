@@ -588,6 +588,7 @@ export default function OutlineTab(props: OutlineTabViewProps) {
 
         <TabsContent value="assets" className="mt-0 space-y-4">
         <BookPayoffLedgerCard
+          novelId={props.novelId}
           latestStateSnapshot={latestStateSnapshot}
           payoffLedger={payoffLedger}
         />

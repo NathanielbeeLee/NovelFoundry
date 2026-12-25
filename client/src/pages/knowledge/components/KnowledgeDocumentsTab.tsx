@@ -20,12 +20,17 @@ import {
 } from "./knowledgeRagUi";
 
 function formatDocumentKind(kind: KnowledgeDocumentSummary["kind"]): string {
-  return kind === "analysis_published" ? "拆书发布" : "上传文档";
+  if (kind === "reference_novel") {
+    return "参考书（仅拆书隔离）";
+  }
+  return kind === "analysis_published" ? "拆书发布" : "创作资料";
 }
 
 interface KnowledgeDocumentsTabProps {
   uploadTitle: string;
   onUploadTitleChange: (value: string) => void;
+  uploadKind: "user_upload" | "reference_novel";
+  onUploadKindChange: (value: "user_upload" | "reference_novel") => void;
   uploadDialogOpen: boolean;
   onUploadDialogOpenChange: (open: boolean) => void;
   uploadBusy: boolean;
@@ -49,6 +54,8 @@ interface KnowledgeDocumentsTabProps {
 export default function KnowledgeDocumentsTab({
   uploadTitle,
   onUploadTitleChange,
+  uploadKind,
+  onUploadKindChange,
   uploadDialogOpen,
   onUploadDialogOpenChange,
   uploadBusy,
@@ -159,6 +166,11 @@ export default function KnowledgeDocumentsTab({
             </div>
           </div>
           <div className="flex flex-wrap gap-1.5">
+            {document.kind === "reference_novel" ? (
+              <Badge variant="outline" className="border-amber-300 bg-amber-50 font-normal text-amber-900">
+                参考书 · 隔离
+              </Badge>
+            ) : null}
             <Badge variant="secondary" className="border-0 bg-muted/60 font-normal">{formatStatus(document.status)}</Badge>
             <Badge
               variant="secondary"
@@ -203,6 +215,10 @@ export default function KnowledgeDocumentsTab({
               onClick={() => onUpdateStatus(document.id, "enabled")}
             >
               恢复启用
+            </Button>
+          ) : document.kind === "reference_novel" ? (
+            <Button asChild size="sm" variant="outline" className="rounded-full">
+              <Link to={`/book-analysis?documentId=${document.id}`}>去拆书分析</Link>
             </Button>
           ) : (
             <>
@@ -349,6 +365,39 @@ export default function KnowledgeDocumentsTab({
           description="添加可用于检索、拆书和创作参考的文本资料。"
         >
           <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => onUploadKindChange("user_upload")}
+                className={[
+                  "rounded-md border p-3 text-left transition-colors",
+                  uploadKind === "user_upload"
+                    ? "border-primary bg-primary/5"
+                    : "border-border hover:bg-muted/30",
+                ].join(" ")}
+              >
+                <div className="text-sm font-medium text-foreground">创作资料</div>
+                <div className="mt-1 text-xs leading-5 text-muted-foreground">
+                  设定笔记、考据资料等，可供规划与正文写作检索引用。
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => onUploadKindChange("reference_novel")}
+                className={[
+                  "rounded-md border p-3 text-left transition-colors",
+                  uploadKind === "reference_novel"
+                    ? "border-primary bg-primary/5"
+                    : "border-border hover:bg-muted/30",
+                ].join(" ")}
+              >
+                <div className="text-sm font-medium text-foreground">参考书（拆书隔离）</div>
+                <div className="mt-1 text-xs leading-5 text-muted-foreground">
+                  整本小说或长篇样本，仅用于拆书与提炼技法，不进入原创写作检索。
+                </div>
+              </button>
+            </div>
+
             <Input
               value={uploadTitle}
               onChange={(event) => onUploadTitleChange(event.target.value)}

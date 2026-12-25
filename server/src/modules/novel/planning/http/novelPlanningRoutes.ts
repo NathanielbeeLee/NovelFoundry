@@ -17,6 +17,8 @@ interface RegisterNovelPlanningRoutesInput {
     | "getChapterPlan"
     | "replanNovel"
     | "getPayoffLedger"
+    | "retirePayoffLedgerItem"
+    | "restorePayoffLedgerItem"
   >;
   idParamsSchema: z.ZodType<{ id: string }>;
   chapterParamsSchema: z.ZodType<{ id: string; chapterId: string }>;
@@ -37,6 +39,14 @@ export function registerNovelPlanningRoutes(input: RegisterNovelPlanningRoutesIn
   } = input;
   const payoffLedgerQuerySchema = z.object({
     chapterOrder: z.coerce.number().int().positive().optional(),
+  });
+  const retirePayoffBodySchema = z.object({
+    ledgerKey: z.string().trim().min(1).max(200),
+    reason: z.string().trim().max(300).optional(),
+  });
+  const restorePayoffBodySchema = z.object({
+    ledgerKey: z.string().trim().min(1).max(200),
+    restoreStatus: z.enum(["setup", "hinted", "pending_payoff"]).optional(),
   });
 
   router.get("/:id/state", validate({ params: idParamsSchema }), async (req, res, next) => {
@@ -79,6 +89,44 @@ export function registerNovelPlanningRoutes(input: RegisterNovelPlanningRoutesIn
           success: true,
           data,
           message: "Payoff ledger loaded.",
+        } satisfies ApiResponse<typeof data>);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    "/:id/payoff-ledger/retire",
+    validate({ params: idParamsSchema, body: retirePayoffBodySchema }),
+    async (req, res, next) => {
+      try {
+        const { id } = idParamsSchema.parse(req.params);
+        const body = retirePayoffBodySchema.parse(req.body);
+        const data = await novelService.retirePayoffLedgerItem(id, body.ledgerKey, body.reason);
+        res.status(200).json({
+          success: true,
+          data,
+          message: "Payoff ledger item retired.",
+        } satisfies ApiResponse<typeof data>);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    "/:id/payoff-ledger/restore",
+    validate({ params: idParamsSchema, body: restorePayoffBodySchema }),
+    async (req, res, next) => {
+      try {
+        const { id } = idParamsSchema.parse(req.params);
+        const body = restorePayoffBodySchema.parse(req.body);
+        const data = await novelService.restorePayoffLedgerItem(id, body.ledgerKey, body.restoreStatus);
+        res.status(200).json({
+          success: true,
+          data,
+          message: "Payoff ledger item restored.",
         } satisfies ApiResponse<typeof data>);
       } catch (error) {
         next(error);

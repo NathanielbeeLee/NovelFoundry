@@ -363,32 +363,49 @@ export async function retirePayoffLedgerItemByUser(input: {
   reason?: string;
   db?: typeof defaultPrisma;
 }): Promise<boolean> {
-  const db = input.db ?? defaultPrisma;
-  const row = await db.payoffLedgerItem.findUnique({
-    where: { novelId_ledgerKey: { novelId: input.novelId, ledgerKey: input.ledgerKey } },
-  });
-  if (!row) return false;
-  const { publicEvidence } = splitPayoffEvidenceAndHostMetadata(row.evidenceJson);
-  const retirementReason = input.reason?.trim() || "作者明确弃线归档，不再要求后续章节回收。";
-  const nextEvidenceJson = mergePayoffEvidenceWithHostMetadata({
-    nextPublicEvidence: publicEvidence,
-    previousRawEvidenceJson: row.evidenceJson,
-    setUserRetirement: {
-      __hostMeta: "user_retirement",
-      retiredAt: new Date().toISOString(),
-      reason: retirementReason,
-    },
-  });
-  await db.payoffLedgerItem.update({
-    where: { id: row.id },
-    data: {
-      currentStatus: "failed",
-      statusReason: retirementReason,
-      evidenceJson: nextEvidenceJson,
-      updatedAt: new Date(),
-    },
-  });
-  return true;
+  const execute = async (db: Pick<typeof defaultPrisma, "payoffLedgerItem"> & Partial<Pick<typeof defaultPrisma, "openConflict">>) => {
+    const row = await db.payoffLedgerItem.findUnique({
+      where: { novelId_ledgerKey: { novelId: input.novelId, ledgerKey: input.ledgerKey } },
+    });
+    if (!row) return false;
+    const { publicEvidence } = splitPayoffEvidenceAndHostMetadata(row.evidenceJson);
+    const retirementReason = input.reason?.trim() || "作者明确弃线归档，不再要求后续章节回收。";
+    const nextEvidenceJson = mergePayoffEvidenceWithHostMetadata({
+      nextPublicEvidence: publicEvidence,
+      previousRawEvidenceJson: row.evidenceJson,
+      setUserRetirement: {
+        __hostMeta: "user_retirement",
+        retiredAt: new Date().toISOString(),
+        reason: retirementReason,
+      },
+    });
+    await db.payoffLedgerItem.update({
+      where: { id: row.id },
+      data: {
+        currentStatus: "failed",
+        statusReason: retirementReason,
+        evidenceJson: nextEvidenceJson,
+        updatedAt: new Date(),
+      },
+    });
+    if (typeof db.openConflict?.updateMany === "function") {
+      await db.openConflict.updateMany({
+        where: {
+          novelId: input.novelId,
+          sourceType: "payoff_ledger",
+          status: "open",
+          conflictKey: { startsWith: `payoff:${input.ledgerKey}:` },
+        },
+        data: { status: "resolved" },
+      });
+    }
+    return true;
+  };
+
+  if (input.db) {
+    return execute(input.db);
+  }
+  return defaultPrisma.$transaction((tx) => execute(tx));
 }
 
 export async function restoreUserRetiredPayoffLedgerItem(input: {
@@ -397,25 +414,31 @@ export async function restoreUserRetiredPayoffLedgerItem(input: {
   restoreStatus?: "setup" | "hinted" | "pending_payoff";
   db?: typeof defaultPrisma;
 }): Promise<boolean> {
-  const db = input.db ?? defaultPrisma;
-  const row = await db.payoffLedgerItem.findUnique({
-    where: { novelId_ledgerKey: { novelId: input.novelId, ledgerKey: input.ledgerKey } },
-  });
-  if (!row) return false;
-  const { publicEvidence } = splitPayoffEvidenceAndHostMetadata(row.evidenceJson);
-  const nextEvidenceJson = mergePayoffEvidenceWithHostMetadata({
-    nextPublicEvidence: publicEvidence,
-    previousRawEvidenceJson: row.evidenceJson,
-    setUserRetirement: null,
-  });
-  await db.payoffLedgerItem.update({
-    where: { id: row.id },
-    data: {
-      currentStatus: input.restoreStatus ?? "pending_payoff",
-      statusReason: "作者显式恢复跟踪。",
-      evidenceJson: nextEvidenceJson,
-      updatedAt: new Date(),
-    },
-  });
-  return true;
+  const execute = async (db: Pick<typeof defaultPrisma, "payoffLedgerItem">) => {
+    const row = await db.payoffLedgerItem.findUnique({
+      where: { novelId_ledgerKey: { novelId: input.novelId, ledgerKey: input.ledgerKey } },
+    });
+    if (!row) return false;
+    const { publicEvidence } = splitPayoffEvidenceAndHostMetadata(row.evidenceJson);
+    const nextEvidenceJson = mergePayoffEvidenceWithHostMetadata({
+      nextPublicEvidence: publicEvidence,
+      previousRawEvidenceJson: row.evidenceJson,
+      setUserRetirement: null,
+    });
+    await db.payoffLedgerItem.update({
+      where: { id: row.id },
+      data: {
+        currentStatus: input.restoreStatus ?? "pending_payoff",
+        statusReason: "作者显式恢复跟踪。",
+        evidenceJson: nextEvidenceJson,
+        updatedAt: new Date(),
+      },
+    });
+    return true;
+  };
+
+  if (input.db) {
+    return execute(input.db);
+  }
+  return defaultPrisma.$transaction((tx) => execute(tx));
 }
