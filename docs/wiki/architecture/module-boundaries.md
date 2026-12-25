@@ -122,7 +122,9 @@ does not prove that the initial dependency closure is smaller.
 | Novel CRUD | `services/novel/coreCrud/` | `novelCoreCrudService.ts` |
 | World structure, workspace, visualization | `services/world/{structure,workspace,visualization}/` | existing world service facades |
 | Novel world instance and theme generation | `services/novel/worldContext/{domain,infrastructure,application}/` | `NovelWorldInstanceService.ts` |
-| Volume workspace, schemas, and comparison | `services/novel/volume/{workspace,changeDetection,pageContract,schemas}/` and `volume{Strategy,ChapterExecution}Generation.ts` | existing volume service facades, `volumeGenerationOrchestrator.ts`, and `volumeGenerationSchemas.ts` |
+| Volume workspace, schemas, and comparison | `services/novel/volume/{workspace,changeDetection,pageContract,schemas,carryover}/` and `volume{Strategy,ChapterExecution}Generation.ts` | existing volume service facades, `volumeGenerationOrchestrator.ts`, and `volumeGenerationSchemas.ts` |
+| Long-range payoff closure & context guards | `services/payoff/domain/{payoffHostMetadata,payoffReconcileWindow}.ts` and `services/novel/production/domain/{payoffDirectiveAuthorization,payoffAnchorLoader,contextRelevanceRanking}.ts` | `PayoffLedgerSyncService.ts`, `GenerationContextAssembler.ts`, `ContextAssemblyService.ts` |
+| Reference isolation, tree book-analysis & craft blueprint | `services/knowledge/domain/originalGenerationAccessPolicy.ts`, `services/bookAnalysis/{tree,preflight}/`, and `modules/novel/creation-studio/reference-start/domain/referenceCraftGuard.ts` | `KnowledgeService.ts`, `BookAnalysisService.ts`, `reference-start/index.ts` |
 | Story and chapter planning | `services/planner/{book,chapter,query,replan}/` | `PlannerService.ts` |
 | Cast, dynamics, library synchronization | owned `cast/`, `mutations/`, and `librarySync/` folders | existing character service facades |
 | Style profiles and extraction scheduling | `services/styleEngine/{profiles,extractionTasks}/` | existing style service facades |

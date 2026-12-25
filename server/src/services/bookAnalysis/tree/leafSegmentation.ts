@@ -5,6 +5,7 @@ import {
   CHUNK_OVERLAP_CHARS,
   MIN_CHAPTER_DETECTION_COUNT,
   MIN_SEGMENT_BODY_LENGTH,
+  TARGET_SEGMENT_CHARS,
 } from "../shared/bookAnalysis.constants";
 
 export const BOOK_ANALYSIS_TREE_SEGMENT_VERSION = 3;
@@ -298,9 +299,10 @@ function splitSingleOversizedBlock(input: {
     }];
   }
 
+  const targetPartChars = Math.min(TARGET_SEGMENT_CHARS, input.maxLeafChars);
   const safeOverlap = Math.min(
     Math.max(0, Math.floor(input.overlapChars)),
-    Math.max(0, Math.floor(input.maxLeafChars * 0.15)),
+    Math.max(0, Math.floor(targetPartChars * 0.15)),
   );
   const rawParts: Array<{
     coreContent: string;
@@ -315,7 +317,7 @@ function splitSingleOversizedBlock(input: {
     const overlapPrefix = hasPrefixOverlap
       ? normalized.slice(Math.max(0, cursor - safeOverlap), cursor)
       : "";
-    const coreBudget = Math.max(1, input.maxLeafChars - overlapPrefix.length);
+    const coreBudget = Math.max(1, targetPartChars - overlapPrefix.length);
     const nextCursor = findSafeSplitPoint(normalized, cursor, coreBudget);
     const coreContent = normalized.slice(cursor, nextCursor);
     if (coreContent.trim()) {

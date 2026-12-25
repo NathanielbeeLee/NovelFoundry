@@ -190,13 +190,14 @@ export class BookAnalysisPreflightService {
       },
     });
 
+    const normalizedContent = version.content.replace(/\r\n?/g, "\n");
     let chapters: DetectedChapterBoundary[];
     let chapterDetectionMode: "cached" | "rule" | "none";
     if (cachedRows.length > 0) {
       chapters = cachedRows;
       chapterDetectionMode = "cached";
     } else {
-      const ruleChapters = detectChaptersRuleOnly(version.content);
+      const ruleChapters = detectChaptersRuleOnly(normalizedContent);
       if (ruleChapters.length > 0) {
         chapters = ruleChapters;
         chapterDetectionMode = "rule";
@@ -206,14 +207,14 @@ export class BookAnalysisPreflightService {
       }
     }
 
-    const totalChars = version.content.length;
+    const totalChars = normalizedContent.length;
     const provider: LLMProvider = input.provider ?? "deepseek";
     const openingEndChapterIndex = chapters.length > 0
       ? Math.min(OPENING_CHAPTER_WINDOW_COUNT - 1, chapters.length - 1)
       : null;
     const openingContent = openingEndChapterIndex !== null
-      ? version.content.slice(chapters[0].startOffset, chapters[openingEndChapterIndex].endOffset)
-      : version.content.slice(0, OPENING_CHAPTER_WINDOW_COUNT * ESTIMATED_CHARS_PER_CHAPTER);
+      ? normalizedContent.slice(chapters[0].startOffset, chapters[openingEndChapterIndex].endOffset)
+      : normalizedContent.slice(0, OPENING_CHAPTER_WINDOW_COUNT * ESTIMATED_CHARS_PER_CHAPTER);
     const openingSourceRange = openingEndChapterIndex !== null
       ? { startChapterIndex: 0, endChapterIndex: openingEndChapterIndex }
       : null;
@@ -234,7 +235,7 @@ export class BookAnalysisPreflightService {
       sectionCount: CORE_SECTION_KEYS.length,
     });
     const standardEstimate = estimateBookAnalysisScopeCost({
-      content: version.content,
+      content: normalizedContent,
       provider,
       model: input.model,
       maxTokens: input.maxTokens,
@@ -243,7 +244,7 @@ export class BookAnalysisPreflightService {
       sectionCount: CORE_SECTION_KEYS.length,
     });
     const completeEstimate = estimateBookAnalysisScopeCost({
-      content: version.content,
+      content: normalizedContent,
       provider,
       model: input.model,
       maxTokens: input.maxTokens,
@@ -282,7 +283,7 @@ export class BookAnalysisPreflightService {
       },
     ];
 
-    let selectedContent = version.content;
+    let selectedContent = normalizedContent;
     let selectedStartChapter: number | null = null;
     let selectedEndChapter: number | null = null;
     if (input.sourceRange) {
@@ -291,7 +292,7 @@ export class BookAnalysisPreflightService {
       if (!startRow || !endRow || endRow.endOffset <= startRow.startOffset) {
         throw new AppError("Selected chapter range is not available for preflight.", 400);
       }
-      selectedContent = version.content.slice(startRow.startOffset, endRow.endOffset);
+      selectedContent = normalizedContent.slice(startRow.startOffset, endRow.endOffset);
       selectedStartChapter = startRow.chapterIndex;
       selectedEndChapter = endRow.chapterIndex;
     }

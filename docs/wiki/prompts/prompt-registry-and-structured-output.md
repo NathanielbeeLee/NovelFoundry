@@ -270,3 +270,18 @@ or route registration. Only explicit author adoptions from fresh sources enter
 the protected `research_anchors` context block; they remain external research
 references rather than canonical story facts. See the
 [research adoption workflow](../workflows/knowledge-research-adoption.md).
+
+## Million-word book-analysis rollup and craft blueprint honesty
+
+`bookAnalysis.source.rollup@v1` compresses ordered child source notes (leaf
+notes or lower-depth rollups) into strictly smaller higher-level interval notes
+for long manuscripts without inventing facts outside the child notes. Each
+rollup node is cached independently in `BookAnalysisSourceCache` and respects
+strict token-budget reservation.
+
+`creation.reference.abstract@v1` may emit an abstract `craftBlueprint` alongside
+transferable mechanisms. Whenever the analyzed reference chapter range does not
+cover absolute chapters 1–30, host normalization (`normalizeReferenceCraftBlueprint`)
+forces opening-window fields (`hookPattern`, `firstRewardByChapter`,
+`chapter10RewardCount`, `chapter30MajorReversalCount`) to `"unknown"` so
+mid-book analyses never fabricate golden-opening metrics.

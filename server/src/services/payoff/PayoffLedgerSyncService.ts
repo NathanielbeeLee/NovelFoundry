@@ -349,8 +349,8 @@ export class PayoffLedgerSyncService {
         promptInput,
         chapterOrder,
         latestSnapshotId,
-        windowedLedgerKeys,
-        retiredLedgerKeys,
+        windowedLedgerKeys = new Set<string>(),
+        retiredLedgerKeys = new Set<string>(),
       } = await this.buildSyncPromptInput(novelId, effectiveOptions, existingRows);
       activeWindowedLedgerKeys = windowedLedgerKeys;
       const upstreamDependencies = hasSourceGuard && options.sourceChapterId

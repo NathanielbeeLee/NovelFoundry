@@ -263,7 +263,7 @@ test("T3b & T3c: chapterWriter default ending guidance allows final-chapter clos
   assert.deepEqual(stepModule?.promptAssets, [{ id: chapterWriterPrompt.id, version: chapterWriterPrompt.version }]);
 });
 
-test("T1: BookAnalysisCacheService skips cache upsert when any segment degrades due to LLM failure", async () => {
+test("T1: BookAnalysisCacheService rejects LLM leaf failure and skips cache upsert instead of caching degraded fallback", async () => {
   const originalFindUnique = prisma.bookAnalysisSourceCache.findUnique;
   const originalUpsert = prisma.bookAnalysisSourceCache.upsert;
   const promptRunner = require("../dist/prompting/core/promptRunner.js");
@@ -281,14 +281,15 @@ test("T1: BookAnalysisCacheService skips cache upsert when any segment degrades 
 
   try {
     const cacheService = new BookAnalysisSourceCacheService();
-    const res = await cacheService.getOrBuildSourceNotes({
-      documentVersionId: "ver-1",
-      content: "这是一段用于测试拆书降级缓存保护的正文内容。".repeat(20),
-      provider: "deepseek",
-      model: "deepseek-chat",
-    });
-    assert.equal(res.cacheHit, false);
-    assert.equal(res.notes.length, 1);
+    await assert.rejects(
+      () => cacheService.getOrBuildSourceNotes({
+        documentVersionId: "ver-1",
+        content: "这是一段用于测试拆书降级缓存保护的正文内容。".repeat(20),
+        provider: "deepseek",
+        model: "deepseek-chat",
+      }),
+      /transient provider 503/,
+    );
     assert.equal(upsertCount, 0);
   } finally {
     prisma.bookAnalysisSourceCache.findUnique = originalFindUnique;

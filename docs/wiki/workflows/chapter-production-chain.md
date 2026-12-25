@@ -116,6 +116,7 @@ Reading story state before a target chapter (`CanonicalStateService.getSnapshot`
 - **Tombstone non-resurrection**: explicit clear/unknown markers (`__clear__`, `__unknown__`, `rawStateJson` directives, `cleared`/`invalidated`/`revoked`/`removed`/`resolved`/`transferred` information statuses, and `paid_off`/`resolved`/`failed`/`cleared` foreshadow statuses) permanently supersede earlier rows at or before that chapter so cleared ownership, resolved conflicts, or paid-off foreshadowing never resurrect from earlier snapshots. Public disclosure (`revealed`/`public` on reader scope) promotes a character-only secret out of hidden-only status.
 - **Pending-review non-overwrite**: `pending_review` information, foreshadowing, and character-state entries remain advisory and never overwrite confirmed folded facts.
 - **Temporal resource & extraction scoping**: `CharacterResourceLedgerService.listResources` and `buildContext` exclude items introduced after the boundary and reconstruct pre-boundary holder/status/summary from `CharacterResourceEvent` rows `<= upperBound` when an item was modified in a later chapter. `ChapterArtifactDeltaService` feeds folded state, temporally projected resources, temporally projected payoffs, and historical character rosters into `novel.chapter.artifact_delta.extract`; `chapterPlanGenerator` bounds `plotBeats` to `<= chapter.order` and isolates spoiler-laden legacy outlines when planning historical chapters while keeping prior local quality debt visible without blocking continuation.
+- **Long-range payoff execution & closure loop**: overdue payoffs remain local advance obligations (`advance_payoff`) rather than triggering global `stop_for_replan`; `ContextAssemblyService` deduplicates overlapping `overdue`/`urgent`/`pending` directives by `ledgerKey` and passes full `hiddenKnowledge`. Structured `payoffPlans` (`seed`, `touch`, `pressure`, `partial_reveal`, `payoff`) flow through volume/chapter plans, `buildChapterExecutionContractHash`, host-verified reveal authorization (`payoffDirectiveAuthorization.ts`), and Stage 1 extraction (prioritizing authorized `ledgerKey`s within the 20-item cap). Stage 2 reconcile loads folded foreshadowing with `HistoryBoundaryPolicy` continuous-advance overlay (`payoffReconcileWindow.ts`), protects ambiguous same-scope title collisions, preserves UTF-16 `setup_anchor` and `user_retirement` host metadata stripped before public evidence projection, and feeds relevance-ranked distant facts and grounded setup excerpts into drafting while keeping single-POV hidden threads opaque (`[P01]` handles without leaking secret prose).
 
 Chapter artifact extraction uses the registered prompt's output policy rather
 than a separate service-level token override. The current asset allows 8000
@@ -254,13 +255,27 @@ overwrite a saved chapter with blank text.
   compresses eligible `res.json` responses (`>= 1024` bytes when the client
   accepts `gzip`) with `node:zlib` while strictly bypassing `text/event-stream`,
   `no-transform`, and non-JSON streams.
-- **Book-analysis resume, fencing, and budget reservation**:
+- **Book-analysis bounded tree, strict scope, and persistent budget**:
   `bookAnalysis.generation.ts` skips already-`succeeded` non-frozen sections on
   resume, reuses succeeded `overview` context, enforces an overall run deadline
-  (`AnalysisTimeoutError`), fences section and final status writes against
-  `cancelled`/`archived`/`cancelRequestedAt` (`isAnalysisStillRunning`), and
-  reserves estimated tokens before concurrent section generation
-  (`reserveBeforeSection` / `releaseReservation` / `onSectionFinished`).
+  (`AnalysisTimeoutError`), and fences section and final status writes against
+  `cancelled`/`archived`/`cancelRequestedAt` (`isAnalysisStillRunning`).
+  `sourceScope.ts` fails closed on invalid chapter-range offsets (inside the
+  heartbeat failure handler so tasks never hang in `running`) and is inherited
+  by character extraction, appearance scanning, and preview optimization.
+  `BookAnalysisBudgetGuard` enforces strict all-or-nothing atomic token
+  reservation across all paid calls (leaves, recursive rollups, sections,
+  character/appearance runs, and optimize previews), retains a conservative
+  charge when a provider omits usage, and `retryAnalysis` preserves cumulative
+  `usedTokens`. Degraded leaf notes are never cached and empty section Markdown
+  fails the section instead of marking it `succeeded`. Source notes use
+  unbounded-count, token-bounded leaf segmentation (`<= min(14,000 chars, model
+  input budget)` with overlap), a single token-bounded recursive rollup
+  (`bookAnalysis.source.rollup@v1`) with strict per-round shrinkage, per-node
+  `BookAnalysisSourceCache` persistence (`v3/leaf/...`, `v3/rollup/...`) for
+  zero-duplicate resume, preserved fine-grained absolute Ch. 1–30 opening views,
+  dimension-selected leaf evidence, and a zero-LLM preflight endpoint
+  (`POST /api/book-analysis/preflight`).
 
 ### Local draft recovery
 

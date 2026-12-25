@@ -20,7 +20,7 @@ export function buildBookAnalysisSourceScope(analysis: {
   sourceEndOffset?: number | null;
   sourceScopeLabel?: string | null;
 }): BookAnalysisSourceScope {
-  const fullContent = analysis.documentVersion.content;
+  const fullContent = analysis.documentVersion.content.replace(/\r\n?/g, "\n");
   const startChapterIndex = analysis.sourceStartChapterIndex ?? null;
   const endChapterIndex = analysis.sourceEndChapterIndex ?? null;
   const startOffset = analysis.sourceStartOffset ?? null;

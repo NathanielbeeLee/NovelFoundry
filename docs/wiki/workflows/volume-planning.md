@@ -139,3 +139,14 @@ over stale derived execution artifacts:
   generation with HTTP `409` (`PAGE_CONTRACT_STALE`) until both `taskSheet` and
   `sceneCards` are freshly regenerated (`ChapterExecutionContractService` /
   `ChapterPlanJITService`) or manually refreshed and synced.
+
+## Cross-volume carryover and chapter payoff plans
+
+`VolumeCarryoverService` projects prior-volume open/overdue foreshadowing and
+folded canonical state strictly before the target volume's persisted
+`chapterId -> order` temporal boundary and injects them into `beat_sheet`,
+`chapter_list`, `chapter_detail`, and `rebalance` planning prompts. Chapter
+planning contracts carry structured `payoffPlans` (`seed`, `touch`, `pressure`,
+`partial_reveal`, `payoff`) that participate in `buildChapterExecutionContractHash`
+so stale pre-existing plans without payoff directives trigger one-time due-payoff
+re-evaluation without rewriting healthy plans.
