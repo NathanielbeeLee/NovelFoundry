@@ -82,8 +82,9 @@ function writeCreativeHubFrame(res: Response, frame: CreativeHubStreamFrame): vo
 
 function initCreativeHubSSE(res: Response): () => void {
   res.setHeader("Content-Type", "text/event-stream");
-  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
   res.flushHeaders?.();
   const heartbeat = setInterval(() => {
     writeCreativeHubFrame(res, { event: "metadata", data: { ping: true } });
@@ -266,6 +267,7 @@ router.post("/threads/:threadId/runs/stream", validate({
     const seedMessages = await buildSeedMessages(threadId, parentCheckpointId, body.messages);
 
     const disposeHeartbeat = initCreativeHubSSE(res);
+    let sawTerminalFrame = false;
     res.once("close", disposeHeartbeat);
 
     try {
@@ -284,14 +286,22 @@ router.post("/threads/:threadId/runs/stream", validate({
         writeCreativeHubFrame(res, frame);
       });
       writeCreativeHubFrame(res, createCreativeHubTerminalFrame(threadId, result));
+      sawTerminalFrame = true;
     } catch (error) {
       writeCreativeHubFrame(res, {
         event: "creative_hub/error",
         data: { message: error instanceof Error ? error.message : "创作中枢运行失败。" },
       });
+      sawTerminalFrame = true;
     } finally {
       disposeHeartbeat();
       res.off("close", disposeHeartbeat);
+      if (!sawTerminalFrame && !res.writableEnded && !res.destroyed) {
+        writeCreativeHubFrame(res, {
+          event: "creative_hub/error",
+          data: { message: "创作中枢流式输出意外中断，请重试。" },
+        });
+      }
       if (!res.writableEnded && !res.destroyed) {
         res.end();
       }

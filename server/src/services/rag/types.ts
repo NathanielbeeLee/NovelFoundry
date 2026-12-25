@@ -84,6 +84,7 @@ export interface RagSearchOptions {
   novelId?: string;
   worldId?: string;
   ownerTypes?: RagOwnerType[];
+  excludeChapterIds?: string[];
   knowledgeDocumentIds?: string[];
   facets?: import("./chunkFacets").RagChunkFacets;
   vectorCandidates?: number;

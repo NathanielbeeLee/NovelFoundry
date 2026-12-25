@@ -259,24 +259,63 @@ export function createAnthropicLLM(options: AnthropicLLMOptions): {
         let buffer = "";
         let inputTokens = 0;
         let outputTokens = 0;
+        let cacheReadTokens = 0;
+        let cacheCreationTokens = 0;
         let stopped = false;
         const chunkFromEvent = (raw: unknown): AIMessageChunk | null => {
           if (!raw || typeof raw !== "object") return null;
-          const event = raw as { type?: string; message?: { usage?: { input_tokens?: number; output_tokens?: number } }; usage?: { input_tokens?: number; output_tokens?: number }; delta?: { stop_reason?: string; thinking?: string }; error?: { message?: string } };
+          const event = raw as {
+            type?: string;
+            message?: {
+              usage?: {
+                input_tokens?: number;
+                output_tokens?: number;
+                cache_read_input_tokens?: number;
+                cache_creation_input_tokens?: number;
+              };
+            };
+            usage?: {
+              input_tokens?: number;
+              output_tokens?: number;
+              cache_read_input_tokens?: number;
+              cache_creation_input_tokens?: number;
+            };
+            delta?: { stop_reason?: string; thinking?: string };
+            error?: { message?: string };
+          };
           if (event.type === "error") throw new Error(event.error?.message ?? "Anthropic stream failed.");
           if (event.type === "message_stop") stopped = true;
           const usage = event.usage ?? event.message?.usage;
           inputTokens = usage?.input_tokens ?? inputTokens;
           outputTokens = usage?.output_tokens ?? outputTokens;
+          cacheReadTokens = usage?.cache_read_input_tokens ?? cacheReadTokens;
+          cacheCreationTokens = usage?.cache_creation_input_tokens ?? cacheCreationTokens;
           const text = extractDeltaText(raw);
           const reasoning = event.delta?.thinking;
           const stopReason = event.delta?.stop_reason;
           if (!text && !reasoning && !stopReason && !usage) return null;
+          const hasCacheDetails = cacheReadTokens > 0 || cacheCreationTokens > 0;
           return new AIMessageChunk({
             content: text,
             ...(reasoning ? { additional_kwargs: { reasoning_content: reasoning } } : {}),
             ...(stopReason ? { response_metadata: { stop_reason: stopReason } } : {}),
-            ...(usage ? { usage_metadata: { input_tokens: inputTokens, output_tokens: outputTokens, total_tokens: inputTokens + outputTokens } } : {}),
+            ...(usage
+              ? {
+                usage_metadata: {
+                  input_tokens: inputTokens,
+                  output_tokens: outputTokens,
+                  total_tokens: inputTokens + outputTokens,
+                  ...(hasCacheDetails
+                    ? {
+                      input_token_details: {
+                        ...(cacheReadTokens > 0 ? { cache_read: cacheReadTokens } : {}),
+                        ...(cacheCreationTokens > 0 ? { cache_creation: cacheCreationTokens } : {}),
+                      },
+                    }
+                    : {}),
+                },
+              }
+              : {}),
           });
         };
         try {

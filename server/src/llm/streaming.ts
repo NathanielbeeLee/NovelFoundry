@@ -63,8 +63,9 @@ function normalizeChunkContent(content: BaseMessageChunk["content"]): string {
 
 export function initSSE(res: Response): () => void {
   res.setHeader("Content-Type", "text/event-stream");
-  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
   res.flushHeaders?.();
 
   const heartbeat = setInterval(() => {
@@ -85,6 +86,7 @@ export async function streamToSSE(
   let disposeHeartbeat = () => {};
   let fullContent = "";
   let disconnected = false;
+  let sawTerminalFrame = false;
   const controller = new AbortController();
   const iterator = stream[Symbol.asyncIterator]();
   let rejectDisconnected!: (reason: Error) => void;
@@ -142,6 +144,7 @@ export async function streamToSSE(
       fullContent = donePayload.fullContent;
     }
     writeSSEFrame(res, { type: "done", fullContent });
+    sawTerminalFrame = true;
   } catch (error) {
     if (!disconnected) {
       const structuredData = error instanceof AppError
@@ -156,10 +159,18 @@ export async function streamToSSE(
         error: formatProviderErrorMessage(error, "流式输出失败。"),
         ...(structuredData ? { code: structuredData.code, data: structuredData } : {}),
       });
+      sawTerminalFrame = true;
     }
   } finally {
     res.removeListener("close", onClose);
     disposeHeartbeat();
+    if (!sawTerminalFrame && !disconnected && !res.writableEnded && !res.destroyed) {
+      writeSSEFrame(res, {
+        type: "error",
+        error: "流式连接在结束前意外中断，请重试。",
+      });
+      sawTerminalFrame = true;
+    }
     if (!res.writableEnded) {
       res.end();
     }

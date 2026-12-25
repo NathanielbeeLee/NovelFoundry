@@ -8,6 +8,7 @@ import morgan from "morgan";
 import type { ApiResponse } from "@novelfoundry/shared/types/api";
 import { ensureRuntimeDatabaseReady } from "./db/runtimeMigrations";
 import { errorHandler } from "./middleware/errorHandler";
+import { nonBufferingJsonCompression } from "./middleware/responseCompression";
 import { loadProviderApiKeys } from "./llm/factory";
 import agentCatalogRouter from "./routes/agentCatalog";
 import agentRunsRouter from "./routes/agentRuns";
@@ -121,6 +122,7 @@ export function createApp() {
     return `${method} ${url} ${status} ${responseTime} ms - ${contentLength}${errorSuffix}`;
   }));
   app.use(express.json({ limit: jsonBodyLimit }));
+  app.use(nonBufferingJsonCompression);
 
   app.use("/api/health", healthRouter);
   app.use("/api/agent-catalog", agentCatalogRouter);

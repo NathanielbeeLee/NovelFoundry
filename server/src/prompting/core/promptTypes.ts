@@ -8,6 +8,8 @@ import type { PromptSlotDef, ResolvedSlots } from "../slots/slotTypes";
 export type PromptMode = "structured" | "text";
 export type PromptLanguage = "zh" | "en";
 
+export type PromptContextCacheTier = "stable_prefix" | "chapter_dynamic";
+
 export interface PromptContextBlock {
   id: string;
   group: string;
@@ -18,6 +20,7 @@ export interface PromptContextBlock {
   conflictGroup?: string;
   freshness?: number;
   allowSummary?: boolean;
+  cacheTier?: PromptContextCacheTier;
 }
 
 export interface ContextPolicy {

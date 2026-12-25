@@ -581,9 +581,18 @@ export class HybridRetrievalService {
           ...baseKeywordRows,
           ...knowledgeKeywordRows,
         ], tenantId, buildChunkFilterOptions());
+        const excludedChapterIdSet = Array.isArray(options.excludeChapterIds) && options.excludeChapterIds.length > 0
+          ? new Set(options.excludeChapterIds.map((id) => id.trim()).filter(Boolean))
+          : null;
+        const dedupedRows = excludedChapterIdSet
+          ? currentRows.filter((row) => !(
+            (row.ownerType === "chapter" || row.ownerType === "chapter_summary")
+            && excludedChapterIdSet.has(row.ownerId)
+          ))
+          : currentRows;
         const fusedRows = this.fuseRrf(
-          currentRows.filter((row) => row.source === "vector"),
-          currentRows.filter((row) => row.source === "keyword"),
+          dedupedRows.filter((row) => row.source === "vector"),
+          dedupedRows.filter((row) => row.source === "keyword"),
           fusionTopK,
         );
         tracer.record("fusion", {

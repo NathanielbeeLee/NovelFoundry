@@ -219,7 +219,7 @@ export class GenerationContextAssembler {
         },
         orderBy: { order: "desc" },
         take: 1,
-        select: { order: true, title: true, content: true },
+        select: { id: true, order: true, title: true, content: true },
       }),
       prisma.creativeDecision.findMany({
         where: {
@@ -590,12 +590,16 @@ export class GenerationContextAssembler {
       structuredOutline: novel.structuredOutline ?? null,
     });
     let ragText = "";
+    const recentChapterIds = recentChapters
+      .map((item) => item.id)
+      .filter((id): id is string => typeof id === "string" && id.trim().length > 0);
     try {
       ragText = await ragServices.hybridRetrievalService.buildContextBlock(ragQuery, {
         novelId,
         purpose: "chapter_writing",
         currentChapterOrder: chapter.order,
         maxChapterOrder: Math.max(0, chapter.order - 1),
+        excludeChapterIds: recentChapterIds,
         strictKnowledgeBindings: true,
       });
     } catch {

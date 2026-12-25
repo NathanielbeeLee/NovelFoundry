@@ -8,6 +8,9 @@ export interface LlmTokenUsageSnapshot {
   promptTokens: number;
   completionTokens: number;
   reasoningTokens?: number;
+  cachedPromptTokens?: number;
+  cacheCreationTokens?: number;
+  firstContentLatencyMs?: number;
   totalTokens: number;
 }
 
@@ -68,11 +71,17 @@ function normalizeSnapshot(input: {
   promptTokens?: unknown;
   completionTokens?: unknown;
   reasoningTokens?: unknown;
+  cachedPromptTokens?: unknown;
+  cacheCreationTokens?: unknown;
+  firstContentLatencyMs?: unknown;
   totalTokens?: unknown;
 }): LlmTokenUsageSnapshot | null {
   const promptTokens = toPositiveInteger(input.promptTokens) ?? 0;
   const completionTokens = toPositiveInteger(input.completionTokens) ?? 0;
   const reasoningTokens = toPositiveInteger(input.reasoningTokens);
+  const cachedPromptTokens = toPositiveInteger(input.cachedPromptTokens);
+  const cacheCreationTokens = toPositiveInteger(input.cacheCreationTokens);
+  const firstContentLatencyMs = toPositiveInteger(input.firstContentLatencyMs);
   const totalTokens = toPositiveInteger(input.totalTokens)
     ?? Math.max(promptTokens + completionTokens, 0);
   if (promptTokens <= 0 && completionTokens <= 0 && totalTokens <= 0) {
@@ -82,6 +91,9 @@ function normalizeSnapshot(input: {
     promptTokens,
     completionTokens,
     ...(reasoningTokens !== null ? { reasoningTokens } : {}),
+    ...(cachedPromptTokens !== null ? { cachedPromptTokens } : {}),
+    ...(cacheCreationTokens !== null ? { cacheCreationTokens } : {}),
+    ...(firstContentLatencyMs !== null ? { firstContentLatencyMs } : {}),
     totalTokens: Math.max(totalTokens, promptTokens + completionTokens),
   };
 }
@@ -101,6 +113,14 @@ function extractUsageObject(value: unknown): LlmTokenUsageSnapshot | null {
     output_tokens?: unknown;
     inputTokens?: unknown;
     outputTokens?: unknown;
+    prompt_cache_hit_tokens?: unknown;
+    cache_read_input_tokens?: unknown;
+    cache_creation_input_tokens?: unknown;
+    cached_tokens?: unknown;
+    prompt_tokens_details?: { cached_tokens?: unknown } | null;
+    input_tokens_details?: { cached_tokens?: unknown; cache_read?: unknown; cache_creation?: unknown } | null;
+    input_token_details?: { cache_read?: unknown; cache_creation?: unknown; cached_tokens?: unknown } | null;
+    inputTokenDetails?: { cache_read?: unknown; cache_creation?: unknown; cached_tokens?: unknown } | null;
     output_tokens_details?: { reasoning_tokens?: unknown } | null;
     completion_tokens_details?: { reasoning_tokens?: unknown } | null;
     output_token_details?: { reasoning?: unknown } | null;
@@ -113,6 +133,20 @@ function extractUsageObject(value: unknown): LlmTokenUsageSnapshot | null {
       ?? usage.output_tokens_details?.reasoning_tokens
       ?? usage.output_token_details?.reasoning
       ?? usage.outputTokenDetails?.reasoning,
+    cachedPromptTokens: usage.prompt_tokens_details?.cached_tokens
+      ?? usage.input_tokens_details?.cached_tokens
+      ?? usage.input_tokens_details?.cache_read
+      ?? usage.input_token_details?.cache_read
+      ?? usage.input_token_details?.cached_tokens
+      ?? usage.inputTokenDetails?.cache_read
+      ?? usage.inputTokenDetails?.cached_tokens
+      ?? usage.prompt_cache_hit_tokens
+      ?? usage.cache_read_input_tokens
+      ?? usage.cached_tokens,
+    cacheCreationTokens: usage.cache_creation_input_tokens
+      ?? usage.input_tokens_details?.cache_creation
+      ?? usage.input_token_details?.cache_creation
+      ?? usage.inputTokenDetails?.cache_creation,
     totalTokens: usage.total_tokens ?? usage.totalTokens,
   });
 }
@@ -132,6 +166,12 @@ export function extractLlmTokenUsage(output: unknown): LlmTokenUsageSnapshot | n
         completionTokens: acc.completionTokens + next.completionTokens,
         ...((acc.reasoningTokens !== undefined || next.reasoningTokens !== undefined)
           ? { reasoningTokens: (acc.reasoningTokens ?? 0) + (next.reasoningTokens ?? 0) }
+          : {}),
+        ...((acc.cachedPromptTokens !== undefined || next.cachedPromptTokens !== undefined)
+          ? { cachedPromptTokens: (acc.cachedPromptTokens ?? 0) + (next.cachedPromptTokens ?? 0) }
+          : {}),
+        ...((acc.cacheCreationTokens !== undefined || next.cacheCreationTokens !== undefined)
+          ? { cacheCreationTokens: (acc.cacheCreationTokens ?? 0) + (next.cacheCreationTokens ?? 0) }
           : {}),
         totalTokens: acc.totalTokens + next.totalTokens,
       };
@@ -177,6 +217,19 @@ export function mergeStreamTokenUsage(
     completionTokens: Math.max(current.completionTokens, next.completionTokens),
     ...((current.reasoningTokens !== undefined || next.reasoningTokens !== undefined)
       ? { reasoningTokens: Math.max(current.reasoningTokens ?? 0, next.reasoningTokens ?? 0) }
+      : {}),
+    ...((current.cachedPromptTokens !== undefined || next.cachedPromptTokens !== undefined)
+      ? { cachedPromptTokens: Math.max(current.cachedPromptTokens ?? 0, next.cachedPromptTokens ?? 0) }
+      : {}),
+    ...((current.cacheCreationTokens !== undefined || next.cacheCreationTokens !== undefined)
+      ? { cacheCreationTokens: Math.max(current.cacheCreationTokens ?? 0, next.cacheCreationTokens ?? 0) }
+      : {}),
+    ...((current.firstContentLatencyMs !== undefined || next.firstContentLatencyMs !== undefined)
+      ? {
+        firstContentLatencyMs: current.firstContentLatencyMs !== undefined && next.firstContentLatencyMs !== undefined
+          ? Math.min(current.firstContentLatencyMs, next.firstContentLatencyMs)
+          : (current.firstContentLatencyMs ?? next.firstContentLatencyMs),
+      }
       : {}),
     totalTokens: Math.max(current.totalTokens, next.totalTokens),
   };
@@ -238,7 +291,10 @@ function buildPromptNodeKey(meta: LlmUsageTrackingMeta | undefined): string | nu
   return stage || null;
 }
 
-function buildDirectorUsageMetadata(input: TrackedUsageRecordInput | undefined): string | null {
+function buildDirectorUsageMetadata(
+  input: TrackedUsageRecordInput | undefined,
+  usage?: LlmTokenUsageSnapshot | null,
+): string | null {
   const promptMeta = input?.meta?.promptMeta;
   const metadata = {
     ...(input?.metadata ?? {}),
@@ -251,6 +307,9 @@ function buildDirectorUsageMetadata(input: TrackedUsageRecordInput | undefined):
     itemKey: promptMeta?.itemKey ?? null,
     scope: promptMeta?.scope ?? null,
     entrypoint: promptMeta?.entrypoint ?? null,
+    ...(usage?.cachedPromptTokens !== undefined ? { cachedPromptTokens: usage.cachedPromptTokens } : {}),
+    ...(usage?.cacheCreationTokens !== undefined ? { cacheCreationTokens: usage.cacheCreationTokens } : {}),
+    ...(usage?.firstContentLatencyMs !== undefined ? { firstContentLatencyMs: usage.firstContentLatencyMs } : {}),
   };
   const meaningful = Object.values(metadata).some((value) => value !== null && value !== undefined && value !== "");
   return meaningful ? JSON.stringify(metadata) : null;
@@ -286,7 +345,7 @@ async function recordDirectorLlmUsage(input: {
       promptTokens: input.usage.promptTokens,
       completionTokens: input.usage.completionTokens,
       totalTokens: input.usage.totalTokens,
-      metadataJson: buildDirectorUsageMetadata(input.record),
+      metadataJson: buildDirectorUsageMetadata(input.record, input.usage),
       recordedAt: input.recordedAt,
     },
   }).catch(() => undefined);
@@ -357,6 +416,27 @@ export async function recordTrackedLlmUsage(
   ]);
 }
 
+function chunkHasVisibleContent(chunk: unknown): boolean {
+  if (!chunk || typeof chunk !== "object") {
+    return false;
+  }
+  const content = (chunk as { content?: unknown }).content;
+  if (typeof content === "string") {
+    return content.length > 0;
+  }
+  if (Array.isArray(content)) {
+    return content.some((part) => {
+      if (typeof part === "string") return part.length > 0;
+      if (part && typeof part === "object") {
+        const text = (part as { text?: unknown }).text;
+        return typeof text === "string" && text.length > 0;
+      }
+      return false;
+    });
+  }
+  return false;
+}
+
 function wrapUsageTrackedStream<T>(
   rawStream: AsyncIterable<T>,
   startedAt: number,
@@ -364,13 +444,20 @@ function wrapUsageTrackedStream<T>(
 ): AsyncIterable<T> {
   return observeStream(rawStream, async function* (source) {
     let usage: LlmTokenUsageSnapshot | null = null;
+    let firstContentLatencyMs: number | undefined;
     try {
       for await (const chunk of source) {
+        if (firstContentLatencyMs === undefined && chunkHasVisibleContent(chunk)) {
+          firstContentLatencyMs = Math.max(0, Date.now() - startedAt);
+        }
         usage = mergeStreamTokenUsage(usage, extractLlmTokenUsage(chunk));
         yield chunk;
       }
     } finally {
-      await recordTrackedLlmUsage(usage, {
+      const finalUsage = usage && firstContentLatencyMs !== undefined
+        ? { ...usage, firstContentLatencyMs }
+        : usage;
+      await recordTrackedLlmUsage(finalUsage, {
         durationMs: Date.now() - startedAt,
         meta,
       });
