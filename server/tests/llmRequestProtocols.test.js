@@ -370,6 +370,7 @@ test("Responses API supports plain, structured, streaming, usage, and store=fals
       promptTokens: 11,
       completionTokens: 7,
       reasoningTokens: 0,
+      cachedPromptTokens: 0,
       totalTokens: 18,
     });
 
