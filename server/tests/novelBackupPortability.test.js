@@ -208,7 +208,22 @@ test('verified pre-reversal backup is persisted and read back with an exact dige
   t.after(async()=>{if(oldRuntime===undefined)delete process.env.NOVELFOUNDRY_RUNTIME;else process.env.NOVELFOUNDRY_RUNTIME=oldRuntime;if(oldRoot===undefined)delete process.env.NOVELFOUNDRY_APP_DATA_DIR;else process.env.NOVELFOUNDRY_APP_DATA_DIR=oldRoot;await fs.rm(root,{recursive:true,force:true});});
   bindDb(memoryDb(fixture().tables));
   const result=await service.createVerifiedNovelBackup('novel-old','polish undo');
-  const bytes=await fs.readFile(result.path);assert.equal(result.bytes,bytes.length);assert.equal(result.digest,sha256(bytes));assert.equal(result.schemaVersion,1);
+  const bytes=await fs.readFile(result.path);assert.equal(result.bytes,bytes.length);assert.equal(result.digest,sha256(bytes));assert.equal(result.schemaVersion,FORMAT_VERSION);
+});
+
+test('frozen v1 backup fixture validates via v1->v2 upgrader and restores cleanly without historyRevision',()=>{
+  const raw=require('node:fs').readFileSync(path.join(__dirname,'fixtures/novel-backup-v1-frozen.json'),'utf8');
+  const parsedRaw=JSON.parse(raw);
+  assert.equal(parsedRaw.formatVersion,1);
+  assert.equal('historyRevision' in parsedRaw.tables.Novel[0],false);
+  const {archive,preview}=parseNovelBackup(raw);
+  assert.equal(archive.formatVersion,FORMAT_VERSION);
+  assert.equal(archive.tables.Novel[0].historyRevision,0);
+  assert.equal(preview.chapterCount,2);
+  assert.equal(preview.characterCount,1);
+  const badV1=structuredClone(parsedRaw);
+  badV1.tables.Novel[0].historyRevision=3;
+  assert.throws(()=>parseNovelBackup(badV1),/v1备份不应包含v2专属字段/);
 });
 
 test('explicit structured references reject missing current characters and preserve unrelated semantic IDs',()=>{

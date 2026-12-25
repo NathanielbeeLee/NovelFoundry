@@ -2,6 +2,11 @@ import type { ContentProvenance } from "@novelfoundry/shared/types/canonicalStat
 import { prisma } from "../../../../db/prisma";
 import { lockProjectionSourceRow } from "../../../../modules/novel/quality/sourceRowLock";
 import {
+  captureChapterEvidenceInTransaction,
+  recordHistoricalBoundaryInTransaction,
+  type HistoryEvidenceSnapshot,
+} from "../../../state/history";
+import {
   buildContentHash,
   createChapterSaveEventId,
   enqueueChapterProjectionSyncInTransaction,
@@ -93,11 +98,48 @@ export async function restoreSnapshotContent(novelId: string, snapshot: {
       content: string;
       contentProvenance: ContentProvenance;
     }> = [];
+    const tracksHistory = Boolean((tx as unknown as Record<string, unknown>).novelHistoryBoundary);
+    let lowestChangedBoundary: {
+      chapterId: string;
+      order: number;
+      saveEventId: string;
+      beforeEvidence: HistoryEvidenceSnapshot | null;
+      changedCount: number;
+      clearedOrReordered: boolean;
+    } | null = null;
+    const recordChangedBoundary = (entry: {
+      chapterId: string;
+      order: number;
+      saveEventId: string;
+      beforeEvidence: HistoryEvidenceSnapshot | null;
+      clearedOrReordered: boolean;
+    }) => {
+      if (!lowestChangedBoundary) {
+        lowestChangedBoundary = { ...entry, changedCount: 1 };
+        return;
+      }
+      lowestChangedBoundary.changedCount += 1;
+      if (entry.clearedOrReordered) {
+        lowestChangedBoundary.clearedOrReordered = true;
+      }
+      if (entry.order < lowestChangedBoundary.order) {
+        lowestChangedBoundary.chapterId = entry.chapterId;
+        lowestChangedBoundary.order = entry.order;
+        lowestChangedBoundary.saveEventId = entry.saveEventId;
+        lowestChangedBoundary.beforeEvidence = entry.beforeEvidence;
+      }
+    };
 
     for (const chapter of chapters) {
       const hasContentUpdate = chapter.content !== undefined;
-      const previous = hasContentUpdate
-        ? await tx.chapter.findFirst({ where: { id: chapter.id, novelId }, select: { id: true, content: true } })
+      const previous = (hasContentUpdate || chapter.order !== undefined)
+        ? await tx.chapter.findFirst({ where: { id: chapter.id, novelId }, select: { id: true, order: true, content: true } })
+        : null;
+      const beforeEvidence = tracksHistory && previous && (hasContentUpdate || chapter.order !== undefined)
+        ? await captureChapterEvidenceInTransaction(tx as unknown as Record<string, any>, novelId, chapter.id, {
+          chapterOrder: previous.order,
+          content: previous.content,
+        })
         : null;
       const result = await tx.chapter.updateMany({
         where: {
@@ -118,6 +160,7 @@ export async function restoreSnapshotContent(novelId: string, snapshot: {
         }
         continue;
       }
+      const orderChanged = Boolean(previous && typeof chapter.order === "number" && previous.order !== chapter.order);
       if (hasContentUpdate) {
         const restoredContent = chapter.content ?? "";
         const restoredHash = buildContentHash(restoredContent);
@@ -129,6 +172,7 @@ export async function restoreSnapshotContent(novelId: string, snapshot: {
         const requiresProvenanceReconcile = !isBlank && (
           chapter.contentProvenance === "debt" || contentProvenance === "debt"
         );
+        const chapterSaveEventId = saveEventIdByChapterId.get(chapter.id) ?? createChapterSaveEventId();
         if (hashChanged || isBlank || requiresProvenanceReconcile) {
           if (
             tx.chapterSummary
@@ -141,11 +185,32 @@ export async function restoreSnapshotContent(novelId: string, snapshot: {
           }
           outboxToEnqueue.push({
             chapterId: chapter.id,
-            saveEventId: saveEventIdByChapterId.get(chapter.id) ?? createChapterSaveEventId(),
+            saveEventId: chapterSaveEventId,
             content: restoredContent,
             contentProvenance,
           });
         }
+        if (tracksHistory && (hashChanged || orderChanged)) {
+          const affectedOrder = Math.min(
+            previous?.order ?? chapter.order ?? 0,
+            typeof chapter.order === "number" ? chapter.order : (previous?.order ?? 0),
+          );
+          recordChangedBoundary({
+            chapterId: chapter.id,
+            order: affectedOrder,
+            saveEventId: chapterSaveEventId,
+            beforeEvidence,
+            clearedOrReordered: isBlank || orderChanged,
+          });
+        }
+      } else if (tracksHistory && orderChanged && previous) {
+        recordChangedBoundary({
+          chapterId: chapter.id,
+          order: Math.min(previous.order, chapter.order!),
+          saveEventId: saveEventIdByChapterId.get(chapter.id) ?? createChapterSaveEventId(),
+          beforeEvidence,
+          clearedOrReordered: true,
+        });
       }
     }
 
@@ -162,6 +227,29 @@ export async function restoreSnapshotContent(novelId: string, snapshot: {
       if (queued) {
         enqueuedAny = true;
       }
+    }
+
+    const finalBoundary = lowestChangedBoundary as {
+      chapterId: string;
+      order: number;
+      saveEventId: string;
+      beforeEvidence: HistoryEvidenceSnapshot | null;
+      changedCount: number;
+      clearedOrReordered: boolean;
+    } | null;
+    if (tracksHistory && finalBoundary) {
+      const immediateChanged = finalBoundary.clearedOrReordered || finalBoundary.changedCount > 1;
+      await recordHistoricalBoundaryInTransaction(tx as unknown as Record<string, any>, {
+        novelId,
+        editedChapterId: finalBoundary.chapterId,
+        editedChapterOrder: finalBoundary.order,
+        editReason: "snapshot_restore",
+        saveEventId: finalBoundary.saveEventId,
+        beforeEvidence: finalBoundary.beforeEvidence,
+        ...(immediateChanged
+          ? { immediateVerdict: "changed" as const, immediateReason: "全书快照恢复改写了历史章节，下游状态已隔离。" }
+          : {}),
+      });
     }
   });
 

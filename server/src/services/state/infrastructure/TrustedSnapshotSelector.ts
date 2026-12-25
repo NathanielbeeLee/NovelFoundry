@@ -1,5 +1,9 @@
 import type { Prisma } from "@prisma/client";
 import { artifactPrisma as prisma, buildContentHash, currentChapterSource } from "../../novel/artifacts/persistence";
+import {
+  isOrderBlockedByAnyHistoryBoundary,
+  listActiveHistoryBoundaries,
+} from "../history";
 
 const DEFAULT_SNAPSHOT_PAGE_SIZE = 50;
 const MAX_SNAPSHOT_SCAN_PAGES = 200;
@@ -200,6 +204,7 @@ async function scanAndHydrateTrustedSnapshot(
   const baseChapterWhere: Prisma.ChapterWhereInput = typeof input.beforeChapterOrder === "number"
     ? { order: includeCurrentChapter ? { lte: input.beforeChapterOrder } : { lt: input.beforeChapterOrder } }
     : {};
+  const activeBoundaries = await listActiveHistoryBoundaries(input.novelId, db);
 
   let cursor: { order: number; createdAt: Date; id: string } | null = null;
 
@@ -249,10 +254,16 @@ async function scanAndHydrateTrustedSnapshot(
       if (!isSnapshotSourceTrusted(candidate, input.beforeChapterOrder, includeCurrentChapter)) {
         continue;
       }
+      if (
+        candidate.sourceChapter
+        && isOrderBlockedByAnyHistoryBoundary(candidate.sourceChapter.order, activeBoundaries)
+      ) {
+        continue;
+      }
       if (!canTwoPhaseHydrate) {
         return candidate as unknown as FullTrustedStoryStateSnapshot | ForeshadowTrustedStoryStateSnapshot;
       }
-      // Re-verify prose hash, snapshot updatedAt version, and chapter boundary on the hydrated row.
+      // Re-verify prose hash, snapshot updatedAt version, chapter boundary, and history boundaries.
       const hydrated = await db.storyStateSnapshot.findUnique!({
         where: { id: candidate.id },
         include: hydrationInclude,
@@ -264,6 +275,7 @@ async function scanAndHydrateTrustedSnapshot(
         && hydrated.novelId === input.novelId
         && versionUnchanged
         && isSnapshotSourceTrusted(hydrated, input.beforeChapterOrder, includeCurrentChapter)
+        && !(hydrated.sourceChapter && isOrderBlockedByAnyHistoryBoundary(hydrated.sourceChapter.order, activeBoundaries))
       ) {
         return hydrated as FullTrustedStoryStateSnapshot | ForeshadowTrustedStoryStateSnapshot;
       }

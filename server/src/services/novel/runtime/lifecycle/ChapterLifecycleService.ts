@@ -6,7 +6,13 @@ import {
   type OperationalChapterStatus,
   type PipelineGenerationState,
 } from "../../chapterLifecycleState";
+import { lockProjectionSourceRow } from "../../../../modules/novel/quality/sourceRowLock";
 import {
+  captureChapterEvidenceInTransaction,
+  recordHistoricalBoundaryInTransaction,
+} from "../../../state/history";
+import {
+  buildContentHash,
   enqueueChapterProjectionSyncInTransaction,
   notifyChapterProjectionOutbox,
   supersedePendingChapterProjectionJobs,
@@ -97,12 +103,30 @@ export class ChapterLifecycleService {
     try {
       await withSqliteRetry(
         () => prisma.$transaction(async (tx) => {
+          const tracksHistory = Boolean((tx as unknown as Record<string, unknown>).novelHistoryBoundary);
+          if (tracksHistory) {
+            await lockProjectionSourceRow(tx, "novel", input.novelId, input.novelId);
+          }
+          const previousChapter = tracksHistory && typeof tx.chapter?.findFirst === "function"
+            ? await tx.chapter.findFirst({
+              where: { id: input.chapterId, novelId: input.novelId },
+              select: { id: true, order: true, content: true },
+            })
+            : null;
+          const beforeEvidence = previousChapter
+            ? await captureChapterEvidenceInTransaction(tx as unknown as Record<string, any>, input.novelId, input.chapterId, {
+              chapterOrder: previousChapter.order,
+              content: previousChapter.content,
+            })
+            : null;
           await updateWritableChapter(input.chapterId, {
             content,
             generationState: input.generationState,
             chapterStatus: "generating",
           }, input.novelId, input.expectedContent, tx);
+          let saveEventId: string | null = null;
           if (input.outboxProjection && input.outboxProjection !== "supersede_only") {
+            saveEventId = input.outboxProjection.saveEventId ?? null;
             const queued = await enqueueChapterProjectionSyncInTransaction(tx, {
               ...input.outboxProjection,
               novelId: input.novelId,
@@ -118,6 +142,24 @@ export class ChapterLifecycleService {
               input.chapterId,
               polishScope ? `superseded_by_polish_revision:${polishScope.revisionId}` : "superseded_by_working_draft",
             );
+          }
+          if (
+            tracksHistory
+            && previousChapter
+            && buildContentHash(content) !== buildContentHash(previousChapter.content ?? "")
+          ) {
+            const previousWasBlank = !previousChapter.content?.trim();
+            await recordHistoricalBoundaryInTransaction(tx as unknown as Record<string, any>, {
+              novelId: input.novelId,
+              editedChapterId: input.chapterId,
+              editedChapterOrder: previousChapter.order,
+              editReason: "prose_edit",
+              saveEventId,
+              beforeEvidence,
+              ...(previousWasBlank
+                ? { immediateVerdict: "changed" as const, immediateReason: "此前空白的历史章节新增了正文，下游状态已隔离。" }
+                : {}),
+            });
           }
         }),
         { label: "chapterLifecycle.saveWorkingContent" },

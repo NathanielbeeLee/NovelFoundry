@@ -44,6 +44,7 @@ export const bookModels: Record<string, BackupModel> = {
       storyWorldSliceJson: {"type":"String","nullable":true},
       storyWorldSliceOverridesJson: {"type":"String","nullable":true},
       storyWorldSliceSchemaVersion: {"type":"Int","default":true},
+      historyRevision: {"type":"Int","default":true},
       genreId: {"type":"String","nullable":true},
       primaryStoryModeId: {"type":"String","nullable":true},
       secondaryStoryModeId: {"type":"String","nullable":true},

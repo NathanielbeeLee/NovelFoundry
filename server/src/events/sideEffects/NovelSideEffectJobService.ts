@@ -126,7 +126,17 @@ export class NovelSideEffectJobService {
 
   async leaseNext(options: NovelSideEffectLeaseOptions): Promise<NovelSideEffectJob | null> {
     const now = options.now ?? this.now();
+    // Prioritize primary chapter projection jobs over lower-priority async Early-Cutoff evaluations
+    // whenever both are runnable right now; Early-Cutoff still runs immediately while primary jobs
+    // are idle or waiting in retry backoff (runAfter > now).
     const candidate = await this.db.novelSideEffectJob.findFirst({
+      where: {
+        status: { in: RUNNABLE_STATUSES },
+        runAfter: { lte: now },
+        jobType: { not: "history.earlyCutoff" },
+      },
+      orderBy: [{ runAfter: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+    }) ?? await this.db.novelSideEffectJob.findFirst({
       where: {
         status: { in: RUNNABLE_STATUSES },
         runAfter: { lte: now },

@@ -6,6 +6,7 @@ export const NOVEL_SIDE_EFFECT_JOB_TYPES = [
   "novel.pipelineSnapshot",
   "payoff.bookContractSync",
   "chapter.projectionSync",
+  "history.earlyCutoff",
 ] as const;
 
 export type NovelSideEffectJobType = (typeof NOVEL_SIDE_EFFECT_JOB_TYPES)[number];
@@ -61,12 +62,24 @@ export interface ChapterProjectionSyncPayload {
   temperature?: number;
 }
 
+export interface HistoryEarlyCutoffPayload {
+  novelId: string;
+  boundaryId: string;
+  chapterId: string;
+  saveEventId?: string;
+  afterContentHash: string;
+  provider?: string;
+  model?: string;
+  temperature?: number;
+}
+
 export type NovelSideEffectPayload =
   | CharacterVolumeRebuildPayload
   | CharacterPostDraftEnrichmentPayload
   | PipelineSnapshotPayload
   | BookContractPayoffSyncPayload
-  | ChapterProjectionSyncPayload;
+  | ChapterProjectionSyncPayload
+  | HistoryEarlyCutoffPayload;
 
 export interface EnqueueNovelSideEffectJobInput {
   novelId?: string | null;

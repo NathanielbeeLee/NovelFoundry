@@ -13,7 +13,7 @@ export interface PolishScope {
 }
 const scope = new AsyncLocalStorage<PolishScope>();
 const transaction = new AsyncLocalStorage<Db>();
-const audits = new Set(["generationJob", "directorEvent", "directorRuntimeEvent", "directorLlmUsageRecord", "agentRun", "agentStep", "novelSideEffectJob", "ragIndexJob", "ragRetrievalTrace"]);
+const audits = new Set(["generationJob", "directorEvent", "directorRuntimeEvent", "directorLlmUsageRecord", "agentRun", "agentStep", "novelSideEffectJob", "novelHistoryBoundary", "ragIndexJob", "ragRetrievalTrace"]);
 const writes = new Set(["create", "createMany", "createManyAndReturn", "update", "updateMany", "updateManyAndReturn", "upsert", "delete", "deleteMany"]);
 export const currentPolishScope = () => scope.getStore();
 export const runInPolishScope = <T>(value: PolishScope, run: () => Promise<T>) => scope.run(value, run);
@@ -70,7 +70,20 @@ function guardClient(client: Db): Db {
       const operation = Reflect.get(delegate, method, delegate);
       if (typeof operation !== "function") return operation;
       return async (...args: unknown[]) => {
-        if (writes.has(String(method)) && !polishEntities.includes(String(property) as PolishEntity) && !audits.has(String(property))) {
+        const isScopedNovelHistoryRevisionBump = String(property) === "novel"
+          && String(method) === "update"
+          && (() => {
+            const active = scope.getStore();
+            const input = args[0] as { where?: { id?: unknown }; data?: Record<string, unknown> } | undefined;
+            const dataKeys = input?.data && typeof input.data === "object" ? Object.keys(input.data) : [];
+            return Boolean(active && input?.where?.id === active.novelId && dataKeys.length === 1 && dataKeys[0] === "historyRevision");
+          })();
+        if (
+          writes.has(String(method))
+          && !polishEntities.includes(String(property) as PolishEntity)
+          && !audits.has(String(property))
+          && !isScopedNovelHistoryRevisionBump
+        ) {
           const message = `Polish journal has no persistence owner for ${String(property)}.${String(method)}.`;
           const active = scope.getStore(); if (active) active.failure = message;
           throw new Error(message);

@@ -365,6 +365,7 @@ model Novel {
   storyWorldSliceJson String?
   storyWorldSliceOverridesJson String?
   storyWorldSliceSchemaVersion Int @default(1)
+  historyRevision   Int         @default(0)
   genreId           String?
   primaryStoryModeId String?
   secondaryStoryModeId String?
@@ -432,6 +433,7 @@ model Novel {
   imageTasks         ImageGenerationTask[]
   imageAssets        ImageAsset[]
   sideEffectJobs     NovelSideEffectJob[]
+  historyBoundaries  NovelHistoryBoundary[]
   novelWorld         NovelWorld?
   factEntries        NovelFactEntry[]
   intentVersions     NovelIntentVersion[]
@@ -4083,4 +4085,28 @@ model KnowledgeResearchAdoption {
   updatedAt DateTime @updatedAt
   @@unique([findingId, novelId])
   @@index([novelId, revokedAt])
+}
+
+model NovelHistoryBoundary {
+  id                    String    @id @default(cuid())
+  novelId               String
+  novel                 Novel     @relation(fields: [novelId], references: [id], onDelete: Cascade)
+  boundaryRevision      Int
+  editedChapterId       String?
+  editedChapterOrder    Int
+  editReason            String    @default("prose_edit")
+  saveEventId           String?
+  status                String    @default("active")
+  cutoffVerdict         String?
+  cutoffReason          String?
+  validatedThroughOrder Int?
+  beforeEvidenceJson    String?
+  afterEvidenceJson     String?
+  resolvedAt            DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@unique([novelId, boundaryRevision])
+  @@index([novelId, status, editedChapterOrder])
+  @@index([novelId, editedChapterId, status])
 }

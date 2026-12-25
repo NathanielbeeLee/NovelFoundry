@@ -107,6 +107,11 @@ const REQUIRED_COLUMN_BACKFILLS = [
     columnName: "sourceInputCharCount",
     columnDefinition: `"sourceInputCharCount" INTEGER`,
   },
+  {
+    tableName: "Novel",
+    columnName: "historyRevision",
+    columnDefinition: `"historyRevision" INTEGER NOT NULL DEFAULT 0`,
+  },
 ] as const;
 
 function resolveSqliteDatabasePath(): string | null {

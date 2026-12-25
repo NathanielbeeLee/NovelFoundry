@@ -2,6 +2,11 @@ import type { PrismaClient } from "@prisma/client";
 import type { ChapterSaveConflict } from "@novelfoundry/shared/types/novel";
 import { AppError } from "../../../../middleware/errorHandler";
 import type { ChapterUpdateInput } from "../../novelCoreShared";
+import { lockProjectionSourceRow } from "../../../../modules/novel/quality/sourceRowLock";
+import {
+  captureChapterEvidenceInTransaction,
+  recordHistoricalBoundaryInTransaction,
+} from "../../../state/history";
 import {
   buildContentHash,
   createChapterSaveEventId,
@@ -37,6 +42,19 @@ export async function persistChapterUpdate(
   let enqueuedOutbox = false;
   const chapter = await db.$transaction(async (tx) => {
     await beforeChapterUpdate?.(tx);
+    const tracksHistory = Boolean((tx as unknown as Record<string, unknown>).novelHistoryBoundary);
+    if (tracksHistory && (writesContent || typeof data.order === "number")) {
+      await lockProjectionSourceRow(tx, "novel", novelId, novelId);
+    }
+    const previousSnapshot = tracksHistory && (writesContent || typeof data.order === "number")
+      ? await tx.chapter.findFirst({ where: { id: chapterId, novelId }, select: { id: true, order: true, content: true } })
+      : null;
+    const beforeEvidence = previousSnapshot && writesContent
+      ? await captureChapterEvidenceInTransaction(tx as unknown as Record<string, any>, novelId, chapterId, {
+        chapterOrder: previousSnapshot.order,
+        content: previousSnapshot.content,
+      })
+      : null;
     // The conditional UPDATE acquires the write lock; no read/check/write gap.
     const result = await tx.chapter.updateMany({
       where: { id: chapterId, novelId, ...(writesContent || changesLock ? { content: expectedContent } : {}), ...(writesContent ? { proseLocked: false } : {}) },
@@ -64,6 +82,7 @@ export async function persistChapterUpdate(
     }
     const proseChangedOrCleared = writesContent
       && (buildContentHash(data.content ?? "") !== buildContentHash(expectedContent ?? "") || !data.content?.trim());
+    const orderChanged = previousSnapshot !== null && previousSnapshot.order !== updatedChapter.order;
     const statusDowngradedToDebt = data.chapterStatus === "needs_repair" && Boolean(updatedChapter.content?.trim());
     if (proseChangedOrCleared) {
       await invalidateManualChapterProjections(tx, novelId, chapterId);
@@ -76,6 +95,34 @@ export async function persistChapterUpdate(
         contentProvenance: updatedChapter.chapterStatus === "needs_repair" ? "debt" : "confirmed",
       });
       enqueuedOutbox = Boolean(queued);
+      if (tracksHistory) {
+        const cleared = !updatedChapter.content?.trim();
+        const previousWasBlank = !previousSnapshot?.content?.trim();
+        await recordHistoricalBoundaryInTransaction(tx as unknown as Record<string, any>, {
+          novelId,
+          editedChapterId: chapterId,
+          editedChapterOrder: Math.min(previousSnapshot?.order ?? updatedChapter.order, updatedChapter.order),
+          editReason: cleared ? "chapter_cleared" : "prose_edit",
+          saveEventId,
+          beforeEvidence,
+          ...(cleared
+            ? { immediateVerdict: "changed" as const, immediateReason: "历史章节正文已清空，下游状态已隔离。" }
+            : previousWasBlank
+              ? { immediateVerdict: "changed" as const, immediateReason: "此前空白的历史章节新增了正文，下游状态已隔离。" }
+              : {}),
+        });
+      }
+    } else if (orderChanged && tracksHistory && previousSnapshot) {
+      await recordHistoricalBoundaryInTransaction(tx as unknown as Record<string, any>, {
+        novelId,
+        editedChapterId: chapterId,
+        editedChapterOrder: Math.min(previousSnapshot.order, updatedChapter.order),
+        editReason: "chapter_reordered",
+        saveEventId,
+        beforeEvidence,
+        immediateVerdict: "changed",
+        immediateReason: "章节顺序发生调整，下游状态已隔离。",
+      });
     } else if (statusDowngradedToDebt) {
       // Transitioning a chapter to needs_repair without rewriting prose must supersede any
       // pending/running confirmed job and re-queue projection explicitly as debt.

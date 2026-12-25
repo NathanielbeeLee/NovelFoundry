@@ -10,6 +10,7 @@ export function portableRow(model: string, source: BackupRow, warnings: Set<stri
   if (model === "Novel") {
     if (row.sourceNovelId || row.derivedFromNovelId) warnings.add("母书和衍生关联未携带；本书已保存的来源内容仍保留。");
     clear("sourceNovelId", "derivedFromNovelId");
+    if ("historyRevision" in row) row.historyRevision = 0;
   }
   if (["BaseCharacter", "BaseCharacterRevision", "StyleProfile", "CreativeDecision", "CharacterSyncProposal"].includes(model) && !sourceReferenceModel(model, row)) {
     if (row.sourceRefId) warnings.add("资料来源的跨项目链接解除，资料正文和来源描述保留。");

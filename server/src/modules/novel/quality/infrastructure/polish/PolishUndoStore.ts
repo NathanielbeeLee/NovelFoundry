@@ -1,4 +1,11 @@
 import { ChapterProseLockedError } from "../../../../../services/novel/coreCrud/ChapterProseLock";
+import { lockProjectionSourceRow } from "../../sourceRowLock";
+import {
+  applyEarlyCutoffVerdictInTransaction,
+  captureChapterEvidenceInTransaction,
+  parseHistoryEvidence,
+  recordHistoricalBoundaryInTransaction,
+} from "../../../../../services/state/history";
 import {
   buildContentHash,
   createChapterSaveEventId,
@@ -122,6 +129,10 @@ export async function undoJournal(input: { novelId: string; revisionId: string; 
   let enqueuedRecoveryOutbox = false;
   const result = await prisma.$transaction(async (rawTx) => {
     const tx = rawTx as unknown as Db;
+    const tracksHistory = Boolean(tx.novelHistoryBoundary);
+    if (tracksHistory) {
+      await lockProjectionSourceRow(tx as any, "novel", input.novelId, input.novelId);
+    }
     if (await hasActivePolishWork(input.novelId, tx)) undoConflict("active_task");
     const revision = await tx.chapterPolishRevision.findFirst({ where: { id: input.revisionId, novelId: input.novelId }, include: { mutations: { orderBy: { sequence: "asc" } } } });
     if (!revision || !captureComplete(revision.afterChapterStateJson)) undoConflict("incomplete_revision");
@@ -132,6 +143,12 @@ export async function undoJournal(input: { novelId: string; revisionId: string; 
     const chapter = await tx.chapter.findFirst({ where: { id: revision.chapterId, novelId: input.novelId } });
     if (chapter?.proseLocked) throw new ChapterProseLockedError(chapter.id);
     if (!chapter || chapter.content !== revision.afterContent) undoConflict("content_changed");
+    const beforeUndoEvidence = tracksHistory
+      ? await captureChapterEvidenceInTransaction(tx, input.novelId, chapter.id, {
+        chapterOrder: chapter.order,
+        content: chapter.content,
+      })
+      : null;
     const lock = await tx.chapter.updateMany({ where: { id: chapter.id, content: chapter.content, updatedAt: chapter.updatedAt, proseLocked: false }, data: { updatedAt: chapter.updatedAt } });
     if (lock.count !== 1) undoConflict("content_changed");
     const changes = revision.mutations as JournalChange[];
@@ -377,6 +394,33 @@ export async function undoJournal(input: { novelId: string; revisionId: string; 
       }
     } else {
       await supersedePendingChapterProjectionJobs(tx, input.novelId, revision.chapterId, "superseded_by_polish_undo");
+    }
+
+    if (tracksHistory) {
+      const restoredOrder = typeof restoredChapter?.order === "number" ? restoredChapter.order : chapter.order;
+      const undoBoundary = await recordHistoricalBoundaryInTransaction(tx, {
+        novelId: input.novelId,
+        editedChapterId: revision.chapterId,
+        editedChapterOrder: Math.min(chapter.order, restoredOrder),
+        editReason: "polish_undo",
+        saveEventId: recoverySaveEventId,
+        beforeEvidence: beforeUndoEvidence,
+        ...(!restoredContent.trim()
+          ? { immediateVerdict: "changed" as const, immediateReason: "润色撤销恢复为空正文，下游状态已隔离。" }
+          : {}),
+      });
+      if (undoBoundary && restoredContent.trim()) {
+        const baselineEvidence = parseHistoryEvidence(undoBoundary.beforeEvidenceJson);
+        if (baselineEvidence && baselineEvidence.hasContent && baselineEvidence.contentHash === buildContentHash(restoredContent)) {
+          await applyEarlyCutoffVerdictInTransaction(tx, {
+            novelId: input.novelId,
+            boundaryId: undoBoundary.id,
+            verdict: "equivalent",
+            reason: "润色撤销完整恢复了修改前的历史基线正文，自动解除本次隔离。",
+            expectedAfterContentHash: buildContentHash(restoredContent),
+          });
+        }
+      }
     }
 
     await tx.chapterPolishRevision.update({ where: { id: revision.id }, data: { status: "undone", undoneAt: new Date(), backupVerified: true, afterChapterStateJson: JSON.stringify({ version: 1, captureComplete: true, backup: input.backup }) } });

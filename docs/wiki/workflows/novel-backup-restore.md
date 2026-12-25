@@ -4,6 +4,11 @@ A portable novel backup captures the book, chapters, planning, characters, world
 
 Create and verify a backup before destructive edits or polish rollback. Import performs version, size, and integrity checks and keeps the original project unchanged.
 
+## Backup archive versioning and runtime isolation
+
+- Portable backup format v2 includes `Novel.historyRevision` initialized to `0` on portable export and import; transient `NovelHistoryBoundary` invalidation records are runtime-derived and excluded from portable archives.
+- Backup import remains backwards-compatible with v1 archives (`SUPPORTED_FORMAT_VERSIONS = [1, 2]`): v1 manifests are upgraded in memory during validation with default `historyRevision = 0` so older user backups restore cleanly and re-export as valid v2 archives.
+
 ## Desktop identity and data continuity
 
 NovelFoundry stores desktop data under its own application directory. Existing

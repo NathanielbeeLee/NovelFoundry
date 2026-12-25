@@ -1,6 +1,6 @@
 import type { NovelBackupPreview } from "@novelfoundry/shared/types/novelBackup";
 import { BACKUP_ENUMS, BACKUP_MODELS } from "./catalog";
-import { canonicalJson, entityCounts, exactKeys, EXCLUSIONS, FORMAT, FORMAT_VERSION, invalid, MAX_BYTES, MAX_RESOURCE_BYTES, MAX_ROWS, MAX_TOTAL_RESOURCE_BYTES, type NovelBackupArchive, record, sha256 } from "./archive";
+import { canonicalJson, entityCounts, exactKeys, EXCLUSIONS, FORMAT, FORMAT_VERSION, invalid, MAX_BYTES, MAX_RESOURCE_BYTES, MAX_ROWS, MAX_TOTAL_RESOURCE_BYTES, type NovelBackupArchive, record, sha256, SUPPORTED_FORMAT_VERSIONS } from "./archive";
 import { verifyClosure } from "./ownership";
 import { portableRow, referencedImageIds, validateStructuredFields } from "./portability";
 
@@ -16,10 +16,34 @@ export function parseNovelBackup(input: unknown): { archive: NovelBackupArchive;
   }
   const top = record(value, "备份");
   exactKeys(top, ["format", "formatVersion", "createdAt", "novelId", "tables", "resources", "manifest"], "备份");
-  if (top.format !== FORMAT || top.formatVersion !== FORMAT_VERSION) invalid("不支持此备份格式版本。");
+  const sourceFormatVersion = top.formatVersion;
+  if (
+    top.format !== FORMAT
+    || typeof sourceFormatVersion !== "number"
+    || !SUPPORTED_FORMAT_VERSIONS.includes(sourceFormatVersion as (typeof SUPPORTED_FORMAT_VERSIONS)[number])
+  ) {
+    invalid("不支持此备份格式版本。");
+  }
   if (typeof top.createdAt !== "string" || !Number.isFinite(Date.parse(top.createdAt))) invalid("创建时间无效。");
   if (typeof top.novelId !== "string" || !top.novelId || top.novelId.length > 200) invalid("作品标识无效。");
-  const tables = record(top.tables, "资产表");
+  const rawTables = record(top.tables, "资产表");
+  // Upgrade v1 backup archives in-memory to v2 contract (backfill Novel.historyRevision = 0 when omitted).
+  const tables: Record<string, unknown> = sourceFormatVersion === 1
+    ? Object.fromEntries(Object.entries(rawTables).map(([name, entries]) => {
+      if (name !== "Novel" || !Array.isArray(entries)) return [name, entries];
+      return [name, entries.map((entry) => {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+        const novelRow = entry as Record<string, unknown>;
+        if (Object.prototype.hasOwnProperty.call(novelRow, "historyRevision")) {
+          invalid("v1备份不应包含v2专属字段Novel.historyRevision。");
+        }
+        return { ...novelRow, historyRevision: 0 };
+      })];
+    }))
+    : rawTables;
+  const normalizedTop = sourceFormatVersion === 1
+    ? { ...top, formatVersion: FORMAT_VERSION, tables }
+    : top;
   const seen = new Set<string>();
   let count = 0;
   for (const [name, entries] of Object.entries(tables)) {
@@ -47,7 +71,7 @@ export function parseNovelBackup(input: unknown): { archive: NovelBackupArchive;
       }
     }
   }
-  const archive = top as unknown as NovelBackupArchive;
+  const archive = normalizedTop as unknown as NovelBackupArchive;
   if (archive.tables.Novel?.length !== 1 || archive.tables.Novel[0].id !== archive.novelId) invalid("备份必须恰好包含一部作品。");
   const title = archive.tables.Novel[0].title;
   if (typeof title !== "string" || !title.trim() || title.length > 500) invalid("作品标题无效。");

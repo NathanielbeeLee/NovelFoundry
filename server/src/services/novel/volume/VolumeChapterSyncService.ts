@@ -1,6 +1,10 @@
 import { AppError } from "../../../middleware/errorHandler";
 import { lockProjectionSourceRow } from "../../../modules/novel/quality/sourceRowLock";
 import {
+  recordHistoricalBoundaryInTransaction,
+  type HistoryEditReason,
+} from "../../state/history";
+import {
   invalidateManualChapterProjections,
   supersedePendingChapterProjectionJobs,
 } from "../artifacts/manualPersistence";
@@ -120,6 +124,9 @@ export class VolumeChapterSyncService {
     const expectedContentByChapterId = new Map(
       existingChapters.map((chapter) => [chapter.id, chapter.content ?? null]),
     );
+    const existingOrderByChapterId = new Map(
+      existingChapters.map((chapter) => [chapter.id, chapter.order]),
+    );
 
     await runVolumeWorkspaceTransaction(async (tx) => {
       // Phase 0 & 1: Global lock order: Novel FIRST -> Chapter ASC -> NovelSideEffectJob.
@@ -135,6 +142,12 @@ export class VolumeChapterSyncService {
       const { versionId } = await this.deps.ensureActiveVersionRecord(tx, novelId, mergedDocument);
       const linkUpdates: Array<{ volumeChapterId: string; chapterId: string }> = [...plan.links];
       const jobsToSupersede: Array<{ chapterId: string; reason: string }> = [];
+      let historyImpact: { chapterId: string | null; order: number; reason: HistoryEditReason } | null = null;
+      const trackHistoryImpact = (chapterId: string | null, order: number, reason: HistoryEditReason) => {
+        if (!historyImpact || order < historyImpact.order) {
+          historyImpact = { chapterId, order, reason };
+        }
+      };
       for (const item of plan.creates) {
         const created = await tx.chapter.create({
           data: {
@@ -197,6 +210,10 @@ export class VolumeChapterSyncService {
           }
         }
         if (!updated.count) await rejectChangedChapter(tx, novelId, item.chapterId);
+        const oldOrder = existingOrderByChapterId.get(item.chapterId);
+        if (typeof oldOrder === "number" && oldOrder !== item.chapter.chapterOrder) {
+          trackHistoryImpact(item.chapterId, Math.min(oldOrder, item.chapter.chapterOrder), "chapter_reordered");
+        }
         if (item.clearContent) {
           if (
             tx.chapterSummary
@@ -208,6 +225,7 @@ export class VolumeChapterSyncService {
             await invalidateManualChapterProjections(tx, novelId, item.chapterId);
           }
           jobsToSupersede.push({ chapterId: item.chapterId, reason: "chapter_cleared" });
+          trackHistoryImpact(item.chapterId, Math.min(oldOrder ?? item.chapter.chapterOrder, item.chapter.chapterOrder), "chapter_cleared");
         }
         await tryCompletePageContractSyncIfRefreshed(tx, novelId, item.chapter);
       }
@@ -229,10 +247,29 @@ export class VolumeChapterSyncService {
         });
         if (!deleted.count) await rejectChangedChapter(tx, novelId, item.chapterId);
         jobsToSupersede.push({ chapterId: item.chapterId, reason: "chapter_deleted" });
+        const deletedOrder = existingOrderByChapterId.get(item.chapterId);
+        if (typeof deletedOrder === "number") {
+          trackHistoryImpact(null, deletedOrder, "chapter_deleted");
+        }
       }
       // Phase 3: Mutate NovelSideEffectJob AFTER all Chapter writes complete.
       for (const item of jobsToSupersede) {
         await supersedePendingChapterProjectionJobs(tx, novelId, item.chapterId, item.reason);
+      }
+      const recordedHistoryImpact = historyImpact as { chapterId: string | null; order: number; reason: HistoryEditReason } | null;
+      if (recordedHistoryImpact) {
+        await recordHistoricalBoundaryInTransaction(tx as unknown as Record<string, any>, {
+          novelId,
+          editedChapterId: recordedHistoryImpact.chapterId,
+          editedChapterOrder: recordedHistoryImpact.order,
+          editReason: recordedHistoryImpact.reason,
+          immediateVerdict: "changed",
+          immediateReason: recordedHistoryImpact.reason === "chapter_reordered"
+            ? "卷同步调整了历史章节顺序，下游状态已隔离。"
+            : recordedHistoryImpact.reason === "chapter_deleted"
+              ? "卷同步删除了历史章节，下游状态已隔离。"
+              : "卷同步清空了历史章节正文，下游状态已隔离。",
+        });
       }
       const linkedDocument = {
         ...mergedDocument,

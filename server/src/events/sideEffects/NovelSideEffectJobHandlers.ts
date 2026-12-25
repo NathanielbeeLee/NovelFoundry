@@ -6,11 +6,14 @@ import {
   chapterArtifactBackgroundSyncService,
   type ChapterArtifactBackgroundSyncOptions,
 } from "../../services/novel/runtime/ChapterArtifactBackgroundSyncService";
+import type { LLMProvider } from "@novelfoundry/shared/types/llm";
 import { payoffLedgerSyncService } from "../../services/payoff/PayoffLedgerSyncService";
+import { historyEarlyCutoffService } from "../../services/state/history";
 import { prisma } from "../../db/prisma";
 import {
   type BookContractPayoffSyncPayload,
   type ChapterProjectionSyncPayload,
+  type HistoryEarlyCutoffPayload,
   NOVEL_SIDE_EFFECT_PAYLOAD_VERSION,
   type NovelSideEffectExecutionContext,
   type CharacterPostDraftEnrichmentPayload,
@@ -85,6 +88,10 @@ export class NovelSideEffectJobHandlers {
         options: ChapterArtifactBackgroundSyncOptions,
       ) => Promise<void>;
       loadChapterContent?: (novelId: string, chapterId: string) => Promise<string | null>;
+      evaluateHistoryBoundary?: (
+        payload: HistoryEarlyCutoffPayload,
+        context?: { jobId: string; leaseOwner: string; signal?: AbortSignal; now?: () => Date },
+      ) => Promise<unknown>;
     } = {},
   ) {}
 
@@ -162,6 +169,61 @@ export class NovelSideEffectJobHandlers {
           },
           signal: context?.signal,
           rethrowErrors: true,
+        });
+        return;
+      }
+      case "history.earlyCutoff": {
+        const payload = parsePayload<Partial<HistoryEarlyCutoffPayload>>(job);
+        if (
+          typeof payload.novelId !== "string" || !payload.novelId.trim()
+          || typeof payload.boundaryId !== "string" || !payload.boundaryId.trim()
+          || typeof payload.chapterId !== "string" || !payload.chapterId.trim()
+          || typeof payload.afterContentHash !== "string" || !payload.afterContentHash.trim()
+        ) {
+          throw new UnsupportedNovelSideEffectPayloadError(
+            "History early-cutoff payload is missing required fields.",
+          );
+        }
+        if (!job.leaseOwner) {
+          throw new SideEffectLeaseLostError(`History early-cutoff job ${job.id} has no active lease owner.`);
+        }
+        const typedPayload: HistoryEarlyCutoffPayload = {
+          novelId: payload.novelId,
+          boundaryId: payload.boundaryId,
+          chapterId: payload.chapterId,
+          afterContentHash: payload.afterContentHash,
+          ...(typeof payload.saveEventId === "string" && payload.saveEventId.trim()
+            ? { saveEventId: payload.saveEventId }
+            : {}),
+          ...(typeof payload.provider === "string" && payload.provider.trim() ? { provider: payload.provider } : {}),
+          ...(typeof payload.model === "string" && payload.model.trim() ? { model: payload.model } : {}),
+          ...(typeof payload.temperature === "number" && Number.isFinite(payload.temperature)
+            ? { temperature: payload.temperature }
+            : {}),
+        };
+        if (this.dependencies.evaluateHistoryBoundary) {
+          await this.dependencies.evaluateHistoryBoundary(typedPayload, {
+            jobId: job.id,
+            leaseOwner: job.leaseOwner,
+            signal: context?.signal,
+            now: context?.now,
+          });
+          return;
+        }
+        await historyEarlyCutoffService.evaluateBoundary({
+          novelId: typedPayload.novelId,
+          boundaryId: typedPayload.boundaryId,
+          expectedAfterContentHash: typedPayload.afterContentHash,
+          expectedSaveEventId: typedPayload.saveEventId,
+          provider: typedPayload.provider as LLMProvider | undefined,
+          model: typedPayload.model,
+          temperature: typedPayload.temperature,
+          signal: context?.signal,
+          sideEffectFence: {
+            jobId: job.id,
+            leaseOwner: job.leaseOwner,
+            now: context?.now,
+          },
         });
         return;
       }

@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { AppError } from "../../../../../middleware/errorHandler";
 
 export const FORMAT = "ai-novel-book-backup";
-export const FORMAT_VERSION = 1;
+export const FORMAT_VERSION = 2;
+export const SUPPORTED_FORMAT_VERSIONS = [1, 2] as const;
 export const MAX_BYTES = 128 * 1024 * 1024;
 export const MAX_RESOURCE_BYTES = 16 * 1024 * 1024;
 export const MAX_TOTAL_RESOURCE_BYTES = 64 * 1024 * 1024;

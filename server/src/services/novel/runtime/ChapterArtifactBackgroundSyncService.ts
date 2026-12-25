@@ -5,6 +5,8 @@ import {
   SideEffectLeaseLostError,
 } from "../../../events/sideEffects/NovelSideEffectJobTypes";
 import { payoffLedgerSyncService } from "../../payoff/PayoffLedgerSyncService";
+import { advanceHistoryBoundariesAfterChapterSync } from "../../state/history";
+import { notifyChapterProjectionOutbox } from "../artifacts/infrastructure/ChapterProjectionOutbox";
 import {
   artifactPrisma as prisma,
   type ChapterProjectionSideEffectFence,
@@ -17,22 +19,14 @@ import {
   type ChapterArtifactCheckpointKey,
   type ChapterArtifactCheckpointMutationInput,
 } from "../artifacts/infrastructure/ChapterArtifactSyncCheckpointStore";
-import {
-  parsePipelinePayload,
-  stringifyPipelinePayload,
-} from "../pipelineJobState";
 import type {
   ArtifactSyncMode,
-  PipelineBackgroundSyncActivity,
   PipelineBackgroundSyncKind,
-  PipelinePayload,
 } from "../novelCoreShared";
-
-interface ChapterBackgroundSyncContext {
-  chapterId: string;
-  chapterOrder: number;
-  chapterTitle: string;
-}
+import {
+  PipelineBackgroundSyncActivityTracker,
+  type ChapterBackgroundSyncContext,
+} from "./infrastructure/PipelineBackgroundSyncActivityTracker";
 
 export interface ChapterArtifactBackgroundSyncOptions {
   signal?: AbortSignal;
@@ -53,6 +47,7 @@ const DEFERRED_SYNC_DELAY_MS = 5000;
 export class ChapterArtifactBackgroundSyncService {
   private artifactDeltaService: ChapterArtifactDeltaService | null = null;
   private readonly checkpointStore = new ChapterArtifactSyncCheckpointStore();
+  private readonly activityTracker = new PipelineBackgroundSyncActivityTracker();
   private readonly activeSyncKeys = new Set<string>();
 
   scheduleChapterSync(
@@ -322,6 +317,7 @@ export class ChapterArtifactBackgroundSyncService {
     if (!latestChapter || buildContentHash(latestChapter.content ?? "") !== contentHash) {
       return;
     }
+
     const stage2Context: ChapterBackgroundSyncContext = {
       chapterId,
       chapterOrder: latestChapter.order,
@@ -334,10 +330,47 @@ export class ChapterArtifactBackgroundSyncService {
       artifactSyncMode,
       requiresFullReconcileFromDelta,
     });
-    if (!shouldReconcile) {
-      return;
+    if (shouldReconcile) {
+      const payoffDone = await this.runPayoffReconcileStage(
+        novelId,
+        chapterId,
+        stage2Context,
+        artifactSyncMode,
+        contentHash,
+        requiresFullReconcileFromDelta,
+        options,
+      );
+      if (!payoffDone) {
+        return;
+      }
     }
 
+    // Only advance continuous history boundaries / enqueue Early-Cutoff after full chapter sync settles.
+    const historyAdvance = await advanceHistoryBoundariesAfterChapterSync(prisma as unknown as Record<string, any>, {
+      novelId,
+      chapterId,
+      chapterOrder: latestChapter.order,
+      contentHash,
+      saveEventId: options.saveEventId,
+      provider: options.provider,
+      model: options.model,
+      temperature: options.temperature,
+      now: options.sideEffectFence?.now?.(),
+    });
+    if (historyAdvance.queuedEarlyCutoff) {
+      notifyChapterProjectionOutbox();
+    }
+  }
+
+  private async runPayoffReconcileStage(
+    novelId: string,
+    chapterId: string,
+    stage2Context: ChapterBackgroundSyncContext,
+    artifactSyncMode: ArtifactSyncMode,
+    contentHash: string,
+    requiresFullReconcileFromDelta: boolean,
+    options: ChapterArtifactBackgroundSyncOptions,
+  ): Promise<boolean> {
     const payoffKey: ChapterArtifactCheckpointKey = {
       novelId,
       chapterId,
@@ -348,7 +381,7 @@ export class ChapterArtifactBackgroundSyncService {
     };
     const payoffCompletion = await this.readCompletedCheckpointOnce(payoffKey);
     if (payoffCompletion.completed) {
-      return;
+      return true;
     }
 
     const payoffClaimToken = crypto.randomUUID();
@@ -363,13 +396,13 @@ export class ChapterArtifactBackgroundSyncService {
       },
     });
     if (payoffReceipt.status === "already_done") {
-      return;
+      return true;
     }
     if (payoffReceipt.status === "running") {
       if (options.rethrowErrors) {
         throw new SideEffectDeferRetryError("章节伏笔全量对账正在由其他任务执行，等待稍后重试。", 15_000);
       }
-      return;
+      return false;
     }
 
     const usePayoffReceiptToken = payoffReceipt.claimedMetadataJson !== undefined;
@@ -378,14 +411,14 @@ export class ChapterArtifactBackgroundSyncService {
     try {
       options.signal?.throwIfAborted();
       trigger = this.describePayoffReconcileTrigger({
-        chapterOrder: latestChapter.order,
+        chapterOrder: stage2Context.chapterOrder,
         artifactSyncMode,
         requiresFullReconcileFromDelta,
-        isVolumeTail: await this.isVolumeTail(novelId, latestChapter.order),
+        isVolumeTail: await this.isVolumeTail(novelId, stage2Context.chapterOrder),
       });
       await this.runTrackedActivity(novelId, stage2Context, "payoff_ledger", async () => {
         await payoffLedgerSyncService.syncLedger(novelId, {
-          chapterOrder: latestChapter.order,
+          chapterOrder: stage2Context.chapterOrder,
           sourceChapterId: chapterId,
           expectedContentHash: contentHash,
           signal: options.signal,
@@ -438,6 +471,7 @@ export class ChapterArtifactBackgroundSyncService {
         metadata: { trigger },
       });
     }
+    return true;
   }
 
   private buildDeltaCheckpointMetadata(
@@ -549,120 +583,7 @@ export class ChapterArtifactBackgroundSyncService {
     kind: PipelineBackgroundSyncKind,
     runner: () => Promise<void>,
   ): Promise<void> {
-    await this.updateBackgroundActivity(novelId, chapter, kind, "running");
-    try {
-      await runner();
-      await this.clearBackgroundActivity(novelId, chapter.chapterId, kind);
-    } catch (error) {
-      await this.clearBackgroundActivity(novelId, chapter.chapterId, kind);
-      throw error;
-    }
-  }
-
-  private async updateBackgroundActivity(
-    novelId: string,
-    chapter: ChapterBackgroundSyncContext,
-    kind: PipelineBackgroundSyncKind,
-    status: PipelineBackgroundSyncActivity["status"],
-  ): Promise<void> {
-    const jobRows = await this.findActiveJobsForChapter(novelId, chapter.chapterOrder);
-    if (jobRows.length === 0) {
-      return;
-    }
-
-    await Promise.all(jobRows.map(async (job) => {
-      const payload = parsePipelinePayload(job.payload);
-      const nextActivities = (payload.backgroundSync?.activities ?? [])
-        .filter((item) => item.kind !== kind)
-        .concat({
-          kind,
-          status,
-          chapterId: chapter.chapterId,
-          chapterOrder: chapter.chapterOrder,
-          chapterTitle: chapter.chapterTitle,
-          updatedAt: new Date().toISOString(),
-        })
-        .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-      await this.persistJobPayload(job.id, job.payload, payload, nextActivities);
-    }));
-  }
-
-  private async clearBackgroundActivity(
-    novelId: string,
-    chapterId: string,
-    kind: PipelineBackgroundSyncKind,
-  ): Promise<void> {
-    const jobRows = await prisma.generationJob.findMany({
-      where: {
-        novelId,
-        status: { in: ["queued", "running"] },
-      },
-      select: {
-        id: true,
-        payload: true,
-      },
-    });
-    if (jobRows.length === 0) {
-      return;
-    }
-
-    await Promise.all(jobRows.map(async (job) => {
-      const payload = parsePipelinePayload(job.payload);
-      const nextActivities = (payload.backgroundSync?.activities ?? [])
-        .filter((item) => !(item.kind === kind && item.chapterId === chapterId));
-      if (nextActivities.length === (payload.backgroundSync?.activities ?? []).length) {
-        const unchanged = nextActivities.every((item, index) => {
-          const previous = (payload.backgroundSync?.activities ?? [])[index];
-          return previous
-            && previous.kind === item.kind
-            && previous.chapterId === item.chapterId
-            && previous.status === item.status;
-        });
-        if (unchanged) {
-          return;
-        }
-      }
-      await this.persistJobPayload(job.id, job.payload, payload, nextActivities);
-    }));
-  }
-
-  private async persistJobPayload(
-    jobId: string,
-    currentPayloadString: string | null,
-    payload: PipelinePayload,
-    activities: PipelineBackgroundSyncActivity[],
-  ): Promise<void> {
-    const nextPayload: PipelinePayload = {
-      ...payload,
-      backgroundSync: activities.length > 0 ? { activities } : undefined,
-    };
-    const nextPayloadString = stringifyPipelinePayload(nextPayload);
-    if ((currentPayloadString ?? "") === nextPayloadString) {
-      return;
-    }
-    await prisma.generationJob.update({
-      where: { id: jobId },
-      data: {
-        payload: nextPayloadString,
-        heartbeatAt: new Date(),
-      },
-    }).catch(() => null);
-  }
-
-  private async findActiveJobsForChapter(novelId: string, chapterOrder: number) {
-    return prisma.generationJob.findMany({
-      where: {
-        novelId,
-        status: { in: ["queued", "running"] },
-        startOrder: { lte: chapterOrder },
-        endOrder: { gte: chapterOrder },
-      },
-      orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
-      select: {
-        id: true,
-        payload: true,
-      },
-    });
+    await this.activityTracker.runTrackedActivity(novelId, chapter, kind, runner);
   }
 }
 
