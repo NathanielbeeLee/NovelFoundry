@@ -7,7 +7,11 @@ import type {
   ModelRouteTaskType,
 } from "@novelfoundry/shared/types/novel";
 import { getLLM, resolveLLMClientOptions } from "./factory";
-import { ThinkTagStreamFilter } from "./reasoning";
+import {
+  isGeminiThinkingRequiredModel,
+  isThinkingCapableModel,
+  ThinkTagStreamFilter,
+} from "./reasoning";
 import { toText } from "../services/novel/novelP0Utils";
 import {
   getAutomaticProtocolCandidates,
@@ -128,6 +132,33 @@ function getStructuredFormatCandidates(input: {
   return fallbackOrder;
 }
 
+function resolvePlainProbePolicy(input: {
+  provider: LLMProvider;
+  model?: string;
+  baseURL?: string;
+}): {
+  maxTokens: number;
+  reasoningEnabled?: boolean;
+  reasoningEffort?: "low";
+} {
+  if (isGeminiThinkingRequiredModel(input.provider, input.model)) {
+    return {
+      maxTokens: 256,
+      reasoningEnabled: false,
+      reasoningEffort: "low",
+    };
+  }
+  if (isThinkingCapableModel(input.provider, input.baseURL, input.model)) {
+    return {
+      maxTokens: 128,
+      reasoningEnabled: false,
+    };
+  }
+  return {
+    maxTokens: 16,
+  };
+}
+
 async function testPlainConnection(input: {
   provider: LLMProvider;
   model?: string;
@@ -137,14 +168,26 @@ async function testPlainConnection(input: {
   requestProtocol?: ModelRouteRequestProtocol;
 }): Promise<LLMConnectivityStatus> {
   try {
+    const initialPolicy = resolvePlainProbePolicy({
+      provider: input.provider,
+      model: input.model,
+      baseURL: input.baseURL,
+    });
     const resolved = await resolveLLMClientOptions(input.provider, {
       apiKey: input.apiKey,
       authMode: input.authMode,
       baseURL: input.baseURL,
       model: input.model,
       temperature: 0.1,
-      maxTokens: 16,
+      maxTokens: initialPolicy.maxTokens,
+      ...(initialPolicy.reasoningEnabled !== undefined ? { reasoningEnabled: initialPolicy.reasoningEnabled } : {}),
+      ...(initialPolicy.reasoningEffort ? { reasoningEffort: initialPolicy.reasoningEffort } : {}),
       requestProtocol: input.requestProtocol,
+    });
+    const finalPolicy = resolvePlainProbePolicy({
+      provider: resolved.provider,
+      model: resolved.model,
+      baseURL: resolved.baseURL ?? input.baseURL,
     });
     const llm = await getLLM(input.provider, {
       apiKey: input.apiKey,
@@ -152,7 +195,9 @@ async function testPlainConnection(input: {
       baseURL: input.baseURL,
       model: resolved.model,
       temperature: 0.1,
-      maxTokens: 16,
+      maxTokens: finalPolicy.maxTokens,
+      ...(finalPolicy.reasoningEnabled !== undefined ? { reasoningEnabled: finalPolicy.reasoningEnabled } : {}),
+      ...(finalPolicy.reasoningEffort ? { reasoningEffort: finalPolicy.reasoningEffort } : {}),
       requestProtocol: resolved.requestProtocol,
     });
     const start = Date.now();

@@ -1,5 +1,6 @@
 import type { BaseMessageChunk } from "@langchain/core/messages";
 import { REASONING_EFFORTS, type LLMProvider, type ReasoningEffort } from "@novelfoundry/shared/types/llm";
+import type { EffectiveModelRequestProtocol } from "./protocols";
 import { isBuiltInProvider } from "./providers";
 
 const THINK_OPEN_TAG = "<think>";
@@ -8,6 +9,8 @@ const DEEPSEEK_HOST_PATTERN = /(?:^|:\/\/)(?:api\.)?deepseek\.com(?:\/|$)/i;
 const GLM_HOST_PATTERN = /(?:^|:\/\/)open\.bigmodel\.cn(?:\/|$)/i;
 const MINIMAX_HOST_PATTERN = /(?:^|:\/\/)(?:api\.)?minimax(?:i)?\.(?:io|com)(?:\/|$)/i;
 const MINIMAX_MODEL_PATTERN = /^minimax-m2(?:[.-]|$)/i;
+const GEMINI_THINKING_REQUIRED_PATTERN = /^gemini-(?:2\.5|3|4)(?:[.-]|$)/i;
+const GENERIC_THINKING_MODEL_PATTERN = /(?:^|\/)(?:o1|o3|o4|deepseek-r1|qwq|qwen3|claude-.*thinking)/i;
 
 export interface ProviderReasoningBehavior {
   reasoningEnabled: boolean;
@@ -138,18 +141,69 @@ export function isGlmThinkingModeProvider(
   return Boolean(normalizedBaseURL && GLM_HOST_PATTERN.test(normalizedBaseURL));
 }
 
+export function isGeminiThinkingRequiredModel(
+  provider: LLMProvider,
+  model?: string,
+): boolean {
+  const normalizedModel = normalizeOptionalText(model)?.toLowerCase().split("/").at(-1);
+  if (!normalizedModel || !GEMINI_THINKING_REQUIRED_PATTERN.test(normalizedModel)) {
+    return false;
+  }
+  // Gemini 2.5 Flash Lite can disable thinking; 2.5 Pro / 3.x / 4.x require minimum thinking effort.
+  if (normalizedModel.includes("2.5-flash-lite")) {
+    return false;
+  }
+  return provider === "gemini" || !isBuiltInProvider(provider) || normalizedModel.startsWith("gemini-");
+}
+
+export function isThinkingCapableModel(
+  provider: LLMProvider,
+  baseURL?: string,
+  model?: string,
+): boolean {
+  if (
+    isDeepSeekThinkingModeProvider(provider, baseURL, model)
+    || isGlmThinkingModeProvider(provider, baseURL, model)
+    || isMiniMaxCompatibleProvider(provider, baseURL, model)
+    || isGeminiThinkingRequiredModel(provider, model)
+  ) {
+    return true;
+  }
+  const normalizedModel = normalizeOptionalText(model)?.toLowerCase();
+  return Boolean(normalizedModel && GENERIC_THINKING_MODEL_PATTERN.test(normalizedModel));
+}
+
 export function resolveProviderReasoningBehavior(input: {
   provider: LLMProvider;
   baseURL: string;
   model: string;
   reasoningEnabled: boolean;
   reasoningEffort?: ReasoningEffort | null;
+  requestProtocol?: EffectiveModelRequestProtocol;
 }): ProviderReasoningBehavior {
   if (input.provider === "ollama") {
     return {
       reasoningEnabled: input.reasoningEnabled,
       reasoningEffort: null,
       modelKwargs: input.reasoningEnabled ? undefined : { reasoning_effort: "none" },
+      includeRawResponse: false,
+      usesAccumulatedStreamDeltas: false,
+    };
+  }
+
+  if (isGeminiThinkingRequiredModel(input.provider, input.model)) {
+    const effectiveEffort: ReasoningEffort = input.reasoningEnabled
+      ? normalizeReasoningEffort(input.reasoningEffort)
+      : "low";
+    const modelKwargs = input.requestProtocol === "openai_responses"
+      ? { reasoning: { effort: effectiveEffort } }
+      : input.requestProtocol === "anthropic"
+        ? undefined
+        : { reasoning_effort: effectiveEffort };
+    return {
+      reasoningEnabled: true,
+      reasoningEffort: effectiveEffort,
+      ...(modelKwargs ? { modelKwargs } : {}),
       includeRawResponse: false,
       usesAccumulatedStreamDeltas: false,
     };
@@ -170,6 +224,32 @@ export function resolveProviderReasoningBehavior(input: {
   }
   if (isDeepSeekThinkingModeProvider(input.provider, input.baseURL, input.model)) {
     const reasoningEffort = normalizeReasoningEffort(input.reasoningEffort);
+    if (input.requestProtocol === "openai_responses") {
+      return {
+        reasoningEnabled: input.reasoningEnabled,
+        reasoningEffort: input.reasoningEnabled ? reasoningEffort : null,
+        modelKwargs: {
+          reasoning: {
+            effort: input.reasoningEnabled ? reasoningEffort : "none",
+          },
+        },
+        includeRawResponse: false,
+        usesAccumulatedStreamDeltas: false,
+      };
+    }
+    if (input.requestProtocol === "anthropic") {
+      return {
+        reasoningEnabled: input.reasoningEnabled,
+        reasoningEffort: input.reasoningEnabled ? reasoningEffort : null,
+        modelKwargs: {
+          thinking: {
+            type: input.reasoningEnabled ? "enabled" : "disabled",
+          },
+        },
+        includeRawResponse: false,
+        usesAccumulatedStreamDeltas: false,
+      };
+    }
     return {
       reasoningEnabled: input.reasoningEnabled,
       reasoningEffort: input.reasoningEnabled ? reasoningEffort : null,

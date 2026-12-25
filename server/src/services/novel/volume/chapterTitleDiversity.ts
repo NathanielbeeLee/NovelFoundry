@@ -22,15 +22,39 @@ function normalizeChapterTitle(title: string): string {
     .replace(/\?/g, "？");
 }
 
+export interface ReservedChapterTitleEntry {
+  chapterOrder?: number | null;
+  title: string;
+}
+
 export function getChapterTitleCollisionIssue(
-  reservedTitles: string[],
+  reservedTitles: Array<string | ReservedChapterTitleEntry>,
   candidateTitles: string[],
+  candidateStartOrder?: number | null,
 ): string | null {
-  const reserved = new Set(reservedTitles.map(normalizeChapterTitle).filter(Boolean));
-  for (const title of candidateTitles) {
-    const normalized = normalizeChapterTitle(title);
+  const reserved = new Map<string, number | null>();
+  for (const entry of reservedTitles) {
+    const rawTitle = typeof entry === "string" ? entry : entry.title;
+    const order = typeof entry === "string" ? null : (entry.chapterOrder ?? null);
+    const normalized = normalizeChapterTitle(rawTitle);
+    if (normalized && !reserved.has(normalized)) {
+      reserved.set(normalized, order);
+    }
+  }
+  for (let index = 0; index < candidateTitles.length; index += 1) {
+    const normalized = normalizeChapterTitle(candidateTitles[index]);
     if (normalized && reserved.has(normalized)) {
-      return `章节标题出现重复：${normalized}。请确保每章标题唯一。`;
+      const existingOrder = reserved.get(normalized);
+      const currentOrder = typeof candidateStartOrder === "number" && Number.isFinite(candidateStartOrder)
+        ? candidateStartOrder + index
+        : null;
+      const locationHint = [
+        currentOrder != null ? `第 ${currentOrder} 章` : null,
+        existingOrder != null ? `与本卷第 ${existingOrder} 章重名` : null,
+      ].filter(Boolean).join("（") + (currentOrder != null && existingOrder != null ? "）" : "");
+      return locationHint
+        ? `章节标题出现重复：${normalized}（${locationHint}）。请确保每章标题唯一。`
+        : `章节标题出现重复：${normalized}。请确保每章标题唯一。`;
     }
   }
   return null;

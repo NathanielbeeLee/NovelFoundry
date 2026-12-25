@@ -17,6 +17,7 @@ interface AnthropicLLMOptions {
   temperature: number;
   maxTokens?: number;
   timeoutMs?: number;
+  modelKwargs?: Record<string, unknown>;
 }
 
 type AnthropicRole = "user" | "assistant";
@@ -202,6 +203,7 @@ export function createAnthropicLLM(options: AnthropicLLMOptions): {
           "anthropic-version": process.env.ANTHROPIC_VERSION ?? "2023-06-01",
         },
         body: JSON.stringify({
+          ...(options.modelKwargs ?? {}),
           model: options.model,
           max_tokens: options.maxTokens ?? 4096,
           temperature: options.temperature,

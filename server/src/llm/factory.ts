@@ -41,6 +41,7 @@ interface LLMOptions {
   baseURL?: string;
   authMode?: ProviderAuthMode;
   maxTokens?: number;
+  fallbackMaxTokens?: number;
   maxRetries?: number;
   timeoutMs?: number;
   reasoningEnabled?: boolean;
@@ -258,7 +259,7 @@ export async function resolveLLMClientOptions(
       resolvedTemperature = route.temperature;
     }
     if (options.maxTokens == null) {
-      resolvedMaxTokens = route.maxTokens;
+      resolvedMaxTokens = route.maxTokens ?? options.fallbackMaxTokens;
       hasConfiguredOutputLimit = route.maxTokens != null;
     }
     if (options.requestProtocol == null) {
@@ -335,6 +336,9 @@ export async function resolveLLMClientOptions(
       && structuredProfile.supportsReasoningToggle,
   );
   const reasoningEnabled = shouldForceDisableReasoning ? false : requestedReasoningEnabled;
+  if (resolvedMaxTokens == null && options.fallbackMaxTokens != null) {
+    resolvedMaxTokens = options.fallbackMaxTokens;
+  }
   let effectiveMaxTokens = resolvedMaxTokens;
   const modelCapacity = resolveModelCapacity(resolvedProvider, model, baseURL);
   effectiveMaxTokens = capOutputTokens(effectiveMaxTokens, modelCapacity);
@@ -363,6 +367,7 @@ export async function resolveLLMClientOptions(
     model,
     reasoningEnabled,
     reasoningEffort: options.reasoningEffort ?? dbSecret?.reasoningEffort ?? "high",
+    requestProtocol,
   });
   const modelKwargs = {
     ...(reasoningBehavior.modelKwargs ?? {}),
@@ -431,6 +436,7 @@ export function createLLMFromResolvedOptions(resolved: ResolvedLLMClientOptions)
       temperature: resolved.temperature,
       maxTokens: resolved.maxTokens,
       timeoutMs: resolved.timeoutMs,
+      modelKwargs: resolved.modelKwargs,
     }) as ChatOpenAI
     : createOpenAIProtocolClient({
       apiKey: resolved.apiKey ?? "ollama",

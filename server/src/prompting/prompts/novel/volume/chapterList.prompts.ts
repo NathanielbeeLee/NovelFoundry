@@ -11,6 +11,7 @@ import {
   isBlockingChapterTitleQualityIssue,
   isChapterTitleDuplicateIssue,
   isChapterTitleDiversityIssue,
+  type ReservedChapterTitleEntry,
 } from "../../../../services/novel/volume/chapterTitleDiversity";
 
 function safeJsonStringify(value: unknown): string {
@@ -62,14 +63,16 @@ function resolvePromptConfig(
       targetBeatKey?: string;
       targetBeatLabel?: string | null;
       isBookFinale?: boolean;
-      reservedChapterTitles?: string[];
+      targetChapterStartOrder?: number | null;
+      reservedChapterTitles?: Array<string | ReservedChapterTitleEntry>;
       },
 ): {
   targetChapterCount: number;
   targetBeatKey: string;
   targetBeatLabel: string;
   isBookFinale: boolean;
-  reservedChapterTitles: string[];
+  targetChapterStartOrder: number | null;
+  reservedChapterTitles: Array<string | ReservedChapterTitleEntry>;
 } {
   if (typeof input === "number") {
     return {
@@ -77,6 +80,7 @@ function resolvePromptConfig(
       targetBeatKey: "target_beat",
       targetBeatLabel: "目标节奏段",
       isBookFinale: false,
+      targetChapterStartOrder: null,
       reservedChapterTitles: [],
     };
   }
@@ -86,8 +90,27 @@ function resolvePromptConfig(
     targetBeatKey: input.targetBeatKey?.trim() || "target_beat",
     targetBeatLabel: input.targetBeatLabel?.trim() || "目标节奏段",
     isBookFinale: input.isBookFinale === true,
+    targetChapterStartOrder: input.targetChapterStartOrder ?? null,
     reservedChapterTitles: input.reservedChapterTitles ?? [],
   };
+}
+
+function formatReservedChapterTitleGuidance(
+  entries: Array<string | ReservedChapterTitleEntry>,
+): string {
+  const formatted = entries
+    .map((entry) => {
+      const title = (typeof entry === "string" ? entry : entry.title).trim();
+      if (!title) return "";
+      const order = typeof entry === "string" ? null : entry.chapterOrder;
+      return typeof order === "number" && Number.isFinite(order) ? `第${order}章《${title}》` : `《${title}》`;
+    })
+    .filter(Boolean);
+  if (formatted.length === 0) {
+    return "";
+  }
+  const capped = formatted.slice(-80);
+  return `本卷其余节奏段已占用章名（严禁重复）：${capped.join("、")}`;
 }
 
 /**
@@ -278,14 +301,21 @@ export function createVolumeChapterListPrompt(
         targetBeatKey?: string;
         targetBeatLabel?: string | null;
         isBookFinale?: boolean;
-        reservedChapterTitles?: string[];
+        targetChapterStartOrder?: number | null;
+        reservedChapterTitles?: Array<string | ReservedChapterTitleEntry>;
       },
 ): PromptAsset<
   VolumeChapterListPromptInput,
   ReturnType<typeof createVolumeChapterBeatBlockSchema>["_output"]
 > {
-  const { targetChapterCount, targetBeatKey, targetBeatLabel, isBookFinale = false, reservedChapterTitles } =
-    resolvePromptConfig(input);
+  const {
+    targetChapterCount,
+    targetBeatKey,
+    targetBeatLabel,
+    isBookFinale = false,
+    targetChapterStartOrder,
+    reservedChapterTitles,
+  } = resolvePromptConfig(input);
 
   return {
     id: "novel.volume.chapter_list",
@@ -465,10 +495,11 @@ export function createVolumeChapterListPrompt(
           "- 先在脑内规划章节功能分配与标题骨架配比，再输出完整章节块",
           "- 优先保证章节推进感、节奏承接、标题结构分散、摘要中的角色主动性与结尾牵引",
           "- 标题必须短促客观，不使用第一人称，不写成长句或剧情梗概",
+          formatReservedChapterTitleGuidance(reservedChapterTitles),
           "",
           "当前卷拆章上下文：",
           renderSelectedContextBlocks(context),
-        ].join("\n"),
+        ].filter((line) => line !== undefined).join("\n"),
       ),
     ],
 
@@ -509,6 +540,7 @@ export function createVolumeChapterListPrompt(
       const titleCollisionIssue = getChapterTitleCollisionIssue(
         reservedChapterTitles,
         output.chapters.map((chapter) => chapter.title),
+        targetChapterStartOrder,
       );
 
       if (titleCollisionIssue) {

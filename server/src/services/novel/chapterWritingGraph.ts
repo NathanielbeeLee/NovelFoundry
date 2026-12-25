@@ -257,7 +257,7 @@ export class ChapterWritingGraph {
         model: input.options.model,
         temperature: input.options.temperature ?? 0.8,
         reasoningEnabled: false,
-        maxTokens: input.reason === "output_limit" ? 3000 : 6000,
+        fallbackMaxTokens: input.reason === "output_limit" ? 4000 : 6000,
         signal: input.options.signal,
         streamPolicy: WRITER_STREAM_POLICY,
         novelId: input.novelId,
@@ -341,7 +341,7 @@ export class ChapterWritingGraph {
         model: input.options.model,
         temperature: input.options.temperature ?? 0.8,
         reasoningEnabled: false,
-        maxTokens: 6000,
+        fallbackMaxTokens: 6000,
         signal,
         streamPolicy: WRITER_STREAM_POLICY,
         novelId: input.novelId,
@@ -402,6 +402,14 @@ export class ChapterWritingGraph {
           } catch (error) {
             if (!(error instanceof StreamOutcomeError) || error.kind !== "output_limit" || signal.aborted || !error.partialContent.trim()) throw error;
             partial = error.partialContent;
+            graph.deps.logWarn("Chapter writer hit output_limit; attempting continuation recovery", {
+              novelId: input.novelId,
+              chapterId: input.chapter.id,
+              chapterOrder: input.chapter.order,
+              partialChars: countChapterCharacters(partial),
+              targetWordCount: targetRange.targetWordCount,
+              maxWordCount: targetRange.maxWordCount,
+            });
             try {
               const extended = await graph.enforceTargetLength({
                 novelId: input.novelId, novelTitle: input.novelTitle, chapter: input.chapter,

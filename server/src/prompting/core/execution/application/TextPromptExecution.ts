@@ -70,6 +70,7 @@ export async function streamTextPrompt<I>(input: {
       temperature: input.options?.temperature,
       reasoningEnabled: input.options?.reasoningEnabled,
       maxTokens: resolvePromptMaxTokens(input.asset as PromptAsset<unknown, unknown, unknown>, input.options),
+      fallbackMaxTokens: input.options?.fallbackMaxTokens,
       timeoutMs: input.options?.timeoutMs,
       ...(scope ? { maxRetries: 0 } : {}),
       taskType: input.asset.taskType,

@@ -2,6 +2,7 @@ import { prisma } from "../../../db/prisma";
 import type { LlmTokenUsageSnapshot } from "../../../llm/usageTracking";
 
 export const BOOK_ANALYSIS_BUDGET_EXCEEDED_CODE = "budget_exceeded";
+const DEFAULT_SECTION_RESERVATION_TOKENS = 1_500;
 
 export class BookAnalysisBudgetExceededError extends Error {
   constructor(
@@ -30,9 +31,49 @@ function readUsageTokens(usage: LlmTokenUsageSnapshot | null | undefined): numbe
 }
 
 export class BookAnalysisBudgetGuard {
+  private reservedInFlightTokens = 0;
+
   constructor(private readonly analysisId: string) {}
 
-  async onSectionFinished(usage: LlmTokenUsageSnapshot | null | undefined): Promise<void> {
+  /**
+   * Reserves an estimated token slice before launching a concurrent section LLM call
+   * so parallel sections cannot stampede past the configured budget ceiling.
+   */
+  async reserveBeforeSection(estimatedTokens = DEFAULT_SECTION_RESERVATION_TOKENS): Promise<number> {
+    const reserve = Math.max(1, Math.floor(estimatedTokens));
+    const current = await prisma.bookAnalysis.findUnique({
+      where: { id: this.analysisId },
+      select: { budgetTokens: true, usedTokens: true },
+    });
+    if (!current?.budgetTokens) {
+      return 0;
+    }
+    const usedTokens = current.usedTokens ?? 0;
+    if (usedTokens >= current.budgetTokens || usedTokens + this.reservedInFlightTokens >= current.budgetTokens) {
+      throw new BookAnalysisBudgetExceededError(
+        this.analysisId,
+        usedTokens + this.reservedInFlightTokens,
+        current.budgetTokens,
+      );
+    }
+    const remaining = Math.max(1, current.budgetTokens - usedTokens - this.reservedInFlightTokens);
+    const granted = Math.min(reserve, remaining);
+    this.reservedInFlightTokens += granted;
+    return granted;
+  }
+
+  releaseReservation(reservedTokens: number): void {
+    if (reservedTokens <= 0) {
+      return;
+    }
+    this.reservedInFlightTokens = Math.max(0, this.reservedInFlightTokens - reservedTokens);
+  }
+
+  async onSectionFinished(
+    usage: LlmTokenUsageSnapshot | null | undefined,
+    reservedTokens = 0,
+  ): Promise<void> {
+    this.releaseReservation(reservedTokens);
     const tokenCount = readUsageTokens(usage);
     const select = { budgetTokens: true, usedTokens: true } as const;
     if (tokenCount <= 0) {

@@ -29,10 +29,14 @@ import {
 } from "./shared/bookAnalysis.utils";
 import {
   AnalysisCancelledError,
+  AnalysisTimeoutError,
   ensureNotCancelled,
+  ensureWithinDeadline,
+  isAnalysisStillRunning,
   markCancelled,
   markFailed,
   markSucceeded,
+  resolveBookAnalysisTotalTimeoutMs,
   updateAnalysisProgress,
   withAnalysisHeartbeat,
 } from "./generation/lifecycle";
@@ -85,11 +89,16 @@ export class BookAnalysisGenerationService {
     }
 
     const activeSections = analysis.sections.filter((section) => !section.frozen);
+    const pendingSections = activeSections.filter((section) => section.status !== "succeeded");
+    const preCompletedCount = activeSections.length - pendingSections.length;
+    const initialProgress = activeSections.length === 0
+      ? 1
+      : Number((preCompletedCount / activeSections.length).toFixed(4));
     await prisma.bookAnalysis.update({
       where: { id: analysisId },
       data: {
         status: "running",
-        progress: activeSections.length === 0 ? 1 : 0,
+        progress: initialProgress,
         heartbeatAt: new Date(),
         currentStage: "loading_cache",
         currentItemKey: null,
@@ -99,8 +108,12 @@ export class BookAnalysisGenerationService {
       },
     });
 
-    if (activeSections.length === 0) {
-      await markSucceeded(analysisId, analysis.summary);
+    if (pendingSections.length === 0) {
+      const existingOverview = analysis.sections.find((section) => section.sectionKey === "overview");
+      const finalSummary = existingOverview
+        ? buildAnalysisSummaryFromContent(getEffectiveContent(existingOverview))
+        : analysis.summary;
+      await markSucceeded(analysisId, finalSummary);
       return;
     }
 
@@ -110,9 +123,12 @@ export class BookAnalysisGenerationService {
     const maxTokens = normalizeMaxTokens(analysis.maxTokens);
     const sourceScope = buildBookAnalysisSourceScope(analysis);
     const budgetGuard = new BookAnalysisBudgetGuard(analysisId);
+    const totalTimeoutMs = resolveBookAnalysisTotalTimeoutMs();
+    const deadlineMs = Date.now() + totalTimeoutMs;
 
     await withAnalysisHeartbeat(analysisId, async () => {
       try {
+        ensureWithinDeadline(deadlineMs, totalTimeoutMs);
         const notes = await this.getSourceNotes({
           analysisId,
           documentVersionId: analysis.documentVersionId,
@@ -129,26 +145,33 @@ export class BookAnalysisGenerationService {
           analysis.documentVersion.content,
         );
 
-        let completedSections = 0;
+        let completedSections = preCompletedCount;
         const errors: string[] = [];
         let summary = analysis.summary;
 
-        const overviewSection = activeSections.find((section) => section.sectionKey === "overview");
+        const overviewSection = pendingSections.find((section) => section.sectionKey === "overview");
         const remainingSections = overviewSection
-          ? activeSections.filter((section) => section.sectionKey !== "overview")
-          : activeSections;
+          ? pendingSections.filter((section) => section.sectionKey !== "overview")
+          : pendingSections;
         const overviewProgressEnd = overviewSection
           ? getOverviewProgressEnd(activeSections.length)
-          : getSectionStageProgress(0, activeSections.length);
-        let overviewContext: BookAnalysisOverviewContext | null = null;
+          : getSectionStageProgress(completedSections, activeSections.length);
+        const existingOverviewSection = analysis.sections.find((section) => section.sectionKey === "overview");
+        let overviewContext: BookAnalysisOverviewContext | null = !overviewSection && existingOverviewSection?.status === "succeeded"
+          ? buildOverviewContextFromSection(existingOverviewSection)
+          : null;
+        if (!overviewSection && existingOverviewSection?.status === "succeeded" && !summary) {
+          summary = buildAnalysisSummaryFromContent(getEffectiveContent(existingOverviewSection));
+        }
 
         if (overviewSection) {
           await ensureNotCancelled(analysisId);
+          ensureWithinDeadline(deadlineMs, totalTimeoutMs);
           await updateAnalysisProgress(analysisId, {
             stage: "generating_overview",
-            progress: getSectionStageProgress(0, activeSections.length),
+            progress: getSectionStageProgress(completedSections, activeSections.length),
             itemKey: overviewSection.sectionKey,
-            itemLabel: formatSectionProgressLabel(1, activeSections.length, overviewSection.title),
+            itemLabel: formatSectionProgressLabel(completedSections + 1, activeSections.length, overviewSection.title),
           });
 
           await prisma.bookAnalysisSection.update({
@@ -163,7 +186,9 @@ export class BookAnalysisGenerationService {
             },
           });
 
+          let reservedTokens = 0;
           try {
+            reservedTokens = await budgetGuard.reserveBeforeSection();
             const generated = await this.sectionWriter.generateSection(
               "overview",
               notes,
@@ -176,6 +201,7 @@ export class BookAnalysisGenerationService {
                 sectionFocusInstruction: overviewSection.focusInstruction,
               },
             );
+            await ensureNotCancelled(analysisId);
             const evidence = bindEvidenceToDocumentChapters(
               generated.evidence,
               documentChapters,
@@ -183,48 +209,54 @@ export class BookAnalysisGenerationService {
             );
             overviewContext = buildOverviewContext(generated);
 
-            await prisma.bookAnalysisSection.update({
-              where: {
-                analysisId_sectionKey: {
-                  analysisId,
-                  sectionKey: overviewSection.sectionKey,
+            if (await isAnalysisStillRunning(analysisId)) {
+              await prisma.bookAnalysisSection.update({
+                where: {
+                  analysisId_sectionKey: {
+                    analysisId,
+                    sectionKey: overviewSection.sectionKey,
+                  },
                 },
-              },
-              data: {
-                status: "succeeded",
-                aiContent: generated.markdown,
-                structuredDataJson: encodeStructuredData(generated.structuredData),
-                normalizationWarningsJson: encodeNormalizationWarnings(generated.normalizationWarnings),
-                evidenceJson: encodeEvidence(evidence),
-              },
-            });
+                data: {
+                  status: "succeeded",
+                  aiContent: generated.markdown,
+                  structuredDataJson: encodeStructuredData(generated.structuredData),
+                  normalizationWarningsJson: encodeNormalizationWarnings(generated.normalizationWarnings),
+                  evidenceJson: encodeEvidence(evidence),
+                },
+              });
+            }
 
             summary = buildAnalysisSummaryFromContent(generated.markdown);
-            await budgetGuard.onSectionFinished(generated.tokenUsage);
+            await budgetGuard.onSectionFinished(generated.tokenUsage, reservedTokens);
+            reservedTokens = 0;
           } catch (error) {
-            if (error instanceof AnalysisCancelledError || error instanceof BookAnalysisBudgetExceededError) {
+            budgetGuard.releaseReservation(reservedTokens);
+            if (error instanceof AnalysisCancelledError || error instanceof BookAnalysisBudgetExceededError || error instanceof AnalysisTimeoutError) {
               throw error;
             }
             overviewContext = null;
             errors.push(`${overviewSection.title}: ${error instanceof Error ? error.message : "Unknown error"}`);
-            await prisma.bookAnalysisSection.update({
-              where: {
-                analysisId_sectionKey: {
-                  analysisId,
-                  sectionKey: overviewSection.sectionKey,
+            if (await isAnalysisStillRunning(analysisId)) {
+              await prisma.bookAnalysisSection.update({
+                where: {
+                  analysisId_sectionKey: {
+                    analysisId,
+                    sectionKey: overviewSection.sectionKey,
+                  },
                 },
-              },
-              data: {
-                status: "failed",
-              },
-            });
+                data: {
+                  status: "failed",
+                },
+              });
+            }
           } finally {
             completedSections += 1;
             await updateAnalysisProgress(analysisId, {
               stage: "generating_overview",
               progress: overviewProgressEnd,
               itemKey: overviewSection.sectionKey,
-              itemLabel: formatSectionProgressLabel(1, activeSections.length, overviewSection.title),
+              itemLabel: formatSectionProgressLabel(completedSections, activeSections.length, overviewSection.title),
             });
           }
 
@@ -236,6 +268,7 @@ export class BookAnalysisGenerationService {
           const sectionIndex = activeSections.findIndex((item) => item.sectionKey === section.sectionKey);
           const displayIndex = sectionIndex >= 0 ? sectionIndex + 1 : completedSections + 1;
           await ensureNotCancelled(analysisId);
+          ensureWithinDeadline(deadlineMs, totalTimeoutMs);
           await updateAnalysisProgress(analysisId, {
             stage: "generating_sections",
             progress: overviewSection
@@ -257,7 +290,9 @@ export class BookAnalysisGenerationService {
             },
           });
 
+          let reservedTokens = 0;
           try {
+            reservedTokens = await budgetGuard.reserveBeforeSection();
             const generated = await this.sectionWriter.generateSection(
               section.sectionKey as BookAnalysisSectionKey,
               notes,
@@ -271,45 +306,52 @@ export class BookAnalysisGenerationService {
                 sectionFocusInstruction: section.focusInstruction,
               },
             );
+            await ensureNotCancelled(analysisId);
             const evidence = bindEvidenceToDocumentChapters(
               generated.evidence,
               documentChapters,
               analysis.documentVersion.content,
             );
 
-            await prisma.bookAnalysisSection.update({
-              where: {
-                analysisId_sectionKey: {
-                  analysisId,
-                  sectionKey: section.sectionKey,
+            if (await isAnalysisStillRunning(analysisId)) {
+              await prisma.bookAnalysisSection.update({
+                where: {
+                  analysisId_sectionKey: {
+                    analysisId,
+                    sectionKey: section.sectionKey,
+                  },
                 },
-              },
-              data: {
-                status: "succeeded",
-                aiContent: generated.markdown,
-                structuredDataJson: encodeStructuredData(generated.structuredData),
-                normalizationWarningsJson: encodeNormalizationWarnings(generated.normalizationWarnings),
-                evidenceJson: encodeEvidence(evidence),
-              },
-            });
-            await budgetGuard.onSectionFinished(generated.tokenUsage);
+                data: {
+                  status: "succeeded",
+                  aiContent: generated.markdown,
+                  structuredDataJson: encodeStructuredData(generated.structuredData),
+                  normalizationWarningsJson: encodeNormalizationWarnings(generated.normalizationWarnings),
+                  evidenceJson: encodeEvidence(evidence),
+                },
+              });
+            }
+            await budgetGuard.onSectionFinished(generated.tokenUsage, reservedTokens);
+            reservedTokens = 0;
 
           } catch (error) {
-            if (error instanceof AnalysisCancelledError || error instanceof BookAnalysisBudgetExceededError) {
+            budgetGuard.releaseReservation(reservedTokens);
+            if (error instanceof AnalysisCancelledError || error instanceof BookAnalysisBudgetExceededError || error instanceof AnalysisTimeoutError) {
               throw error;
             }
             errors.push(`${section.title}: ${error instanceof Error ? error.message : "Unknown error"}`);
-            await prisma.bookAnalysisSection.update({
-              where: {
-                analysisId_sectionKey: {
-                  analysisId,
-                  sectionKey: section.sectionKey,
+            if (await isAnalysisStillRunning(analysisId)) {
+              await prisma.bookAnalysisSection.update({
+                where: {
+                  analysisId_sectionKey: {
+                    analysisId,
+                    sectionKey: section.sectionKey,
+                  },
                 },
-              },
-              data: {
-                status: "failed",
-              },
-            });
+                data: {
+                  status: "failed",
+                },
+              });
+            }
           } finally {
             completedSections += 1;
             completedRemainingSections += 1;
@@ -432,41 +474,52 @@ export class BookAnalysisGenerationService {
           ? null
           : buildOverviewContextFromSection(analysis.sections.find((item) => item.sectionKey === "overview"));
 
-        const generated = await this.sectionWriter.generateSection(
-          sectionKey,
-          notes,
-          provider,
-          model,
-          temperature,
-          maxTokens,
-          {
-            overviewContext,
-            userFocusInstruction: analysis.userFocusInstruction,
-            sectionFocusInstruction: section.focusInstruction,
-          },
-        );
+        await ensureNotCancelled(analysisId);
+        const singleReserved = await budgetGuard.reserveBeforeSection();
+        let generated;
+        try {
+          generated = await this.sectionWriter.generateSection(
+            sectionKey,
+            notes,
+            provider,
+            model,
+            temperature,
+            maxTokens,
+            {
+              overviewContext,
+              userFocusInstruction: analysis.userFocusInstruction,
+              sectionFocusInstruction: section.focusInstruction,
+            },
+          );
+          await ensureNotCancelled(analysisId);
+        } catch (sectionError) {
+          budgetGuard.releaseReservation(singleReserved);
+          throw sectionError;
+        }
         const evidence = bindEvidenceToDocumentChapters(
           generated.evidence,
           documentChapters,
           analysis.documentVersion.content,
         );
 
-        await prisma.bookAnalysisSection.update({
-          where: {
-            analysisId_sectionKey: {
-              analysisId,
-              sectionKey,
+        if (await isAnalysisStillRunning(analysisId)) {
+          await prisma.bookAnalysisSection.update({
+            where: {
+              analysisId_sectionKey: {
+                analysisId,
+                sectionKey,
+              },
             },
-          },
-          data: {
-            status: "succeeded",
-            aiContent: generated.markdown,
-            structuredDataJson: encodeStructuredData(generated.structuredData),
-            normalizationWarningsJson: encodeNormalizationWarnings(generated.normalizationWarnings),
-            evidenceJson: encodeEvidence(evidence),
-          },
-        });
-        await budgetGuard.onSectionFinished(generated.tokenUsage);
+            data: {
+              status: "succeeded",
+              aiContent: generated.markdown,
+              structuredDataJson: encodeStructuredData(generated.structuredData),
+              normalizationWarningsJson: encodeNormalizationWarnings(generated.normalizationWarnings),
+              evidenceJson: encodeEvidence(evidence),
+            },
+          });
+        }
+        await budgetGuard.onSectionFinished(generated.tokenUsage, singleReserved);
 
         const sectionStatuses = await prisma.bookAnalysisSection.findMany({
           where: { analysisId },
@@ -488,13 +541,19 @@ export class BookAnalysisGenerationService {
                 },
               );
 
+        await ensureNotCancelled(analysisId);
+        const hasFailedSection = sectionStatuses.some((item) => !item.frozen && item.status === "failed");
+        const hasPendingSection = sectionStatuses.some((item) => !item.frozen && item.status !== "succeeded" && item.status !== "failed");
+        const finalSingleStatus = hasFailedSection || hasPendingSection ? "failed" : "succeeded";
         await prisma.bookAnalysis.update({
           where: { id: analysisId },
           data: {
-            status: sectionStatuses.some((item) => !item.frozen && item.status === "failed") ? "failed" : "succeeded",
-            progress: 1,
+            status: finalSingleStatus,
+            progress: hasPendingSection
+              ? Number((sectionStatuses.filter((item) => item.frozen || item.status === "succeeded").length / Math.max(sectionStatuses.length, 1)).toFixed(4))
+              : 1,
             summary: buildAnalysisSummaryFromContent(overview),
-            lastError: null,
+            lastError: hasPendingSection ? "仍有未完成的小节，请继续执行整份拆书以补齐。" : null,
             heartbeatAt: null,
             currentStage: null,
             currentItemKey: null,
@@ -552,7 +611,9 @@ export class BookAnalysisGenerationService {
     const result = await this.sourceCacheService.getOrBuildSourceNotes({
       ...input,
       ensureNotCancelled: () => ensureNotCancelled(input.analysisId),
-      onProgress: (update) => updateAnalysisProgress(input.analysisId, update),
+      onProgress: async (update) => {
+        await updateAnalysisProgress(input.analysisId, update);
+      },
     });
     return result.notes;
   }
