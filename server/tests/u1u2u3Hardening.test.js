@@ -247,7 +247,21 @@ test("U2: full_volume beat chunking propagates earlier beat titles and reports c
 
 test("U3: BookAnalysisBudgetGuard reserves concurrent slots and prevents oversubscription", async () => {
   const origFind = prisma.bookAnalysis.findUnique;
-  prisma.bookAnalysis.findUnique = async () => ({ budgetTokens: 2000, usedTokens: 500 });
+  const origUpdateMany = prisma.bookAnalysis.updateMany;
+  let usedTokens = 500;
+  const budgetTokens = 2000;
+  prisma.bookAnalysis.findUnique = async () => ({ budgetTokens, usedTokens });
+  prisma.bookAnalysis.updateMany = async ({ where, data }) => {
+    if (typeof where?.usedTokens?.lte === "number" && usedTokens <= where.usedTokens.lte) {
+      usedTokens += data.usedTokens.increment;
+      return { count: 1 };
+    }
+    if (typeof where?.usedTokens?.gte === "number" && usedTokens >= where.usedTokens.gte) {
+      usedTokens -= data.usedTokens.decrement;
+      return { count: 1 };
+    }
+    return { count: 0 };
+  };
   try {
     const guard = new BookAnalysisBudgetGuard("ba-1");
     const r1 = await guard.reserveBeforeSection(1500);
@@ -256,11 +270,12 @@ test("U3: BookAnalysisBudgetGuard reserves concurrent slots and prevents oversub
       () => guard.reserveBeforeSection(1500),
       BookAnalysisBudgetExceededError,
     );
-    guard.releaseReservation(r1);
+    await guard.releaseReservation(r1);
     const r2 = await guard.reserveBeforeSection(1000);
     assert.equal(r2, 1000);
   } finally {
     prisma.bookAnalysis.findUnique = origFind;
+    prisma.bookAnalysis.updateMany = origUpdateMany;
   }
 });
 

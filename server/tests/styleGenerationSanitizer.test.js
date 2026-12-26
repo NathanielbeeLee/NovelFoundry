@@ -166,12 +166,15 @@ function safeLlmContext() {
   return context;
 }
 
-test("generation resolution preserves existing AI guidance and source assets", () => {
+test("generation resolution preserves existing AI guidance while stripping raw sourceContent", () => {
   const context = safeLlmContext();
   const original = structuredClone(context);
   const profile = resolveStyleGenerationProfile(context);
   assert.equal(profile, context.sanitizedGenerationProfile);
-  assert.deepEqual(sanitizeStyleContextForGeneration(context), context);
+  const sanitized = sanitizeStyleContextForGeneration(context);
+  const expectedSanitized = structuredClone(context);
+  expectedSanitized.matchedBindings[0].styleProfile.sourceContent = null;
+  assert.deepEqual(sanitized, expectedSanitized);
   assert.deepEqual(context, original);
   const raw = styleContext();
   const rawOriginal = structuredClone(raw);

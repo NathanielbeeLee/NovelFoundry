@@ -1,5 +1,7 @@
 import type { PayoffLedgerItem, PayoffLedgerStatus } from "@novelfoundry/shared/types/payoffLedger";
 import { prisma as defaultPrisma } from "../../../db/prisma";
+import { AppError } from "../../../middleware/errorHandler";
+import { lockProjectionSourceRow } from "../../../modules/novel/quality/sourceRowLock";
 import { buildContentHash } from "../../novel/artifacts/domain/ChapterSourceIdentity";
 import { loadFoldedHistoricalState } from "../../state/folding";
 import {
@@ -218,51 +220,95 @@ export function buildBoundedReconcileWindow(input: {
     }
   }
 
-  const windowedLedgerKeys = new Set<string>();
-  const referencedChapterIds = new Set<string>();
+  const inWindowCandidates: Array<{ row: ReconcileLedgerRowLike; priority: number }> = [];
   for (const row of openRows) {
+    const recentTouch = typeof input.chapterOrder === "number"
+      && typeof row.lastTouchedChapterOrder === "number"
+      && Math.abs(input.chapterOrder - row.lastTouchedChapterOrder) <= 20;
+    const dueSoon = typeof input.chapterOrder === "number"
+      && typeof row.targetEndChapterOrder === "number"
+      && row.targetEndChapterOrder <= input.chapterOrder + 15;
+    const activeStart = typeof input.chapterOrder === "number"
+      && typeof row.targetStartChapterOrder === "number"
+      && row.targetStartChapterOrder <= input.chapterOrder + 10;
+    const seededInWindow = typeof row.firstSeenChapterOrder === "number"
+      && windowChapterOrders.has(row.firstSeenChapterOrder);
     const inCurrentRange = typeof input.chapterOrder !== "number"
-      || (typeof row.lastTouchedChapterOrder === "number" && Math.abs(input.chapterOrder - row.lastTouchedChapterOrder) <= 20)
-      || (typeof row.targetEndChapterOrder === "number" && row.targetEndChapterOrder <= input.chapterOrder + 15)
-      || (typeof row.targetStartChapterOrder === "number" && row.targetStartChapterOrder <= input.chapterOrder + 10)
-      || (typeof row.firstSeenChapterOrder === "number" && windowChapterOrders.has(row.firstSeenChapterOrder))
+      || recentTouch
+      || dueSoon
+      || activeStart
+      || seededInWindow
       || row.currentStatus === "overdue"
       || row.currentStatus === "pending_payoff";
     if (inCurrentRange) {
-      windowedLedgerKeys.add(row.ledgerKey);
-      if (row.setupChapterId) referencedChapterIds.add(row.setupChapterId);
-      if (row.payoffChapterId) referencedChapterIds.add(row.payoffChapterId);
+      const priority = row.currentStatus === "overdue"
+        ? 400
+        : recentTouch
+          ? 350
+          : dueSoon || row.currentStatus === "pending_payoff"
+            ? 300
+            : seededInWindow
+              ? 200
+              : 100;
+      inWindowCandidates.push({ row, priority });
     }
   }
 
-  // Keep windowed chapterPayoffRefs bounded so 300-chapter novels never explode Stage 2 prompt size.
-  const chapterRefLines: string[] = [];
+  // Strictly bound active reconciliation window to at most 60 prioritized rows so every
+  // windowed row has its chapter evidence included and excess rows stay out_of_window_preserve.
+  const MAX_WINDOWED_LEDGER_ROWS = 60;
+  inWindowCandidates.sort((left, right) => right.priority - left.priority
+    || (right.row.lastTouchedChapterOrder ?? 0) - (left.row.lastTouchedChapterOrder ?? 0));
+  const selectedWindowRows = inWindowCandidates.slice(0, MAX_WINDOWED_LEDGER_ROWS).map((entry) => entry.row);
+
+  const windowedLedgerKeys = new Set<string>();
+  const referencedChapterIds = new Set<string>();
+  for (const row of selectedWindowRows) {
+    windowedLedgerKeys.add(row.ledgerKey);
+    if (row.setupChapterId) referencedChapterIds.add(row.setupChapterId);
+    if (row.payoffChapterId) referencedChapterIds.add(row.payoffChapterId);
+  }
+
+  // Keep windowed chapterPayoffRefs bounded while guaranteeing evidence for referenced windowed rows.
+  const requiredRefLines: string[] = [];
+  const volumeWindowRefLines: string[] = [];
   for (const volume of input.volumeRows) {
     const inVolumeWindow = windowVolumeIds.has(volume.id);
     for (const chapter of volume.chapters) {
       const refs = input.parsePayoffRefs(chapter.payoffRefsJson);
       if (refs.length === 0) continue;
-      if (inVolumeWindow || referencedChapterIds.has(chapter.id)) {
-        chapterRefLines.push(
-          `第${chapter.chapterOrder}章《${chapter.title}》 | ${refs.map((item) => input.compactText(item, "无")).join("；")}`,
-        );
+      const line = `第${chapter.chapterOrder}章《${chapter.title}》 | ${refs.map((item) => input.compactText(item, "无")).join("；")}`;
+      if (referencedChapterIds.has(chapter.id)) {
+        requiredRefLines.push(line);
+      } else if (inVolumeWindow) {
+        volumeWindowRefLines.push(line);
       }
     }
   }
+  const chapterRefLines = [
+    ...requiredRefLines,
+    ...volumeWindowRefLines.slice(-Math.max(20, 80 - requiredRefLines.length)),
+  ];
 
-  const indexLines = openRows.slice(0, 80).map((row) => [
-    `key=${row.ledgerKey}`,
-    `title=${input.compactText(row.title)}`,
-    `status=${row.currentStatus}`,
-    row.targetStartChapterOrder || row.targetEndChapterOrder
-      ? `window=${row.targetStartChapterOrder ?? "?"}-${row.targetEndChapterOrder ?? "?"}`
-      : "",
-    row.lastTouchedChapterOrder ? `lastTouch=第${row.lastTouchedChapterOrder}章` : "",
-    windowedLedgerKeys.has(row.ledgerKey) ? "scope=in_window" : "scope=out_of_window_preserve",
-  ].filter(Boolean).join(" | "));
+  // Keep ALL existing ledger items (open + closed) in the compact identity index so Stage 2
+  // never loses track of existing keys on 100+ item novels and never duplicates keys.
+  const indexLines = openRows.map((row) => (
+    windowedLedgerKeys.has(row.ledgerKey)
+      ? [
+          `key=${row.ledgerKey}`,
+          `title=${input.compactText(row.title)}`,
+          `status=${row.currentStatus}`,
+          row.targetStartChapterOrder || row.targetEndChapterOrder
+            ? `window=${row.targetStartChapterOrder ?? "?"}-${row.targetEndChapterOrder ?? "?"}`
+            : "",
+          row.lastTouchedChapterOrder ? `lastTouch=第${row.lastTouchedChapterOrder}章` : "",
+          "scope=in_window",
+        ].filter(Boolean).join(" | ")
+      : `key=${row.ledgerKey} | title=${input.compactText(row.title)} | status=${row.currentStatus} | scope=out_of_window_preserve`
+  ));
 
   const closedSummary = closedKeys.length > 0
-    ? `已终态键（勿重复建账或复活人工弃线）：${closedKeys.slice(0, 60).join("、")}`
+    ? `已终态键（勿重复建账或复活人工弃线）：${closedKeys.join("、")}`
     : "";
 
   const existingLedgerIndexText = [
@@ -272,7 +318,7 @@ export function buildBoundedReconcileWindow(input: {
 
   return {
     existingLedgerIndexText,
-    chapterPayoffRefsText: chapterRefLines.slice(-60).join("\n\n") || "无",
+    chapterPayoffRefsText: chapterRefLines.join("\n\n") || "无",
     windowedLedgerKeys,
     retiredLedgerKeys,
   };
@@ -364,6 +410,7 @@ export async function retirePayoffLedgerItemByUser(input: {
   db?: typeof defaultPrisma;
 }): Promise<boolean> {
   const execute = async (db: Pick<typeof defaultPrisma, "payoffLedgerItem"> & Partial<Pick<typeof defaultPrisma, "openConflict">>) => {
+    await lockProjectionSourceRow(db as any, "novel", input.novelId, input.novelId);
     const row = await db.payoffLedgerItem.findUnique({
       where: { novelId_ledgerKey: { novelId: input.novelId, ledgerKey: input.ledgerKey } },
     });
@@ -385,19 +432,32 @@ export async function retirePayoffLedgerItemByUser(input: {
         currentStatus: "failed",
         statusReason: retirementReason,
         evidenceJson: nextEvidenceJson,
+        riskSignalsJson: "[]",
         updatedAt: new Date(),
       },
     });
-    if (typeof db.openConflict?.updateMany === "function") {
-      await db.openConflict.updateMany({
+    if (typeof db.openConflict?.findMany === "function" && typeof db.openConflict?.updateMany === "function") {
+      const openConflicts = await db.openConflict.findMany({
         where: {
           novelId: input.novelId,
           sourceType: "payoff_ledger",
           status: "open",
-          conflictKey: { startsWith: `payoff:${input.ledgerKey}:` },
         },
-        data: { status: "resolved" },
+        select: { id: true, conflictKey: true },
       });
+      const exactConflictIds = openConflicts
+        .filter((conflict) => {
+          if (!conflict.conflictKey?.startsWith("payoff:")) return false;
+          const parts = conflict.conflictKey.split(":");
+          return parts.length >= 3 && parts.slice(1, -1).join(":") === input.ledgerKey;
+        })
+        .map((conflict) => conflict.id);
+      if (exactConflictIds.length > 0) {
+        await db.openConflict.updateMany({
+          where: { id: { in: exactConflictIds } },
+          data: { status: "resolved" },
+        });
+      }
     }
     return true;
   };
@@ -415,10 +475,14 @@ export async function restoreUserRetiredPayoffLedgerItem(input: {
   db?: typeof defaultPrisma;
 }): Promise<boolean> {
   const execute = async (db: Pick<typeof defaultPrisma, "payoffLedgerItem">) => {
+    await lockProjectionSourceRow(db as any, "novel", input.novelId, input.novelId);
     const row = await db.payoffLedgerItem.findUnique({
       where: { novelId_ledgerKey: { novelId: input.novelId, ledgerKey: input.ledgerKey } },
     });
     if (!row) return false;
+    if (!isUserRetiredPayoff(row.evidenceJson)) {
+      throw new AppError("Only user-retired payoff ledger items can be restored.", 409);
+    }
     const { publicEvidence } = splitPayoffEvidenceAndHostMetadata(row.evidenceJson);
     const nextEvidenceJson = mergePayoffEvidenceWithHostMetadata({
       nextPublicEvidence: publicEvidence,
@@ -431,6 +495,7 @@ export async function restoreUserRetiredPayoffLedgerItem(input: {
         currentStatus: input.restoreStatus ?? "pending_payoff",
         statusReason: "作者显式恢复跟踪。",
         evidenceJson: nextEvidenceJson,
+        riskSignalsJson: "[]",
         updatedAt: new Date(),
       },
     });

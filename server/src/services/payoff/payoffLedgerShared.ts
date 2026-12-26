@@ -6,7 +6,10 @@ import type {
   PayoffLedgerStatus,
   PayoffLedgerSummary,
 } from "@novelfoundry/shared/types/payoffLedger";
-import { splitPayoffEvidenceAndHostMetadata } from "./domain/payoffHostMetadata";
+import {
+  isUserRetiredPayoff,
+  splitPayoffEvidenceAndHostMetadata,
+} from "./domain/payoffHostMetadata";
 
 type PayoffLedgerRowLike = {
   id: string;
@@ -227,6 +230,7 @@ export function mapPayoffLedgerRow(row: PayoffLedgerRowLike): PayoffLedgerItem {
     evidence: splitPayoffEvidenceAndHostMetadata(row.evidenceJson).publicEvidence,
     riskSignals: safeParseJson<PayoffLedgerRiskSignal[]>(row.riskSignalsJson, []),
     statusReason: row.statusReason,
+    isUserRetired: isUserRetiredPayoff(row.evidenceJson),
     confidence: row.confidence,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -347,6 +351,9 @@ export function buildSyntheticPayoffIssues(
   }
 
   for (const item of items) {
+    if (item.isUserRetired || item.currentStatus === "failed") {
+      continue;
+    }
     for (const signal of item.riskSignals) {
       if (
         signal.code !== "payoff_paid_without_setup"

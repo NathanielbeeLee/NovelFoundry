@@ -188,6 +188,38 @@ export function normalizeLedgerKey(title: string, fallback: string): string {
   return base || fallback;
 }
 
+/**
+ * Matches Stage 1 payoff delta keys against existing canonical `ledgerKey` rows first
+ * (exact, case-insensitive, or normalized-equivalent such as `jade-origin` vs `jade_origin`)
+ * so Stage 1 updates existing/retired rows instead of creating punctuation-normalized duplicates.
+ */
+export function resolveStage1PayoffLedgerKey(
+  rawLedgerKey: string | null | undefined,
+  title: string,
+  chapterOrder: number,
+  existingLedgerKeys: Iterable<string>,
+): string {
+  const existingList = Array.from(existingLedgerKeys);
+  const trimmedRaw = compactText(rawLedgerKey);
+  if (trimmedRaw) {
+    const exact = existingList.find((key) => key === trimmedRaw);
+    if (exact) {
+      return exact;
+    }
+    const lowerRaw = trimmedRaw.toLowerCase();
+    const caseMatch = existingList.find((key) => key.toLowerCase() === lowerRaw);
+    if (caseMatch) {
+      return caseMatch;
+    }
+  }
+  const normalizedCandidate = normalizeLedgerKey(
+    trimmedRaw,
+    normalizeLedgerKey(title, `chapter_${chapterOrder}_payoff`),
+  );
+  const normalizedMatch = existingList.find((key) => normalizeLedgerKey(key, "") === normalizedCandidate);
+  return normalizedMatch ?? normalizedCandidate;
+}
+
 export function stringifyChapterResourceText(items: Awaited<ReturnType<typeof characterResourceLedgerService.listResources>>): string {
   return items.slice(0, 20).map((item) => [
     `- ${compactPromptText(item.name, 120)}`,

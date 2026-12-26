@@ -200,7 +200,7 @@ export default function BookPayoffLedgerCard(props: BookPayoffLedgerCardProps) {
                           <Badge variant="outline">{formatWindow(item)}</Badge>
                         </div>
                         {novelId && item.currentStatus !== "paid_off" ? (
-                          item.currentStatus === "failed" ? (
+                          item.isUserRetired ? (
                             <Button
                               type="button"
                               size="sm"
@@ -211,7 +211,7 @@ export default function BookPayoffLedgerCard(props: BookPayoffLedgerCardProps) {
                             >
                               {mutatingLedgerKey === item.ledgerKey ? "恢复中..." : "恢复跟踪"}
                             </Button>
-                          ) : (
+                          ) : item.currentStatus !== "failed" ? (
                             <Button
                               type="button"
                               size="sm"
@@ -226,7 +226,7 @@ export default function BookPayoffLedgerCard(props: BookPayoffLedgerCardProps) {
                             >
                               {mutatingLedgerKey === item.ledgerKey ? "处理中..." : "标记退场"}
                             </Button>
-                          )
+                          ) : null
                         ) : null}
                       </div>
                       <div className="mt-2 text-xs text-muted-foreground">{item.summary}</div>

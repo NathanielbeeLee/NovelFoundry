@@ -1,3 +1,8 @@
+import {
+  mergePayoffEvidenceWithHostMetadata,
+  splitPayoffEvidenceAndHostMetadata,
+} from "./payoffHostMetadata";
+
 type PayoffTemporalRow = {
   currentStatus: "setup" | "hinted" | "pending_payoff" | "paid_off" | "failed" | "overdue";
   summary: string;
@@ -169,6 +174,7 @@ export function projectPayoffRowsForChapterOrder<T extends PayoffTemporalRow>(
       continue;
     }
 
+    const userRetirement = splitPayoffEvidenceAndHostMetadata(row.evidenceJson).userRetirement;
     const effectiveLastTouched = lastTouchedIdOrder ?? row.lastTouchedChapterOrder;
     const paidOffBeforeBound = row.currentStatus === "paid_off"
       && typeof payoffOrder === "number"
@@ -186,6 +192,29 @@ export function projectPayoffRowsForChapterOrder<T extends PayoffTemporalRow>(
 
     const evidence = filterEvidenceForOrder(row.evidenceJson, maxOrder, chapterOrderById, touchedInFuture || resolvedInFuture);
     const sourceRefsJson = filterSourceRefsForOrder(row.sourceRefsJson, maxOrder, chapterOrderById);
+
+    // User-retired payoff threads stay retired across all temporal projections and NEVER
+    // resurrect as overdue/pending when projecting onto an earlier chapter boundary.
+    if (userRetirement) {
+      const preservedEvidenceJson = mergePayoffEvidenceWithHostMetadata({
+        nextPublicEvidence: splitPayoffEvidenceAndHostMetadata(evidence.json).publicEvidence,
+        previousRawEvidenceJson: evidence.json,
+        setUserRetirement: userRetirement,
+      });
+      projected.push({
+        ...row,
+        currentStatus: "failed",
+        summary: evidence.firstSafeSummary ?? row.summary,
+        payoffChapterId: null,
+        lastTouchedChapterId: setupOrder !== null && setupOrder <= maxOrder ? row.setupChapterId : null,
+        lastTouchedChapterOrder: typeof effectiveFirstSeen === "number" && effectiveFirstSeen <= maxOrder ? effectiveFirstSeen : null,
+        statusReason: userRetirement.reason || row.statusReason,
+        evidenceJson: preservedEvidenceJson,
+        sourceRefsJson,
+        riskSignalsJson: "[]",
+      });
+      continue;
+    }
 
     if (!touchedInFuture && !resolvedInFuture) {
       projected.push({

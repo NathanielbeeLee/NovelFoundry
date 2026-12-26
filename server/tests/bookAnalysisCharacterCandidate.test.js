@@ -163,7 +163,30 @@ function withPatchedPrisma(store, fn) {
     if (args?.select?.usedTokens) return { budgetTokens: store.budgetTokens, usedTokens: store.usedTokens };
     return createAnalysis();
   };
-  prisma.bookAnalysis.updateMany = async () => ({ count: 0 });
+  prisma.bookAnalysis.updateMany = async ({ where, data }) => {
+    if (where?.usedTokens === null) {
+      if (store.usedTokens === null) {
+        store.usedTokens = data.usedTokens;
+        return { count: 1 };
+      }
+      return { count: 0 };
+    }
+    if (typeof where?.usedTokens?.lte === "number") {
+      if (store.budgetTokens !== null && store.usedTokens <= where.usedTokens.lte) {
+        store.usedTokens += data.usedTokens.increment;
+        return { count: 1 };
+      }
+      return { count: 0 };
+    }
+    if (typeof where?.usedTokens?.gte === "number") {
+      if (store.usedTokens >= where.usedTokens.gte) {
+        store.usedTokens -= data.usedTokens.decrement;
+        return { count: 1 };
+      }
+      return { count: 0 };
+    }
+    return { count: 0 };
+  };
   prisma.bookAnalysis.update = async ({ data }) => {
     // The budget guard writes the new total; older callers used an increment.
     const used = data?.usedTokens;

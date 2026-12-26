@@ -45,6 +45,7 @@ export interface PayoffLedgerItem {
   evidence: PayoffLedgerEvidence[];
   riskSignals: PayoffLedgerRiskSignal[];
   statusReason?: string | null;
+  isUserRetired?: boolean;
   confidence?: number | null;
   createdAt: string;
   updatedAt: string;

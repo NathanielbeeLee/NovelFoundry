@@ -35,23 +35,28 @@ export function estimateBookAnalysisSectionPromptChars(
   model?: string,
   options: GenerateBookAnalysisSectionOptions = {},
 ): number {
-  const prompt = SECTION_PROMPTS[sectionKey];
-  const selectedNotes = selectSectionNotesWithTreeEvidence({
-    sectionKey,
-    topNotes: notes,
-    openingNotes: options.openingNotes,
-    leafNotes: options.leafNotes,
-    coversOpeningChapters: options.coversOpeningChapters,
-    provider,
-    model,
-  });
-  const notesText = renderNotesForPrompt(selectedNotes, sectionKey);
+  const prompt = SECTION_PROMPTS[sectionKey] ?? "";
+  let notesChars = 0;
+  try {
+    const selectedNotes = selectSectionNotesWithTreeEvidence({
+      sectionKey,
+      topNotes: notes,
+      openingNotes: options.openingNotes,
+      leafNotes: options.leafNotes,
+      coversOpeningChapters: options.coversOpeningChapters,
+      provider,
+      model,
+    });
+    notesChars = renderNotesForPrompt(selectedNotes, sectionKey).length;
+  } catch {
+    notesChars = notes.reduce((sum, item) => sum + JSON.stringify(item ?? "").length, 0);
+  }
   const overviewContextText = sectionKey === "overview" || !options.overviewContext
     ? ""
     : renderOverviewContextForPrompt(options.overviewContext);
   return (
     prompt.length
-    + notesText.length
+    + notesChars
     + overviewContextText.length
     + (options.userFocusInstruction?.length ?? 0)
     + (options.sectionFocusInstruction?.length ?? 0)

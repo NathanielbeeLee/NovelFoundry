@@ -6,7 +6,20 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 
 const { prisma } = require("../dist/db/prisma.js");
+const { AppError } = require("../dist/middleware/errorHandler.js");
 const { buildContentHash } = require("../dist/services/novel/artifacts/domain/ChapterSourceIdentity.js");
+const {
+  resolveStage1PayoffLedgerKey,
+} = require("../dist/services/novel/artifacts/domain/ChapterArtifactMapping.js");
+const {
+  ChapterArtifactStore,
+} = require("../dist/services/novel/artifacts/infrastructure/ChapterArtifactStore.js");
+const {
+  projectPayoffRowsForChapterOrder,
+} = require("../dist/services/payoff/domain/payoffTemporalScope.js");
+const {
+  PayoffLedgerSyncService,
+} = require("../dist/services/payoff/PayoffLedgerSyncService.js");
 const {
   buildVerifiedSetupAnchor,
   computePayoffDormancyHealth,
@@ -23,6 +36,7 @@ const {
   syncWindowedLedgerOpenConflicts,
 } = require("../dist/services/payoff/domain/payoffReconcileWindow.js");
 const {
+  buildSyntheticPayoffIssues,
   mapPayoffLedgerRow,
   resolvePayoffLedgerSyncLedgerKey,
 } = require("../dist/services/payoff/payoffLedgerShared.js");
@@ -343,40 +357,68 @@ test("Phase 1 P2-P4: Volume carryover temporal isolation (Ch. 90 paid_off stays 
   assert.doesNotMatch(carryover.payoffCarryoverBlock.content, /皇室信物/, "Ch. 90 reveal must never leak into Vol. 2 Ch. 40 carryover");
   assert.doesNotMatch(carryover.payoffCarryoverBlock.content, /retired_key/, "User-retired payoff must stay out of carryover");
 
-  // 4. User retirement & explicit restore lifecycle
+  // 4. User retirement & explicit restore lifecycle (P1-05 Novel lock + P1-06 exact conflict match & 409 guard)
   const storeRow = {
     id: "r-retire",
     novelId: "n1",
-    ledgerKey: "drop_me",
+    ledgerKey: "a",
     currentStatus: "pending_payoff",
     statusReason: null,
+    riskSignalsJson: JSON.stringify([{ code: "payoff_missing_progress", severity: "medium", summary: "滞后" }]),
     evidenceJson: JSON.stringify([{ summary: "第10章埋笔", chapterOrder: 10 }]),
   };
-  const resolvedConflictUpdates = [];
+  const callOrder = [];
+  const resolvedConflictIds = [];
   const retireDb = {
+    $executeRaw: async () => {
+      callOrder.push("lock_novel");
+      return 1;
+    },
     payoffLedgerItem: {
-      findUnique: async () => storeRow,
+      findUnique: async () => {
+        callOrder.push("find_payoff");
+        return storeRow;
+      },
       update: async ({ data }) => {
         Object.assign(storeRow, data);
         return storeRow;
       },
     },
     openConflict: {
+      findMany: async () => ([
+        { id: "oc-exact", conflictKey: "payoff:a:payoff_overdue" },
+        { id: "oc-prefix-sibling", conflictKey: "payoff:a:b:payoff_overdue" },
+      ]),
       updateMany: async (args) => {
-        resolvedConflictUpdates.push(args);
+        if (args.where?.id?.in) resolvedConflictIds.push(...args.where.id.in);
         return { count: 1 };
       },
     },
   };
-  assert.equal(await retirePayoffLedgerItemByUser({ novelId: "n1", ledgerKey: "drop_me", reason: "改纲砍掉", db: retireDb }), true);
+  assert.equal(await retirePayoffLedgerItemByUser({ novelId: "n1", ledgerKey: "a", reason: "改纲砍掉", db: retireDb }), true);
+  assert.deepEqual(callOrder.slice(0, 2), ["lock_novel", "find_payoff"], "P1-05: retire MUST lock Novel row before reading payoff row");
   assert.equal(storeRow.currentStatus, "failed");
+  assert.equal(storeRow.riskSignalsJson, "[]", "P1-06: retire must clear stale riskSignalsJson");
   assert.equal(isUserRetiredPayoff(storeRow.evidenceJson), true);
-  assert.equal(resolvedConflictUpdates.length, 1);
-  assert.equal(resolvedConflictUpdates[0].where.conflictKey.startsWith, "payoff:drop_me:");
-  assert.equal(resolvedConflictUpdates[0].data.status, "resolved");
-  assert.equal(await restoreUserRetiredPayoffLedgerItem({ novelId: "n1", ledgerKey: "drop_me", db: retireDb }), true);
+  assert.deepEqual(resolvedConflictIds, ["oc-exact"], "P1-06: retiring key 'a' MUST NOT close sibling conflict 'payoff:a:b:...'");
+
+  callOrder.length = 0;
+  assert.equal(await restoreUserRetiredPayoffLedgerItem({ novelId: "n1", ledgerKey: "a", db: retireDb }), true);
+  assert.deepEqual(callOrder.slice(0, 2), ["lock_novel", "find_payoff"], "P1-05: restore MUST lock Novel row before reading payoff row");
   assert.equal(storeRow.currentStatus, "pending_payoff");
   assert.equal(isUserRetiredPayoff(storeRow.evidenceJson), false);
+
+  // P1-06: restoring non-user-retired rows (paid_off or system-failed) MUST reject with 409!
+  storeRow.currentStatus = "paid_off";
+  await assert.rejects(
+    () => restoreUserRetiredPayoffLedgerItem({ novelId: "n1", ledgerKey: "a", db: retireDb }),
+    (err) => err instanceof AppError && err.statusCode === 409,
+  );
+  storeRow.currentStatus = "failed"; // system-failed without __hostMeta: "user_retirement"
+  await assert.rejects(
+    () => restoreUserRetiredPayoffLedgerItem({ novelId: "n1", ledgerKey: "a", db: retireDb }),
+    (err) => err instanceof AppError && err.statusCode === 409,
+  );
 
   // 5. Stage 2 sequential history boundary overlay: Ch. 25 overlays verified Stage 1 snapshot without advancing boundary
   const ch25Content = "第二十五章新正文：玉佩裂口对上了密室石门。";
@@ -416,4 +458,248 @@ test("Phase 1 P2-P4: Volume carryover temporal isolation (Ch. 90 paid_off stays 
   assert.equal(foldedStage2.latestSnapshotId, "snap-ch25");
   assert.equal(foldedStage2.foreshadowStates.length, 1);
   assert.equal(foldedStage2.foreshadowStates[0].title, "玄鸟玉佩");
+});
+
+test("P1-04, P1-06, P1-07: uncapped Stage 2 identity index, strict out-of-window write guard, retirement temporal non-resurrection, and hyphenated Stage 1 key match", async () => {
+  // 1. P1-04: 105 open rows + 75 closed rows -> ALL 180 keys appear in compact identity index,
+  // while windowedLedgerKeys stays strictly bounded <= 60!
+  const manyOpen = Array.from({ length: 105 }, (_, idx) => ({
+    id: `open-${idx + 1}`,
+    ledgerKey: `open_thread_${idx + 1}`,
+    title: `未结伏笔${idx + 1}`,
+    summary: `摘要${idx + 1}`,
+    currentStatus: idx < 5 ? "overdue" : "pending_payoff",
+    targetStartChapterOrder: 20,
+    targetEndChapterOrder: 90,
+    firstSeenChapterOrder: 5,
+    lastTouchedChapterOrder: 60 + (idx % 20),
+    setupChapterId: null,
+    payoffChapterId: null,
+    evidenceJson: "[]",
+  }));
+  const manyClosed = Array.from({ length: 75 }, (_, idx) => ({
+    id: `closed-${idx + 1}`,
+    ledgerKey: `closed_thread_${idx + 1}`,
+    title: `已结伏笔${idx + 1}`,
+    summary: "已完结",
+    currentStatus: "paid_off",
+    targetStartChapterOrder: 1,
+    targetEndChapterOrder: 30,
+    firstSeenChapterOrder: 1,
+    lastTouchedChapterOrder: 25,
+    setupChapterId: null,
+    payoffChapterId: null,
+    evidenceJson: "[]",
+  }));
+  const bounded = buildBoundedReconcileWindow({
+    volumeRows: [],
+    existingRows: [...manyOpen, ...manyClosed],
+    chapterOrder: 80,
+    parsePayoffRefs: () => [],
+    compactText: (v) => (v ?? "").trim(),
+  });
+  assert.ok(bounded.windowedLedgerKeys.size <= 60, `windowedLedgerKeys must be bounded <= 60, got ${bounded.windowedLedgerKeys.size}`);
+  assert.match(bounded.existingLedgerIndexText, /key=open_thread_105\b/, "open item #105 must NOT be truncated from identity index");
+  assert.match(bounded.existingLedgerIndexText, /closed_thread_75\(paid_off\)/, "closed item #75 must NOT be truncated from identity index");
+
+  // 2. P1-04: PayoffLedgerSyncService skips AI mutations targeting existing out-of-window rows
+  const promptRunner = require("../dist/prompting/core/promptRunner.js");
+  const originalRun = promptRunner.runStructuredPrompt;
+  const originalPrisma = {
+    transaction: prisma.$transaction,
+    chapterFindMany: prisma.chapter.findMany,
+  };
+  const upsertedKeys = [];
+  const syncService = new PayoffLedgerSyncService();
+  const farRow = {
+    id: "row-far",
+    novelId: "n1",
+    ledgerKey: "far_arc_200",
+    title: "终局大伏笔",
+    summary: "第200章揭晓",
+    scopeType: "book",
+    currentStatus: "setup",
+    targetStartChapterOrder: 180,
+    targetEndChapterOrder: 200,
+    firstSeenChapterOrder: 3,
+    lastTouchedChapterOrder: 3,
+    lastTouchedChapterId: null,
+    setupChapterId: null,
+    payoffChapterId: null,
+    lastSnapshotId: null,
+    sourceRefsJson: "[]",
+    evidenceJson: "[]",
+    riskSignalsJson: "[]",
+    statusReason: null,
+    confidence: 0.9,
+    createdAt: new Date("2026-01-01T00:00:00Z"),
+    updatedAt: new Date("2026-01-01T00:00:00Z"),
+  };
+  const inWinRow = {
+    ...farRow,
+    id: "row-in",
+    ledgerKey: "vol3_active",
+    title: "当前卷悬念",
+    currentStatus: "pending_payoff",
+    targetStartChapterOrder: 70,
+    targetEndChapterOrder: 85,
+    lastTouchedChapterOrder: 78,
+  };
+  syncService.loadLedgerRows = async () => [farRow, inWinRow];
+  syncService.buildSyncPromptInput = async () => ({
+    chapterOrder: 80,
+    latestSnapshotId: "snap-80",
+    windowedLedgerKeys: new Set(["vol3_active"]),
+    retiredLedgerKeys: new Set(),
+    foldedTouchedTitles: new Set(),
+    promptInput: { bookContractPayoffs: [] },
+  });
+  syncService.syncLedgerOpenConflicts = async () => {};
+  prisma.chapter.findMany = async () => [{ id: "ch-80", order: 80 }];
+  promptRunner.runStructuredPrompt = async () => ({
+    output: {
+      items: [
+        {
+          ledgerKey: "far_arc_200",
+          title: "终局大伏笔",
+          summary: "AI 在缺少证据情况下误改为 failed",
+          scopeType: "book",
+          currentStatus: "failed",
+          sourceRefs: [],
+          evidence: [],
+          riskSignals: [],
+        },
+        {
+          ledgerKey: "vol3_active",
+          title: "当前卷悬念",
+          summary: "第80章正常推进",
+          scopeType: "volume",
+          currentStatus: "paid_off",
+          payoffChapterOrder: 80,
+          sourceRefs: [],
+          evidence: [{ summary: "第80章收束", chapterOrder: 80 }],
+          riskSignals: [],
+        },
+      ],
+    },
+  });
+  prisma.$transaction = async (cb) => cb({
+    payoffLedgerItem: {
+      findMany: async () => [farRow, inWinRow],
+      upsert: async ({ where }) => {
+        upsertedKeys.push(where.novelId_ledgerKey.ledgerKey);
+        return {};
+      },
+      update: async () => ({}),
+    },
+  });
+  try {
+    await syncService.syncLedger("n1", { chapterOrder: 80 });
+    assert.deepEqual(upsertedKeys, ["vol3_active"], "out-of-window row far_arc_200 MUST NOT be mutated by Stage 2 AI output");
+  } finally {
+    promptRunner.runStructuredPrompt = originalRun;
+    prisma.$transaction = originalPrisma.transaction;
+    prisma.chapter.findMany = originalPrisma.chapterFindMany;
+  }
+
+  // 3. P1-06: User-retired row touched at Ch. 90 projected onto Ch. 40 NEVER resurrects as overdue
+  const retiredAtCh90Evidence = mergePayoffEvidenceWithHostMetadata({
+    nextPublicEvidence: [
+      { summary: "第5章埋下旧线", chapterOrder: 5 },
+      { summary: "第90章复核决定弃线", chapterOrder: 90 },
+    ],
+    setUserRetirement: {
+      __hostMeta: "user_retirement",
+      retiredAt: "2026-12-26T00:00:00Z",
+      reason: "作者明确弃线",
+    },
+  });
+  const projectedRetired = projectPayoffRowsForChapterOrder([{
+    id: "ret-ch90",
+    novelId: "n1",
+    ledgerKey: "retired_late",
+    title: "后期弃线伏笔",
+    summary: "旧线摘要",
+    scopeType: "volume",
+    currentStatus: "failed",
+    targetStartChapterOrder: 10,
+    targetEndChapterOrder: 30,
+    firstSeenChapterOrder: 5,
+    lastTouchedChapterOrder: 90,
+    lastTouchedChapterId: null,
+    setupChapterId: null,
+    payoffChapterId: null,
+    lastSnapshotId: null,
+    sourceRefsJson: "[]",
+    evidenceJson: retiredAtCh90Evidence,
+    riskSignalsJson: JSON.stringify([{ code: "payoff_missing_progress", severity: "medium", summary: "旧告警" }]),
+    statusReason: "作者明确弃线",
+    confidence: 0.9,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  }], 40);
+  assert.equal(projectedRetired.length, 1);
+  assert.equal(projectedRetired[0].currentStatus, "failed", "user-retired row MUST stay failed even when projected before lastTouchedChapterOrder");
+  assert.equal(isUserRetiredPayoff(projectedRetired[0].evidenceJson), true, "user_retirement metadata MUST survive temporal projection");
+  const mappedRetired = mapPayoffLedgerRow(projectedRetired[0]);
+  assert.equal(mappedRetired.isUserRetired, true);
+  assert.deepEqual(buildSyntheticPayoffIssues([mappedRetired], 40), [], "user-retired row MUST emit zero synthetic issues");
+
+  // 4. P1-07: Stage 1 matches existing hyphenated ledgerKey ('jade-origin') and respects user retirement without creating duplicate 'jade_origin'
+  assert.equal(resolveStage1PayoffLedgerKey("jade-origin", "玄鸟玉佩", 15, ["jade-origin"]), "jade-origin");
+  assert.equal(resolveStage1PayoffLedgerKey("jade_origin", "玄鸟玉佩", 15, ["jade-origin"]), "jade-origin");
+  assert.equal(resolveStage1PayoffLedgerKey("JADE-ORIGIN", "玄鸟玉佩", 15, ["jade-origin"]), "jade-origin");
+  assert.equal(resolveStage1PayoffLedgerKey("new-clue", "新线索", 15, ["jade-origin"]), "new_clue");
+
+  const { artifactPrisma } = require("../dist/services/novel/artifacts/infrastructure/ChapterSourceTransaction.js");
+  const origArtifactTx = artifactPrisma.$transaction;
+  let stage1UpsertCount = 0;
+  let stage1MatchedKeys = [];
+  artifactPrisma.$transaction = async (cb) => cb({
+    payoffLedgerItem: {
+      findMany: async () => [{ ledgerKey: "jade-origin" }],
+      findUnique: async ({ where }) => {
+        stage1MatchedKeys.push(where.novelId_ledgerKey.ledgerKey);
+        return where.novelId_ledgerKey.ledgerKey === "jade-origin"
+          ? { id: "r-jade", ledgerKey: "jade-origin", evidenceJson: retiredAtCh90Evidence }
+          : null;
+      },
+      upsert: async () => {
+        stage1UpsertCount += 1;
+        return {};
+      },
+    },
+  });
+  try {
+    const store = new ChapterArtifactStore();
+    await store.applyPayoffDeltas({
+      novelId: "n1",
+      chapterId: "ch-15",
+      chapterOrder: 15,
+      chapterTitle: "暗巷",
+      chapters: [{ id: "ch-15", order: 15, title: "暗巷" }],
+      stateSnapshotId: "snap-15",
+      output: {
+        summary: "摘要",
+        concreteFacts: [],
+        payoffDeltas: [{
+          ledgerKey: "jade-origin",
+          title: "玄鸟玉佩",
+          summary: "试图重新触碰已弃线的带连字符 key",
+          scopeType: "book",
+          currentStatus: "hinted",
+          sourceRefs: [],
+          evidence: [],
+          riskSignals: [],
+        }],
+        characterStates: [],
+        resourceUpdates: [],
+        knowledgeStates: [],
+      },
+    });
+    assert.deepEqual(stage1MatchedKeys, ["jade-origin"], "Stage 1 MUST look up exact existing hyphenated key 'jade-origin'");
+    assert.equal(stage1UpsertCount, 0, "Stage 1 MUST skip user-retired 'jade-origin' instead of creating duplicate 'jade_origin'");
+  } finally {
+    artifactPrisma.$transaction = origArtifactTx;
+  }
 });

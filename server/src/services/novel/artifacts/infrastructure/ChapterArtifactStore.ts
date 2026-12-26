@@ -37,9 +37,10 @@ import {
   cleanNullableText,
   cleanOptionalText,
   joinFactContents,
-  normalizeLedgerKey,
   resolveCharacter,
+  resolveStage1PayoffLedgerKey,
 } from "../domain/ChapterArtifactMapping";
+import { lockProjectionSourceRow } from "../../../../modules/novel/quality/sourceRowLock";
 
 export class ChapterArtifactStore {
 
@@ -242,8 +243,23 @@ export class ChapterArtifactStore {
     const resolvedContentHash = input.contentHash
       ?? (typeof input.chapterContent === "string" && input.chapterContent ? buildContentHash(input.chapterContent) : null);
     await prisma.$transaction(async (tx) => {
+      await lockProjectionSourceRow(tx, "novel", input.novelId, input.novelId);
+      const existingKeys = typeof tx.payoffLedgerItem?.findMany === "function"
+        ? (await tx.payoffLedgerItem.findMany({
+            where: { novelId: input.novelId },
+            select: { ledgerKey: true },
+          })).map((row) => row.ledgerKey)
+        : [];
       for (const item of input.output.payoffDeltas) {
-        const ledgerKey = normalizeLedgerKey(item.ledgerKey, normalizeLedgerKey(item.title, `chapter_${input.chapterOrder}_payoff`));
+        const ledgerKey = resolveStage1PayoffLedgerKey(
+          item.ledgerKey,
+          item.title,
+          input.chapterOrder,
+          existingKeys,
+        );
+        if (!existingKeys.includes(ledgerKey)) {
+          existingKeys.push(ledgerKey);
+        }
         const previous = await tx.payoffLedgerItem.findUnique({
           where: {
             novelId_ledgerKey: {

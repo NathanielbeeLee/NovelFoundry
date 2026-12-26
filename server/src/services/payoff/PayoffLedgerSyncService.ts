@@ -258,6 +258,9 @@ export class PayoffLedgerSyncService {
       latestSnapshotId: foldedStage2.latestSnapshotId,
       windowedLedgerKeys: boundedWindow.windowedLedgerKeys,
       retiredLedgerKeys: boundedWindow.retiredLedgerKeys,
+      foldedTouchedTitles: new Set(
+        foldedStage2.foreshadowStates.map((item) => item.title.trim().toLowerCase()).filter(Boolean),
+      ),
       promptInput: {
         novelTitle: novel.title,
         bookContractPayoffs: buildBookContractPayoffSources(novel.bookContract),
@@ -351,6 +354,7 @@ export class PayoffLedgerSyncService {
         latestSnapshotId,
         windowedLedgerKeys = new Set<string>(),
         retiredLedgerKeys = new Set<string>(),
+        foldedTouchedTitles = new Set<string>(),
       } = await this.buildSyncPromptInput(novelId, effectiveOptions, existingRows);
       activeWindowedLedgerKeys = windowedLedgerKeys;
       const upstreamDependencies = hasSourceGuard && options.sourceChapterId
@@ -436,11 +440,24 @@ export class PayoffLedgerSyncService {
               throw new StaleChapterSourceError("__payoff_upstream_order_changed__");
             }
           }
+          const writtenLedgerKeys = new Set<string>();
           for (const item of resolvedItems) {
             const previous = existingRows.find((row) => row.ledgerKey === item.ledgerKey);
             if (retiredLedgerKeys.has(item.ledgerKey) || (previous && isUserRetiredPayoff(previous.evidenceJson))) {
               continue;
             }
+            // Enforce strict write boundary: existing out-of-window rows whose evidence was NOT
+            // supplied to Stage 2 must not be mutated unless touched in current folded foreshadows.
+            if (
+              previous
+              && windowedLedgerKeys.size > 0
+              && !windowedLedgerKeys.has(item.ledgerKey)
+              && !foldedTouchedTitles.has(previous.title.trim().toLowerCase())
+              && !foldedTouchedTitles.has(item.title.trim().toLowerCase())
+            ) {
+              continue;
+            }
+            writtenLedgerKeys.add(item.ledgerKey);
             const normalizedChapterRefs = normalizePayoffLedgerPromptChapterRefs({
               item,
               previous,
@@ -564,7 +581,7 @@ export class PayoffLedgerSyncService {
           const items = rows.map(mapPayoffLedgerRow);
           const scopedConflictKeys = new Set<string>([
             ...windowedLedgerKeys,
-            ...outputByKey.keys(),
+            ...writtenLedgerKeys,
           ]);
           await this.syncLedgerOpenConflicts(novelId, items, scopedConflictKeys, tx);
           await options.onBeforeCommit?.();
