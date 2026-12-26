@@ -18,6 +18,7 @@ import {
 import {
   dedupeCanonicalPayoffs,
   resolveAuthorizedChapterPayoffDirectives,
+  resolveForbiddenRevealForPayoff,
 } from "./domain/payoffDirectiveAuthorization";
 import { generationDecisionEngine } from "./GenerationDecisionEngine";
 
@@ -76,6 +77,25 @@ export function buildChapterPayoffDirectives(
   });
 }
 
+function collectAllHiddenKnowledge(
+  snapshot: Awaited<ReturnType<typeof canonicalStateService.getSnapshot>>,
+): string[] {
+  const seen = new Set<string>();
+  const all: string[] = [];
+  for (const fact of [
+    ...(snapshot.narrative.hiddenKnowledge ?? []),
+    ...(snapshot.narrative.scopedSecrets ?? []).map((item) => item.fact),
+  ]) {
+    const trimmed = fact?.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    all.push(trimmed);
+  }
+  return all;
+}
+
 function buildChapterStateGoal(
   snapshot: Awaited<ReturnType<typeof canonicalStateService.getSnapshot>>,
   options?: {
@@ -90,14 +110,23 @@ function buildChapterStateGoal(
   ) {
     return null;
   }
-  const allHiddenKnowledge = snapshot.narrative.hiddenKnowledge ?? [];
-  const protectedSecrets = takeTop(allHiddenKnowledge, 4);
+  const allHiddenKnowledge = collectAllHiddenKnowledge(snapshot);
   const directives = buildChapterPayoffDirectives(snapshot, allHiddenKnowledge, options);
+  const forbiddenLedgerKeys = new Set(
+    directives
+      .filter((item) => item.operation === "forbid" || Boolean(item.forbiddenReveal) || Boolean(item.opaqueHandle))
+      .map((item) => item.ledgerKey?.trim().toLowerCase())
+      .filter((key): key is string => Boolean(key)),
+  );
   const uniquePayoffs = dedupePayoffsByIdentity([
     ...snapshot.narrative.overduePayoffs,
     ...snapshot.narrative.urgentPayoffs,
     ...snapshot.narrative.pendingPayoffs,
-  ]);
+  ]).filter((item) => (
+    !options?.retiredLedgerKeys?.has(item.ledgerKey)
+    && !forbiddenLedgerKeys.has(item.ledgerKey.trim().toLowerCase())
+    && !resolveForbiddenRevealForPayoff(item, allHiddenKnowledge)
+  ));
   return {
     chapterId: snapshot.narrative.currentChapterId,
     chapterOrder: snapshot.narrative.currentChapterOrder,
@@ -115,7 +144,7 @@ function buildChapterStateGoal(
       3,
     ),
     targetPayoffDirectives: directives,
-    protectedSecrets,
+    protectedSecrets: allHiddenKnowledge,
   };
 }
 
@@ -158,7 +187,7 @@ export class ContextAssemblyService {
       localConflicts: rankConflictsByRelevance(snapshot.narrative.openConflicts, relevanceHint, 4),
       localPayoffs: rankForeshadowsByRelevance(uniquePayoffs, relevanceHint, 6),
       recentTimeline: takeTop(snapshot.timeline, 4),
-      protectedSecrets: takeTop(snapshot.narrative.hiddenKnowledge, 4),
+      protectedSecrets: collectAllHiddenKnowledge(snapshot),
     };
   }
 }

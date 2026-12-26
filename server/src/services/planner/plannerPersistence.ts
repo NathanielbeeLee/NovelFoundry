@@ -33,6 +33,7 @@ interface PersistPlanInput {
   replannedFromPlanId: string | null;
   hookTarget: string | null;
   payoffPlans?: ChapterPayoffPlan[];
+  contractPayoffPlans?: ChapterPayoffPlan[];
   baseExecutionContract?: ChapterExecutionContractHashInput | null;
   scenes: Array<{
     title?: string;
@@ -103,6 +104,18 @@ export function readPlanPayoffPlans(rawPlanJson: string | null | undefined): Cha
   try {
     const parsed = JSON.parse(rawPlanJson) as { payoffPlans?: unknown };
     return normalizeChapterPayoffPlans(parsed.payoffPlans);
+  } catch {
+    return [];
+  }
+}
+
+export function readPlanContractPayoffPlans(rawPlanJson: string | null | undefined): ChapterPayoffPlan[] {
+  if (!rawPlanJson?.trim()) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(rawPlanJson) as { contractPayoffPlans?: unknown };
+    return normalizeChapterPayoffPlans(parsed.contractPayoffPlans);
   } catch {
     return [];
   }
@@ -199,8 +212,11 @@ function buildPlanSceneCards(input: PersistPlanInput): string | undefined {
 export async function persistStoryPlan(input: PersistPlanInput) {
   const taskSheet = buildPlanTaskSheet(input);
   const sceneCards = buildPlanSceneCards(input);
+  const normalizedContractPayoffPlans = normalizeChapterPayoffPlans(
+    input.contractPayoffPlans ?? input.baseExecutionContract?.payoffPlans ?? [],
+  );
   const normalizedPayoffPlans = normalizeChapterPayoffPlans(
-    input.payoffPlans ?? input.baseExecutionContract?.payoffPlans ?? [],
+    input.payoffPlans ?? normalizedContractPayoffPlans,
   );
   const executionContractHash = input.level === "chapter"
     ? buildChapterExecutionContractHash({
@@ -210,7 +226,7 @@ export async function persistStoryPlan(input: PersistPlanInput) {
       taskSheet: taskSheet ?? input.baseExecutionContract?.taskSheet ?? null,
       sceneCards: sceneCards ?? input.baseExecutionContract?.sceneCards ?? null,
       hook: sanitizePlanText(input.hookTarget) || null,
-      payoffPlans: normalizedPayoffPlans,
+      payoffPlans: normalizedContractPayoffPlans,
     })
     : null;
   const existing = input.level === "chapter" && input.chapterId
@@ -241,6 +257,7 @@ export async function persistStoryPlan(input: PersistPlanInput) {
     planRole: input.planRole,
     phaseLabel: input.phaseLabel,
     payoffPlans: normalizedPayoffPlans,
+    contractPayoffPlans: normalizedContractPayoffPlans,
     payoffDecisionEvaluated: input.level === "chapter",
     executionContractHash,
   });

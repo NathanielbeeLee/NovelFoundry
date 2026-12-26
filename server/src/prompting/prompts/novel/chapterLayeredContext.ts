@@ -459,7 +459,9 @@ function buildChapterExecutionObligationContract(input: {
     mustHitNow: uniqueStrings(input.chapterMission.mustAdvance),
     mustPreserve: uniqueStrings(input.chapterMission.mustPreserve),
     requiredPayoffTouches: uniqueStrings(input.payoffDirectives.map((item) => (
-      `${item.operation}: ${item.title}`
+      item.operation === "forbid" || item.forbiddenReveal || item.opaqueHandle
+        ? `${item.operation}: [${item.opaqueHandle?.trim() || "P01"}] 受保护悬念线索`
+        : `${item.operation}: ${item.title}`
     ))),
     requiredCharacterAppearances: uniqueStrings(input.characterBehaviorGuides
       .filter((guide) => (

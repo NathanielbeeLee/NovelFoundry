@@ -1,4 +1,5 @@
 import type { GenerationContextPackage } from "@novelfoundry/shared/types/chapterRuntime";
+import { normalizeChapterPayoffPlans } from "@novelfoundry/shared/types/canonicalState";
 import type { AuditReport, ReplanResult } from "@novelfoundry/shared/types/novel";
 import type { PayoffLedgerSummary } from "@novelfoundry/shared/types/payoffLedger";
 import { prisma } from "../../db/prisma";
@@ -64,15 +65,16 @@ export class PlannerService {
         }),
         readActiveLinkedPageChapter(prisma, novelId, chapterId).catch(() => null),
       ]);
-      const volumePayoffPlans = linkedPageChapter?.payoffPlans ?? [];
+      const volumePayoffPlans = normalizeChapterPayoffPlans(linkedPageChapter?.payoffPlans ?? []);
       const existingPayoffPlans = readPlanPayoffPlans(existing.rawPlanJson);
-      const effectivePayoffPlans = volumePayoffPlans.length > 0
-        ? volumePayoffPlans
-        : existingPayoffPlans;
+      // Hash strictly against the current volume/page contract input (`volumePayoffPlans`),
+      // NEVER falling back to cached planner `existingPayoffPlans`:
+      // - clearing volume authorizations to `[]` reliably invalidates the cached plan
+      // - planner-added `output.payoffPlans` do not cause spurious cache thrash
       const currentContractHash = chapter
         ? buildChapterExecutionContractHash({
             ...chapter,
-            payoffPlans: effectivePayoffPlans,
+            payoffPlans: volumePayoffPlans,
           })
         : null;
       const plannedContractHash = readPlanExecutionContractHash(existing.rawPlanJson);
@@ -82,7 +84,8 @@ export class PlannerService {
         let needsLegacyPayoffDecision = false;
         if (
           chapter
-          && effectivePayoffPlans.length === 0
+          && volumePayoffPlans.length === 0
+          && existingPayoffPlans.length === 0
           && !this.hasEvaluatedPayoffDecision(existing.rawPlanJson)
           && typeof prisma.payoffLedgerItem?.count === "function"
         ) {

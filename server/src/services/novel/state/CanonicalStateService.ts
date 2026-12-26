@@ -403,8 +403,10 @@ export class CanonicalStateService {
         }
       }
     }
-    const scopedSecrets = Array.from(scopedSecretMap.values()).slice(0, 12);
-    const hiddenKnowledge = takeUnique(scopedSecrets.map((item) => item.fact), 6);
+    // Keep ALL scoped secrets and hidden knowledge unclipped so host authorization
+    // and POV redaction never lose protection for secret #7+.
+    const scopedSecrets = Array.from(scopedSecretMap.values());
+    const hiddenKnowledge = takeUnique(scopedSecrets.map((item) => item.fact), scopedSecrets.length);
     const foldedLongTermFacts = takeUnique([
       ...publicKnowledge,
       ...characters.flatMap((ch) => ch.knownFacts.map((fact) => `${ch.name}：${fact}`)),

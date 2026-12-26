@@ -43,6 +43,14 @@ import {
   getRuntimePromptBudgetProfiles,
 } from "../../../prompting/prompts/novel/chapterLayeredContext";
 import { novelFactService } from "../fact/NovelFactService";
+import {
+  buildProtectedPayoffRedaction,
+  collectWithheldSecretsForPov,
+  redactProtectedPayoffList,
+  redactProtectedPayoffText,
+  resolveProtectedPayoffHandle,
+  resolveWriterPovScope,
+} from "../../../prompting/prompts/novel/context/povKnowledgePolicy";
 import { fetchNovelContextRow } from "./context/novelContextLoader";
 import { hasNonBlankChapterAfter } from "../../state/infrastructure/TrustedSnapshotSelector";
 import {
@@ -309,8 +317,8 @@ export class GenerationContextAssembler {
       .slice(0, 12);
 
     const authorizedPayoffPlans = normalizeChapterPayoffPlans([
-      ...readPlanPayoffPlans(ensuredPlan?.rawPlanJson),
       ...(linkedPageChapter?.payoffPlans ?? []),
+      ...readPlanPayoffPlans(ensuredPlan?.rawPlanJson),
     ]);
     const payoffHostState = await loadPayoffHostRuntimeState({
       novelId,
@@ -600,15 +608,25 @@ export class GenerationContextAssembler {
     // matches what this chapter is actually trying to do. Built after the
     // chapter write context so the query can fold in the chapter mission and
     // the participating characters rather than only the outline title/summary.
+    const ragPovScope = resolveWriterPovScope(chapterWriteContext);
+    const { withheldSecrets: ragWithheldSecrets } = collectWithheldSecretsForPov({
+      povScope: ragPovScope,
+      protectedSecrets: chapterWriteContext.protectedSecrets,
+      scopedSecrets: chapterWriteContext.scopedSecrets,
+    });
+    const ragPayoffRedaction = buildProtectedPayoffRedaction(chapterWriteContext, ragWithheldSecrets);
     const ragQuery = buildChapterRagQuery({
       chapterOrder: chapter.order,
       novelTitle: novel.title,
-      chapterTitle: chapterWriteContext.chapterMission.title,
-      objective: chapterWriteContext.chapterMission.objective,
-      expectation: chapterWriteContext.chapterMission.expectation,
-      mustAdvance: chapterWriteContext.chapterMission.mustAdvance,
-      targetConflicts: chapterWriteContext.chapterStateGoal?.targetConflicts ?? [],
-      payoffTitles: chapterWriteContext.payoffDirectives.map((item) => item.title),
+      chapterTitle: redactProtectedPayoffText(chapterWriteContext.chapterMission.title, ragWithheldSecrets, ragPayoffRedaction),
+      objective: redactProtectedPayoffText(chapterWriteContext.chapterMission.objective, ragWithheldSecrets, ragPayoffRedaction),
+      expectation: redactProtectedPayoffText(chapterWriteContext.chapterMission.expectation, ragWithheldSecrets, ragPayoffRedaction),
+      mustAdvance: redactProtectedPayoffList(chapterWriteContext.chapterMission.mustAdvance, ragWithheldSecrets, ragPayoffRedaction),
+      targetConflicts: redactProtectedPayoffList(chapterWriteContext.chapterStateGoal?.targetConflicts ?? [], ragWithheldSecrets, ragPayoffRedaction),
+      payoffTitles: chapterWriteContext.payoffDirectives
+        .filter((item) => item.operation !== "forbid" && !item.forbiddenReveal && !resolveProtectedPayoffHandle(item, ragPayoffRedaction))
+        .map((item) => redactProtectedPayoffText(item.title, ragWithheldSecrets, ragPayoffRedaction))
+        .filter(Boolean),
       participantNames: ((chapterWriteContext.plannedCast?.characters.length || chapterWriteContext.plannedCast?.unresolved.length)
         ? chapterWriteContext.plannedCast.characters : chapterWriteContext.participants).map((participant) => participant.name),
       structuredOutline: novel.structuredOutline ?? null,

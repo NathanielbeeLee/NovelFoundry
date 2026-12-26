@@ -1,5 +1,5 @@
 import type { ChapterWriteContext } from "@novelfoundry/shared/types/chapterRuntime";
-import { compactText, takeUnique } from "../chapterLayeredContextShared";
+import { buildLedgerItemLine, compactText, takeUnique } from "../chapterLayeredContextShared";
 
 export interface WriterPovScope {
   mode: "limited" | "ensemble" | "omniscient";
@@ -144,8 +144,8 @@ export function collectWithheldSecretsForPov(input: {
   }
 
   return {
-    withheldSecrets: takeUnique(withheld, 24),
-    povKnownSecrets: takeUnique(povKnownSecrets, 12),
+    withheldSecrets: takeUnique(withheld, Math.max(withheld.length, 24)),
+    povKnownSecrets: takeUnique(povKnownSecrets, Math.max(povKnownSecrets.length, 12)),
   };
 }
 
@@ -277,20 +277,174 @@ export function buildPovScopedWriterLocalState(input: {
   ].filter(Boolean).join("\n\n");
 }
 
+export interface ProtectedPayoffRedaction {
+  protectedLedgerKeys: Set<string>;
+  handleByLedgerKey: Map<string, string>;
+  handleByTitle: Map<string, string>;
+  protectedTerms: string[];
+}
+
+function allocateOpaqueHandle(usedHandles: Set<string>, preferred?: string | null): string {
+  const clean = preferred?.trim();
+  if (clean && !usedHandles.has(clean)) {
+    usedHandles.add(clean);
+    return clean;
+  }
+  let idx = 1;
+  while (usedHandles.has(`P${String(idx).padStart(2, "0")}`)) {
+    idx += 1;
+  }
+  const handle = `P${String(idx).padStart(2, "0")}`;
+  usedHandles.add(handle);
+  return handle;
+}
+
+export function buildProtectedPayoffRedaction(
+  writeContext: Pick<
+    ChapterWriteContext,
+    "payoffDirectives" | "ledgerOverdueItems" | "ledgerUrgentItems" | "ledgerPendingItems"
+  >,
+  withheldSecrets: string[],
+): ProtectedPayoffRedaction {
+  const protectedLedgerKeys = new Set<string>();
+  const handleByLedgerKey = new Map<string, string>();
+  const handleByTitle = new Map<string, string>();
+  const usedHandles = new Set<string>();
+  const protectedTermsSet = new Set<string>();
+
+  const registerProtected = (input: {
+    ledgerKey?: string | null;
+    title?: string | null;
+    preferredHandle?: string | null;
+  }): string => {
+    const keyLower = normalizeMatch(input.ledgerKey);
+    const titleLower = normalizeMatch(input.title);
+    const existing = (keyLower && handleByLedgerKey.get(keyLower))
+      || (titleLower && handleByTitle.get(titleLower));
+    const handle = existing || allocateOpaqueHandle(usedHandles, input.preferredHandle);
+    if (keyLower) {
+      protectedLedgerKeys.add(keyLower);
+      handleByLedgerKey.set(keyLower, handle);
+      if (input.ledgerKey?.trim()) {
+        protectedTermsSet.add(input.ledgerKey.trim());
+      }
+    }
+    if (titleLower) {
+      handleByTitle.set(titleLower, handle);
+      if (input.title?.trim()) {
+        protectedTermsSet.add(input.title.trim());
+      }
+    }
+    return handle;
+  };
+
+  for (const directive of writeContext.payoffDirectives ?? []) {
+    const isProtected = directive.operation === "forbid"
+      || Boolean(directive.forbiddenReveal)
+      || Boolean(directive.opaqueHandle)
+      || containsWithheldSecret(directive.title, withheldSecrets)
+      || containsWithheldSecret(directive.reason, withheldSecrets)
+      || containsWithheldSecret(directive.ledgerKey ?? "", withheldSecrets)
+      || containsWithheldSecret(directive.setupAnchorExcerpt ?? "", withheldSecrets);
+    if (isProtected) {
+      registerProtected({
+        ledgerKey: directive.ledgerKey,
+        title: directive.title,
+        preferredHandle: directive.opaqueHandle,
+      });
+    }
+  }
+
+  for (const ledgerItem of [
+    ...(writeContext.ledgerOverdueItems ?? []),
+    ...(writeContext.ledgerUrgentItems ?? []),
+    ...(writeContext.ledgerPendingItems ?? []),
+  ]) {
+    const keyLower = normalizeMatch(ledgerItem.ledgerKey);
+    const titleLower = normalizeMatch(ledgerItem.title);
+    const isProtected = (keyLower && protectedLedgerKeys.has(keyLower))
+      || (titleLower && handleByTitle.has(titleLower))
+      || containsWithheldSecret(ledgerItem.title, withheldSecrets)
+      || containsWithheldSecret(ledgerItem.summary, withheldSecrets)
+      || containsWithheldSecret(ledgerItem.statusReason ?? "", withheldSecrets)
+      || containsWithheldSecret(ledgerItem.ledgerKey, withheldSecrets);
+    if (isProtected) {
+      registerProtected({
+        ledgerKey: ledgerItem.ledgerKey,
+        title: ledgerItem.title,
+      });
+    }
+  }
+
+  return {
+    protectedLedgerKeys,
+    handleByLedgerKey,
+    handleByTitle,
+    protectedTerms: Array.from(protectedTermsSet),
+  };
+}
+
+export function resolveProtectedPayoffHandle(
+  input: { ledgerKey?: string | null; title?: string | null; opaqueHandle?: string | null },
+  redaction?: ProtectedPayoffRedaction | null,
+): string | null {
+  if (!redaction) {
+    return input.opaqueHandle?.trim() || null;
+  }
+  const keyLower = normalizeMatch(input.ledgerKey);
+  if (keyLower && redaction.handleByLedgerKey.has(keyLower)) {
+    return redaction.handleByLedgerKey.get(keyLower)!;
+  }
+  const titleLower = normalizeMatch(input.title);
+  if (titleLower && redaction.handleByTitle.has(titleLower)) {
+    return redaction.handleByTitle.get(titleLower)!;
+  }
+  return input.opaqueHandle?.trim() || null;
+}
+
+export function redactProtectedPayoffText(
+  text: string | null | undefined,
+  withheldSecrets: string[],
+  redaction?: ProtectedPayoffRedaction | null,
+): string {
+  const combinedSecrets = redaction && redaction.protectedTerms.length > 0
+    ? [...withheldSecrets, ...redaction.protectedTerms]
+    : withheldSecrets;
+  return sanitizeTextForWriterPov(text, combinedSecrets);
+}
+
+export function redactProtectedPayoffList(
+  items: string[],
+  withheldSecrets: string[],
+  redaction?: ProtectedPayoffRedaction | null,
+  fallbackGuard?: string | null,
+): string[] {
+  const combinedSecrets = redaction && redaction.protectedTerms.length > 0
+    ? [...withheldSecrets, ...redaction.protectedTerms]
+    : withheldSecrets;
+  return filterListForWriterPov(items, combinedSecrets, fallbackGuard);
+}
+
 export function formatPayoffDirectiveForPrompt(
   item: ChapterWriteContext["payoffDirectives"][number],
-  options: { enforcePovIsolation: boolean; withheldSecrets: string[] },
+  options: {
+    enforcePovIsolation: boolean;
+    withheldSecrets: string[];
+    redaction?: ProtectedPayoffRedaction | null;
+  },
 ): string {
+  const resolvedHandle = resolveProtectedPayoffHandle(item, options.redaction);
   const leaksSecret = options.enforcePovIsolation && (
     item.operation === "forbid"
     || Boolean(item.forbiddenReveal)
+    || Boolean(resolvedHandle)
     || containsWithheldSecret(item.title, options.withheldSecrets)
     || containsWithheldSecret(item.reason, options.withheldSecrets)
     || containsWithheldSecret(item.ledgerKey ?? "", options.withheldSecrets)
     || containsWithheldSecret(item.setupAnchorExcerpt ?? "", options.withheldSecrets)
   );
   if (leaksSecret) {
-    const handle = item.opaqueHandle?.trim() || "P01";
+    const handle = resolvedHandle || item.opaqueHandle?.trim() || "P01";
     return `- [${handle}] 受保护悬念线索 [forbid] | constraint=受保密边界约束，仅维持悬念压力，不得提前揭示答案`;
   }
   const revealNote = item.forbiddenReveal
@@ -306,4 +460,28 @@ export function formatPayoffDirectiveForPrompt(
     anchorNote,
     revealNote,
   ].filter(Boolean).join(" | ");
+}
+
+export function formatLedgerItemForPrompt(
+  item: ChapterWriteContext["ledgerPendingItems"][number],
+  bucket: string,
+  options: {
+    enforcePovIsolation: boolean;
+    withheldSecrets: string[];
+    redaction?: ProtectedPayoffRedaction | null;
+  },
+): string {
+  const resolvedHandle = resolveProtectedPayoffHandle(item, options.redaction);
+  const isProtected = options.enforcePovIsolation && (
+    Boolean(resolvedHandle)
+    || containsWithheldSecret(item.title, options.withheldSecrets)
+    || containsWithheldSecret(item.summary, options.withheldSecrets)
+    || containsWithheldSecret(item.statusReason ?? "", options.withheldSecrets)
+    || containsWithheldSecret(item.ledgerKey, options.withheldSecrets)
+  );
+  if (isProtected) {
+    const handle = resolvedHandle || "P01";
+    return `[${handle}] 受保护悬念线索 [${bucket}] | 维持悬念边界，不得提前揭晓`;
+  }
+  return buildLedgerItemLine(item, bucket);
 }

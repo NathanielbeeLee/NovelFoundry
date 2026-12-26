@@ -1,4 +1,7 @@
-import { normalizeChapterPayoffPlans } from "@novelfoundry/shared/types/canonicalState";
+import {
+  normalizeChapterPayoffPlans,
+  type ChapterPayoffPlan,
+} from "@novelfoundry/shared/types/canonicalState";
 import { prisma } from "../../../db/prisma";
 import { readRecentChapterSummaries } from "../../novel/artifacts/persistence";
 import { readActiveLinkedPageChapter } from "../../novel/volume/pageContract";
@@ -50,6 +53,50 @@ export interface GenerateChapterPlanOptions extends PlannerOptions {
     blockingLedgerKeys?: string[];
     replannedFromPlanId: string | null;
   };
+}
+
+export function validatePlannerPayoffPlans(
+  rawPlans: unknown,
+  ledgerItems: Array<{ ledgerKey: string; currentStatus: string }>,
+): ChapterPayoffPlan[] {
+  const normalized = normalizeChapterPayoffPlans(rawPlans);
+  const activeKeyByLower = new Map<string, string>();
+  const closedKeySet = new Set<string>();
+  for (const item of ledgerItems) {
+    const key = item.ledgerKey?.trim();
+    if (!key) continue;
+    const lower = key.toLowerCase();
+    const status = (item.currentStatus ?? "").trim().toLowerCase();
+    if (status === "paid_off" || status === "failed") {
+      closedKeySet.add(lower);
+    } else {
+      activeKeyByLower.set(lower, key);
+    }
+  }
+  const validated: ChapterPayoffPlan[] = [];
+  for (const plan of normalized) {
+    const lower = plan.ledgerKey.trim().toLowerCase();
+    if (closedKeySet.has(lower)) {
+      continue;
+    }
+    const existingActiveKey = activeKeyByLower.get(lower);
+    if (plan.operation === "seed") {
+      validated.push({
+        ...plan,
+        ledgerKey: existingActiveKey ?? plan.ledgerKey,
+      });
+      continue;
+    }
+    // touch / pressure / partial_reveal / payoff MUST target a real active ledgerKey.
+    if (!existingActiveKey) {
+      continue;
+    }
+    validated.push({
+      ...plan,
+      ledgerKey: existingActiveKey,
+    });
+  }
+  return normalizeChapterPayoffPlans(validated);
 }
 
 export async function generateChapterPlanDocument(
@@ -434,10 +481,11 @@ export async function generateChapterPlanDocument(
 
   const linkedPageChapter = await readActiveLinkedPageChapter(prisma, novelId, chapter.id).catch(() => null);
   const volumePayoffPlans = normalizeChapterPayoffPlans(linkedPageChapter?.payoffPlans ?? []);
-  const outputPayoffPlans = normalizeChapterPayoffPlans(output.payoffPlans ?? []);
+  const validatedOutputPayoffPlans = validatePlannerPayoffPlans(output.payoffPlans ?? [], payoffLedger.items);
+  // Explicit volume/page authorizations take precedence over planner suggestions on duplicate ledgerKey.
   const mergedPayoffPlans = normalizeChapterPayoffPlans([
-    ...outputPayoffPlans,
     ...volumePayoffPlans,
+    ...validatedOutputPayoffPlans,
   ]);
 
   return persistStoryPlan({
@@ -461,6 +509,7 @@ export async function generateChapterPlanDocument(
     ], 8),
     hookTarget: output.hookTarget || chapter.hook?.trim() || null,
     payoffPlans: mergedPayoffPlans,
+    contractPayoffPlans: volumePayoffPlans,
     baseExecutionContract: {
       expectation: chapter.expectation,
       targetWordCount: chapter.targetWordCount,
@@ -470,7 +519,7 @@ export async function generateChapterPlanDocument(
       taskSheet: chapter.taskSheet,
       sceneCards: chapter.sceneCards,
       hook: chapter.hook,
-      payoffPlans: mergedPayoffPlans,
+      payoffPlans: volumePayoffPlans,
     },
     scenes: output.scenes ?? [],
     planRole: metadata.planRole,

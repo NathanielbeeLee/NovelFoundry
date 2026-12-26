@@ -242,14 +242,18 @@ export function buildPlannerPayoffLedgerContext(ledger: PayoffLedgerResponse, ch
     return "无";
   }
 
+  const formatCandidate = (item: PayoffLedgerResponse["items"][number], detail: string) => (
+    `[ledgerKey=${item.ledgerKey}] ${item.title} | status=${item.currentStatus} | 窗口=${item.targetStartChapterOrder ?? "?"}-${item.targetEndChapterOrder ?? "?"} | ${detail}`
+  );
+
   const pendingItems = ledger.items
     .filter((item) => item.currentStatus === "setup" || item.currentStatus === "hinted" || item.currentStatus === "pending_payoff")
-    .slice(0, 6)
-    .map((item) => `${item.title} | ${item.summary}`);
+    .slice(0, 8)
+    .map((item) => formatCandidate(item, item.summary));
   const overdueItems = ledger.items
     .filter((item) => item.currentStatus === "overdue")
-    .slice(0, 4)
-    .map((item) => `${item.title} | ${item.statusReason ?? item.summary}`);
+    .slice(0, 6)
+    .map((item) => formatCandidate(item, item.statusReason ?? item.summary));
   const touchNowItems = ledger.items
     .filter((item) => item.currentStatus !== "paid_off" && item.currentStatus !== "failed")
     .filter((item) => (
@@ -257,16 +261,17 @@ export function buildPlannerPayoffLedgerContext(ledger: PayoffLedgerResponse, ch
       || (typeof item.targetEndChapterOrder === "number" && item.targetEndChapterOrder <= chapterOrder + 1)
       || item.currentStatus === "overdue"
     ))
-    .slice(0, 5)
-    .map((item) => `${item.title} | 窗口=${item.targetStartChapterOrder ?? "?"}-${item.targetEndChapterOrder ?? "?"}`);
+    .slice(0, 8)
+    .map((item) => formatCandidate(item, item.statusReason ?? item.summary));
   const recentlyPaidOff = ledger.items
     .filter((item) => item.currentStatus === "paid_off")
     .sort((left, right) => (right.lastTouchedChapterOrder ?? 0) - (left.lastTouchedChapterOrder ?? 0))
     .slice(0, 4)
-    .map((item) => `${item.title} | 已在第${item.lastTouchedChapterOrder ?? "?"}章附近兑现`);
+    .map((item) => `[ledgerKey=${item.ledgerKey}] ${item.title} | status=paid_off | 已在第${item.lastTouchedChapterOrder ?? "?"}章附近兑现`);
 
   return [
     `账本摘要：待兑现=${ledger.summary.pendingCount}，紧急=${ledger.summary.urgentCount}，逾期=${ledger.summary.overdueCount}，已兑现=${ledger.summary.paidOffCount}`,
+    "约束：输出 payoffPlans 时，针对已有伏笔的 touch/pressure/partial_reveal/payoff 必须原样填写上方 [ledgerKey=...] 中的真实 ledgerKey（不可改写或编造）；已 paid_off/failed 伏笔不得再授权；仅新埋设伏笔 seed 可新建 ledgerKey。",
     `当前未兑现项：${pendingItems.join("；") || "无"}`,
     `当前逾期项：${overdueItems.join("；") || "无"}`,
     `本章应触碰项：${touchNowItems.join("；") || "无"}`,
