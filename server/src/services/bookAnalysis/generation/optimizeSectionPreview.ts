@@ -1,6 +1,5 @@
 import type { BookAnalysisSectionKey } from "@novelfoundry/shared/types/bookAnalysis";
 import type { LLMProvider } from "@novelfoundry/shared/types/llm";
-import type { LlmTokenUsageSnapshot } from "../../../llm/usageTracking";
 import { prisma } from "../../../db/prisma";
 import { AppError } from "../../../middleware/errorHandler";
 import {
@@ -8,7 +7,10 @@ import {
   estimateBookAnalysisCallTokens,
 } from "../caching/bookAnalysis.budget";
 import type { BookAnalysisSourceCacheService } from "../caching/bookAnalysis.cache";
-import type { BookAnalysisSectionWriter } from "../writing/bookAnalysis.sectionWriter";
+import {
+  estimateBookAnalysisSectionPromptChars,
+  type BookAnalysisSectionWriter,
+} from "../writing/bookAnalysis.sectionWriter";
 import {
   normalizeMaxTokens,
   normalizeTemperature,
@@ -70,12 +72,20 @@ export async function optimizeSectionPreview(
   });
   const baseDraft =
     input.currentDraft.trim() || section.editedContent?.trim() || section.aiContent?.trim() || "";
-  const estimatedTokens = estimateBookAnalysisCallTokens(
-    baseDraft.length + input.instruction.length + 2_000,
-    maxTokens,
-  );
-  const reservedTokens = await budgetGuard.reserveBeforeSection(estimatedTokens);
-  let capturedUsage: LlmTokenUsageSnapshot | null = null;
+  const promptChars = estimateBookAnalysisSectionPromptChars(
+    input.sectionKey,
+    notes.notes,
+    provider,
+    model,
+    {
+      openingNotes: notes.openingNotes,
+      leafNotes: notes.leafNotes,
+      coversOpeningChapters: notes.coversOpeningChapters,
+    },
+  ) + baseDraft.length + input.instruction.length;
+  const estimatedTokens = estimateBookAnalysisCallTokens(promptChars, maxTokens);
+  let reservedTokens = await budgetGuard.reserveBeforeSection(estimatedTokens);
+  let settled = false;
   try {
     const optimized = await deps.sectionWriter.generateOptimizedDraft({
       sectionKey: input.sectionKey,
@@ -89,14 +99,25 @@ export async function optimizeSectionPreview(
       model,
       temperature,
       maxTokens,
-      onUsage: (usage) => {
-        capturedUsage = usage;
+      onUsage: async (usage) => {
+        if (settled) return;
+        settled = true;
+        const toSettle = reservedTokens;
+        reservedTokens = 0;
+        await budgetGuard.onSectionFinished(usage, toSettle, estimatedTokens);
       },
     });
-    await budgetGuard.onSectionFinished(capturedUsage, reservedTokens, estimatedTokens);
+    if (!settled) {
+      settled = true;
+      const toSettle = reservedTokens;
+      reservedTokens = 0;
+      await budgetGuard.onSectionFinished(null, toSettle, estimatedTokens);
+    }
     return optimized.trim() || baseDraft;
   } catch (error) {
-    budgetGuard.releaseReservation(reservedTokens);
+    if (!settled && reservedTokens > 0) {
+      await budgetGuard.releaseReservation(reservedTokens);
+    }
     throw error;
   }
 }

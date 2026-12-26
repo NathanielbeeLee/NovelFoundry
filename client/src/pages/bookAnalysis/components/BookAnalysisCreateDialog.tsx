@@ -178,7 +178,7 @@ export default function BookAnalysisCreateDialog(props: BookAnalysisCreateDialog
   const scale = getBookAnalysisScaleLabel(effectiveSourceCharCount);
 
   const applyPreflightPreset = (preset: BookAnalysisPreflightPreset) => {
-    onAnalysisPresetChange(preset.id === "complete_full" ? "complete" : "standard");
+    onAnalysisPresetChange(preset.presetKey);
     onBudgetTokensChange(preset.estimate.recommendedBudgetTokens);
     if (preset.sourceRange) {
       if (!sourceChaptersRequested) {

@@ -209,6 +209,7 @@ router.post("/", validate({ body: chatSchema }), async (req, res, next) => {
           worldId: scope === "world" ? body.worldId : undefined,
           ownerTypes,
           knowledgeDocumentIds: body.knowledgeDocumentIds,
+          originalGenerationOnly: true,
         });
       } catch {
         ragContext = "";

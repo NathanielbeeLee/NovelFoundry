@@ -304,7 +304,8 @@ export interface BookAnalysisPreflightEstimate {
 }
 
 export interface BookAnalysisPreflightPreset {
-  id: "golden_opening" | "standard_full" | "complete_full";
+  id: "golden_opening" | "quick_full" | "standard_full" | "complete_full";
+  presetKey: BookAnalysisPreset;
   label: string;
   description: string;
   recommended: boolean;

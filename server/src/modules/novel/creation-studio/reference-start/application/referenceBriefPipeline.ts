@@ -13,8 +13,9 @@ export interface ReferencePipelinePorts {
 
 /**
  * 3-layer anti-plagiarism reference pipeline:
- * Layer 1: Generator port receives ONLY sanitized abstract mechanisms + craft blueprint (never source sections/IDs).
- * Layer 2: Deterministic proper-noun & contiguous text-overlap guard rejects leakage before semantic review.
+ * Layer 1: Generator port receives ONLY sanitized abstract mechanisms + craft blueprint (never source sections/IDs/titles).
+ * Layer 2A: Deterministic guard validates `abstract` BEFORE invoking `generate` so leaked entities never reach generator.
+ * Layer 2B: Deterministic guard validates `abstract + brief` BEFORE semantic review.
  * Layer 3: Semantic originality review verifies independent characters, world, and plot.
  */
 export async function generateIsolatedReferenceBrief(source: ReferenceSourceSnapshot, ports: ReferencePipelinePorts) {
@@ -28,12 +29,19 @@ export async function generateIsolatedReferenceBrief(source: ReferenceSourceSnap
       ? { ...rawAbstract, craftBlueprint: normalizedBlueprint }
       : rawAbstract;
 
+    // Layer 2A: reject leaky abstractions BEFORE the brief generator ever sees them.
+    const abstractCheck = validateReferenceCraftIsolation(source, abstract);
+    if (!abstractCheck.passed) {
+      continue;
+    }
+
     await ports.stage("generating");
     const brief = await ports.generate(abstract);
 
     await ports.stage("reviewing");
-    const layer2 = validateReferenceCraftIsolation(source, abstract, brief);
-    if (!layer2.passed) {
+    // Layer 2B: reject any leakage or full-stride 16-char verbatim overlap in generated brief.
+    const briefCheck = validateReferenceCraftIsolation(source, abstract, brief);
+    if (!briefCheck.passed) {
       continue;
     }
     if (await ports.review(source, abstract, brief)) {

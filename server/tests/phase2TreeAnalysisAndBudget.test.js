@@ -14,6 +14,10 @@ const { BookAnalysisCommandService } = require("../dist/services/bookAnalysis/ap
 const { BookAnalysisTaskQueue } = require("../dist/services/bookAnalysis/infrastructure/bookAnalysis.queue.js");
 const { BookAnalysisCharacterService } = require("../dist/services/bookAnalysis/bookAnalysisCharacter/BookAnalysisCharacterService.js");
 const { BookAnalysisCharacterAppearanceService } = require("../dist/services/bookAnalysis/bookAnalysisCharacter/BookAnalysisCharacterAppearanceService.js");
+const { bookAnalysisCharacterRagAdapter } = require("../dist/services/bookAnalysis/bookAnalysisCharacter/BookAnalysisCharacterRagAdapter.js");
+const { executeGuardedBookAnalysisSection } = require("../dist/services/bookAnalysis/generation/sectionExecution.js");
+const { getDocumentChaptersSafely } = require("../dist/services/bookAnalysis/generation/documentChapters.js");
+const { ragServices } = require("../dist/services/rag/index.js");
 const {
   buildBoundedLeafSegments,
   DEFAULT_MAX_LEAF_CHARS,
@@ -146,7 +150,7 @@ test("BookAnalysisGenerationService fails analysis cleanly (never left running) 
   }
 });
 
-test("BookAnalysisBudgetGuard enforces strict all-or-nothing reservation and conservative missing-usage charge", async () => {
+test("BookAnalysisBudgetGuard enforces DB-atomic cross-instance reservation, conservative missing-usage charge, and bills empty outputs", async () => {
   const original = {
     findUnique: prisma.bookAnalysis.findUnique,
     updateMany: prisma.bookAnalysis.updateMany,
@@ -155,25 +159,50 @@ test("BookAnalysisBudgetGuard enforces strict all-or-nothing reservation and con
   let usedTokens = 4_200;
   const budgetTokens = 5_000;
   prisma.bookAnalysis.findUnique = async () => ({ budgetTokens, usedTokens });
-  prisma.bookAnalysis.updateMany = async () => ({ count: 0 });
+  prisma.bookAnalysis.updateMany = async ({ where, data }) => {
+    if (where?.usedTokens === null) {
+      if (usedTokens === null) {
+        usedTokens = data.usedTokens;
+        return { count: 1 };
+      }
+      return { count: 0 };
+    }
+    if (typeof where?.usedTokens?.lte === "number") {
+      if (budgetTokens !== null && usedTokens <= where.usedTokens.lte) {
+        usedTokens += data.usedTokens.increment;
+        return { count: 1 };
+      }
+      return { count: 0 };
+    }
+    if (typeof where?.usedTokens?.gte === "number") {
+      if (usedTokens >= where.usedTokens.gte) {
+        usedTokens -= data.usedTokens.decrement;
+        return { count: 1 };
+      }
+      return { count: 0 };
+    }
+    return { count: 0 };
+  };
   prisma.bookAnalysis.update = async ({ data }) => {
     usedTokens += data.usedTokens.increment;
     return { budgetTokens, usedTokens };
   };
 
   try {
-    const guard = new BookAnalysisBudgetGuard("analysis-budget");
+    const guardA = new BookAnalysisBudgetGuard("analysis-budget");
+    const guardB = new BookAnalysisBudgetGuard("analysis-budget");
 
     // Remaining is 800, requesting 1500 MUST reject immediately (never grant partial 1-token slice).
     await assert.rejects(
-      () => guard.reserveBeforeSection(1_500),
+      () => guardA.reserveBeforeSection(1_500),
       (err) => err instanceof BookAnalysisBudgetExceededError && err.usedTokens === 5_700,
     );
 
-    // Concurrent reservations must serialize so two 500-token requests cannot both pass against 800 remaining.
+    // P1-08: Two SEPARATE BookAnalysisBudgetGuard instances racing against the same DB row
+    // cannot both reserve 500 tokens from 800 remaining.
     const results = await Promise.allSettled([
-      guard.reserveBeforeSection(500),
-      guard.reserveBeforeSection(500),
+      guardA.reserveBeforeSection(500),
+      guardB.reserveBeforeSection(500),
     ]);
     const fulfilled = results.filter((item) => item.status === "fulfilled");
     const rejected = results.filter((item) => item.status === "rejected");
@@ -181,9 +210,10 @@ test("BookAnalysisBudgetGuard enforces strict all-or-nothing reservation and con
     assert.equal(fulfilled[0].value, 500);
     assert.equal(rejected.length, 1);
     assert.ok(rejected[0].reason instanceof BookAnalysisBudgetExceededError);
+    assert.equal(usedTokens, 4_700, "DB-persisted reservation must already be reflected in usedTokens");
 
-    // Missing provider usage (null) MUST charge conservative fallback (500) instead of 0.
-    await guard.onSectionFinished(null, 500, 500);
+    // Missing provider usage (null) MUST retain full conservative reservation (500) instead of refunding to 0 or 100.
+    await guardA.onSectionFinished(null, 500, 500);
     assert.equal(usedTokens, 4_700);
   } finally {
     prisma.bookAnalysis.findUnique = original.findUnique;
@@ -192,7 +222,7 @@ test("BookAnalysisBudgetGuard enforces strict all-or-nothing reservation and con
   }
 });
 
-test("BookAnalysisCommandService retryAnalysis preserves cumulative usedTokens (no budget reset bypass)", async () => {
+test("BookAnalysisCommandService retryAnalysis and rebuildAnalysis preserve cumulative usedTokens (P1-08)", async () => {
   const original = {
     findUnique: prisma.bookAnalysis.findUnique,
     transaction: prisma.$transaction,
@@ -226,16 +256,174 @@ test("BookAnalysisCommandService retryAnalysis preserves cumulative usedTokens (
 
   try {
     await service.retryAnalysis("analysis-retry");
-    assert.equal(updatedPayloads.length, 1);
+    await service.rebuildAnalysis("analysis-retry");
+    assert.equal(updatedPayloads.length, 2);
     assert.equal(
       "usedTokens" in updatedPayloads[0],
       false,
       "retryAnalysis must NOT reset usedTokens to 0",
     );
+    assert.equal(
+      "usedTokens" in updatedPayloads[1],
+      false,
+      "rebuildAnalysis must NOT reset usedTokens to 0",
+    );
   } finally {
     prisma.bookAnalysis.findUnique = original.findUnique;
     prisma.$transaction = original.transaction;
     BookAnalysisTaskQueue.prototype.enqueue = original.enqueue;
+  }
+});
+
+test("P1-09: empty markdown or omitted tokenUsage still settles conservative budget charge via onLlmReturned", async () => {
+  const promptRunner = require("../dist/prompting/core/promptRunner.js");
+  const originalRun = promptRunner.runStructuredPrompt;
+  const original = {
+    findUnique: prisma.bookAnalysis.findUnique,
+    updateMany: prisma.bookAnalysis.updateMany,
+    update: prisma.bookAnalysis.update,
+  };
+
+  let usedTokens = 0;
+  const budgetTokens = 50_000;
+  prisma.bookAnalysis.findUnique = async () => ({ budgetTokens, usedTokens, status: "running", cancelRequestedAt: null });
+  prisma.bookAnalysis.updateMany = async ({ where, data }) => {
+    if (typeof where?.usedTokens?.lte === "number" && usedTokens <= where.usedTokens.lte) {
+      usedTokens += data.usedTokens.increment;
+      return { count: 1 };
+    }
+    if (typeof where?.usedTokens?.gte === "number" && usedTokens >= where.usedTokens.gte) {
+      usedTokens -= data.usedTokens.decrement;
+      return { count: 1 };
+    }
+    return { count: 0 };
+  };
+  prisma.bookAnalysis.update = async ({ data }) => {
+    usedTokens += data.usedTokens.increment;
+    return { budgetTokens, usedTokens };
+  };
+
+  const writer = new BookAnalysisSectionWriter();
+  const guard = new BookAnalysisBudgetGuard("analysis-empty-bill");
+  try {
+    // 1. Omitted tokenUsage + empty markdown -> throws error, yet usedTokens retains full conservative charge (NOT 0, NOT 100!)
+    promptRunner.runStructuredPrompt = async () => ({
+      output: { markdown: "   ", structuredData: {}, evidence: [] },
+      meta: { tokenUsage: null },
+    });
+    await assert.rejects(
+      () => executeGuardedBookAnalysisSection({
+        analysisId: "analysis-empty-bill",
+        sectionKey: "overview",
+        notes: [{ sourceLabel: "第1章", summary: "主线冲突".repeat(120), plotPoints: [], timelineEvents: [], characters: [], worldbuilding: [], themes: [], styleTechniques: [], marketHighlights: [], readerSignals: [], weaknessSignals: [], evidence: [] }],
+        provider: "deepseek",
+        model: "deepseek-chat",
+        temperature: 0.3,
+        maxTokens: 2048,
+        budgetGuard: guard,
+        sectionWriter: writer,
+      }),
+      /empty markdown/i,
+    );
+    assert.ok(usedTokens >= 512, `expected conservative charge >= 512 even when markdown is empty, got ${usedTokens}`);
+
+    // 2. Omitted tokenUsage + valid short markdown -> tokenUsage is null (no fake 100-token pseudo-usage!)
+    promptRunner.runStructuredPrompt = async () => ({
+      output: { markdown: "有效拆书正文".repeat(60), structuredData: {}, evidence: [] },
+      meta: { tokenUsage: null },
+    });
+    const beforeSecond = usedTokens;
+    const okResult = await executeGuardedBookAnalysisSection({
+      analysisId: "analysis-empty-bill",
+      sectionKey: "overview",
+      notes: [],
+      provider: "deepseek",
+      model: "deepseek-chat",
+      temperature: 0.3,
+      maxTokens: 2048,
+      budgetGuard: guard,
+      sectionWriter: writer,
+    });
+    assert.equal(okResult.tokenUsage, null);
+    assert.ok(usedTokens - beforeSecond >= 512, "missing usage must NOT under-bill to 100 pseudo tokens");
+  } finally {
+    promptRunner.runStructuredPrompt = originalRun;
+    prisma.bookAnalysis.findUnique = original.findUnique;
+    prisma.bookAnalysis.updateMany = original.updateMany;
+    prisma.bookAnalysis.update = original.update;
+  }
+});
+
+test("P1-10 & P1-11: book-analysis disables chapter LLM fallback and deep character RAG stays inside scoped version & chapters", async () => {
+  // P1-10: getDocumentChaptersSafely passes allowLlmFallback: false
+  let receivedOptions = null;
+  const mockChapterService = {
+    ensureChaptersForVersion: async (_verId, _content, options) => {
+      receivedOptions = options;
+      return { chapters: [] };
+    },
+  };
+  await getDocumentChaptersSafely(mockChapterService, "ver-1", "无标题长正文");
+  assert.deepEqual(receivedOptions, { allowLlmFallback: false });
+
+  // P1-11: BookAnalysisCharacterRagAdapter strictly excludes chunks from wrong version, out-of-range chapters, or missing metadata
+  const originalRetrieve = ragServices.hybridRetrievalService.retrieveByFacet;
+  try {
+    ragServices.hybridRetrievalService.retrieveByFacet = async () => ([
+      {
+        id: "c-wrong-ver",
+        ownerType: "knowledge_document",
+        ownerId: "doc-1",
+        chunkText: "旧版本文本",
+        chunkOrder: 0,
+        score: 0.99,
+        metadataJson: JSON.stringify({ activeVersionId: "ver-old", chapterIndex: 59 }),
+      },
+      {
+        id: "c-ch1",
+        ownerType: "knowledge_document",
+        ownerId: "doc-1",
+        chunkText: "第一章越界文本",
+        chunkOrder: 1,
+        score: 0.98,
+        metadataJson: JSON.stringify({ activeVersionId: "ver-cur", chapterIndex: 0 }),
+      },
+      {
+        id: "c-no-meta",
+        ownerType: "knowledge_document",
+        ownerId: "doc-1",
+        chunkText: "无法校验范围的文本",
+        chunkOrder: 2,
+        score: 0.97,
+        metadataJson: JSON.stringify({ activeVersionId: "ver-cur" }),
+      },
+      {
+        id: "c-in-range",
+        ownerType: "knowledge_document",
+        ownerId: "doc-1",
+        chunkText: "第60章范围内林秋行动",
+        chunkOrder: 3,
+        score: 0.9,
+        metadataJson: JSON.stringify({ activeVersionId: "ver-cur", chapterIndex: 59 }),
+      },
+    ]);
+
+    const evidence = await bookAnalysisCharacterRagAdapter.retrieveDimensionEvidence({
+      documentId: "doc-1",
+      documentVersionId: "ver-cur",
+      sourceStartChapterIndex: 50,
+      sourceEndChapterIndex: 79,
+      sourceStartOffset: 100_000,
+      sourceEndOffset: 160_000,
+      characterName: "林秋",
+      dimensions: ["personality"],
+      occurringChapters: [],
+    });
+    assert.deepEqual(evidence.chunkIds, ["c-in-range"]);
+    assert.doesNotMatch(evidence.promptBlock, /旧版本文本|第一章越界文本|无法校验范围/);
+    assert.match(evidence.promptBlock, /第60章范围内林秋行动/);
+  } finally {
+    ragServices.hybridRetrievalService.retrieveByFacet = originalRetrieve;
   }
 });
 

@@ -7,7 +7,11 @@ export async function getDocumentChaptersSafely(
   content: string,
 ): Promise<DocumentChapter[]> {
   try {
-    const result = await documentChapterService.ensureChaptersForVersion(documentVersionId);
+    const result = await documentChapterService.ensureChaptersForVersion(
+      documentVersionId,
+      undefined,
+      { allowLlmFallback: false },
+    );
     return result.chapters;
   } catch {
     return [{

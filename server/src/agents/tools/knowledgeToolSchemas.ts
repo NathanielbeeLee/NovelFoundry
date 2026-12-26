@@ -22,6 +22,7 @@ const KNOWLEDGE_DOCUMENT_STATUS_VALUES = [
 const KNOWLEDGE_DOCUMENT_KIND_VALUES = [
   "user_upload",
   "analysis_published",
+  "reference_novel",
 ] as const satisfies readonly KnowledgeDocumentKind[];
 
 const KNOWLEDGE_INDEX_STATUS_VALUES = [

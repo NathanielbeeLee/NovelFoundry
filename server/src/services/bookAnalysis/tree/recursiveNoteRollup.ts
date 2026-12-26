@@ -359,7 +359,7 @@ export async function rollupNotesToBudget(input: RecursiveRollupInput): Promise<
 
       const childNotesText = renderNotesForPrompt(spec.batch.map((item) => item.note));
       const estimatedTokens = estimateBookAnalysisCallTokens(childNotesText.length, input.maxTokens ?? 1_500);
-      const reservedTokens = input.budgetGuard
+      let reservedTokens = input.budgetGuard
         ? await input.budgetGuard.reserveBeforeSection(estimatedTokens)
         : 0;
 
@@ -380,6 +380,10 @@ export async function rollupNotesToBudget(input: RecursiveRollupInput): Promise<
             maxTokens: input.maxTokens,
           },
         });
+        const toSettle = reservedTokens;
+        reservedTokens = 0;
+        await input.budgetGuard?.onSectionFinished(result.meta?.tokenUsage, toSettle, estimatedTokens);
+
         const record = result.output as unknown as Record<string, unknown>;
         const summary = typeof record.summary === "string" ? record.summary.trim() : "";
         if (!summary) {
@@ -399,9 +403,10 @@ export async function rollupNotesToBudget(input: RecursiveRollupInput): Promise<
           weaknessSignals: toStringList(record.weaknessSignals),
           evidence: toEvidenceList(record.evidence, spec.rangeLabel),
         };
-        await input.budgetGuard?.onSectionFinished(result.meta?.tokenUsage, reservedTokens, estimatedTokens);
       } catch (error) {
-        input.budgetGuard?.releaseReservation(reservedTokens);
+        if (reservedTokens > 0) {
+          await input.budgetGuard?.releaseReservation(reservedTokens);
+        }
         throw error;
       }
 

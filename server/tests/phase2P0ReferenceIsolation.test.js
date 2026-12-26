@@ -21,6 +21,19 @@ const {
 const {
   StyleRuntimeResolver,
 } = require("../dist/services/styleEngine/StyleRuntimeResolver.js");
+const {
+  sanitizeStyleContextForGeneration,
+} = require("../dist/services/styleEngine/styleGenerationSanitizer.js");
+const {
+  listKnowledgeDocumentsInputSchema,
+  listKnowledgeDocumentsOutputSchema,
+  getKnowledgeDocumentDetailOutputSchema,
+} = require("../dist/agents/tools/knowledgeToolSchemas.js");
+const {
+  listActiveKnowledgeDocumentContents,
+} = require("../dist/services/knowledge/common.js");
+const fs = require("node:fs");
+const path = require("node:path");
 
 test("Phase 2 P0: isDocumentAllowedForOriginalGeneration blocks reference_novel, analysis_published, and legacy analyzed uploads", () => {
   assert.equal(isDocumentAllowedForOriginalGeneration({
@@ -212,4 +225,106 @@ test("Phase 2 P0: StyleRuntimeResolver strips sourceContent from runtime bundle 
   assert.ok(resolved.context.compiledBlocks, "compiledBlocks must stay intact for PostGenerationStyleReviewRunner");
   assert.equal(resolved.primaryProfile.sourceContent, null);
   assert.equal(resolved.context.matchedBindings[0].styleProfile.sourceContent, null);
+});
+
+test("Phase 2 P0-01 & Companion fixes: world reference mode, chat route, style sanitizer, and knowledge tool schemas enforce reference_novel fence", async (t) => {
+  const origDocFind = prisma.knowledgeDocument.findMany;
+  t.after(() => {
+    prisma.knowledgeDocument.findMany = origDocFind;
+  });
+
+  // 1. P0-01: worldInspirationService calls listActiveKnowledgeDocumentContents with originalGenerationOnly: true even in reference mode
+  const worldInspirationSrc = fs.readFileSync(
+    path.resolve(__dirname, "../src/services/world/worldInspirationService.ts"),
+    "utf8",
+  );
+  assert.match(worldInspirationSrc, /originalGenerationOnly:\s*true/);
+  const chatRouteSrc = fs.readFileSync(
+    path.resolve(__dirname, "../src/routes/chat.ts"),
+    "utf8",
+  );
+  assert.match(chatRouteSrc, /originalGenerationOnly:\s*true/);
+
+  prisma.knowledgeDocument.findMany = async ({ where }) => {
+    const rows = [
+      {
+        id: "doc-ref-disabled",
+        title: "参考原书",
+        kind: "reference_novel",
+        status: "disabled",
+        _count: { bookAnalyses: 0 },
+        activeVersion: { content: "绝密原书正文" },
+      },
+      {
+        id: "doc-ok-disabled",
+        title: "自写设定集",
+        kind: "user_upload",
+        status: "disabled",
+        _count: { bookAnalyses: 0 },
+        activeVersion: { content: "原创世界观设定" },
+      },
+    ];
+    const wanted = new Set(where?.id?.in ?? []);
+    return rows.filter((row) => wanted.has(row.id));
+  };
+  const docs = await listActiveKnowledgeDocumentContents(["doc-ref-disabled", "doc-ok-disabled"], {
+    allowDisabled: true,
+    originalGenerationOnly: true,
+  });
+  assert.deepEqual(docs.map((item) => item.id), ["doc-ok-disabled"]);
+
+  // 2. Companion #1: sanitizeStyleContextForGeneration strips sourceContent from matchedBindings[*] while keeping compiledBlocks
+  const sanitized = sanitizeStyleContextForGeneration({
+    matchedBindings: [{
+      id: "b1",
+      targetType: "novel",
+      targetId: "n1",
+      priority: 1,
+      weight: 1,
+      enabled: true,
+      styleProfile: {
+        id: "sp-raw",
+        name: "直接绑定文风",
+        sourceContent: "绝不能进入生成上下文的参考小说原文！",
+      },
+    }],
+    compiledBlocks: { style: "短句紧节奏", antiAi: "避免空泛抒情" },
+  });
+  assert.equal(sanitized.matchedBindings[0].styleProfile.sourceContent, null);
+  assert.equal(sanitized.compiledBlocks.style, "短句紧节奏");
+
+  // 3. Companion #2: knowledgeToolSchemas accepts kind="reference_novel" without Zod crash
+  const parsedInput = listKnowledgeDocumentsInputSchema.parse({ kind: "reference_novel" });
+  assert.equal(parsedInput.kind, "reference_novel");
+  const parsedList = listKnowledgeDocumentsOutputSchema.parse({
+    items: [{
+      id: "doc-ref",
+      title: "百万字参考书",
+      fileName: "book.txt",
+      status: "enabled",
+      kind: "reference_novel",
+      sourceAnalysisId: null,
+      latestIndexStatus: "succeeded",
+      lastIndexedAt: null,
+      latestIndexError: null,
+    }],
+    summary: "共找到 1 份知识文档。",
+  });
+  assert.equal(parsedList.items[0].kind, "reference_novel");
+  const parsedDetail = getKnowledgeDocumentDetailOutputSchema.parse({
+    id: "doc-ref",
+    title: "百万字参考书",
+    fileName: "book.txt",
+    status: "enabled",
+    kind: "reference_novel",
+    sourceAnalysisId: null,
+    activeVersionNumber: 1,
+    latestIndexStatus: "succeeded",
+    lastIndexedAt: null,
+    latestIndexError: null,
+    versionCount: 1,
+    bindingCount: 0,
+    summary: "参考小说文档详情。",
+  });
+  assert.equal(parsedDetail.kind, "reference_novel");
 });

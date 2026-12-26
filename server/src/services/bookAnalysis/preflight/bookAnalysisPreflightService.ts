@@ -5,7 +5,7 @@ import type {
   BookAnalysisPreflightResult,
   BookAnalysisSectionKey,
 } from "@novelfoundry/shared/types/bookAnalysis";
-import { BOOK_ANALYSIS_SECTIONS } from "@novelfoundry/shared/types/bookAnalysis";
+import { BOOK_ANALYSIS_PRESETS } from "@novelfoundry/shared/types/bookAnalysis";
 import type { LLMProvider } from "@novelfoundry/shared/types/llm";
 import { prisma } from "../../../db/prisma";
 import { AppError } from "../../../middleware/errorHandler";
@@ -18,19 +18,20 @@ import {
 import { getNotesMaxTokens, normalizeMaxTokens } from "../shared/bookAnalysis.utils";
 import {
   buildBoundedLeafSegments,
-  ESTIMATED_CHARS_PER_CHAPTER,
   OPENING_CHAPTER_WINDOW_COUNT,
   resolveEffectiveLeafCharBudget,
 } from "../tree/leafSegmentation";
 
-const CORE_SECTION_KEYS: BookAnalysisSectionKey[] = [
-  "overview",
-  "plot_structure",
-  "character_system",
-  "style_technique",
-  "market_highlights",
-];
-const ALL_SECTION_KEYS: BookAnalysisSectionKey[] = BOOK_ANALYSIS_SECTIONS.map((item) => item.key);
+const QUICK_PRESET_KEYS: BookAnalysisSectionKey[] =
+  BOOK_ANALYSIS_PRESETS.find((preset) => preset.key === "quick")?.sectionKeys
+  ?? ["overview", "plot_structure", "character_system", "style_technique"];
+const STANDARD_PRESET_KEYS: BookAnalysisSectionKey[] =
+  BOOK_ANALYSIS_PRESETS.find((preset) => preset.key === "standard")?.sectionKeys
+  ?? ["overview", "plot_structure", "character_system", "worldbuilding", "themes", "style_technique", "market_highlights"];
+const COMPLETE_PRESET_KEYS: BookAnalysisSectionKey[] =
+  BOOK_ANALYSIS_PRESETS.find((preset) => preset.key === "complete")?.sectionKeys
+  ?? ["overview", "plot_structure", "timeline", "character_system", "worldbuilding", "themes", "style_technique", "market_highlights"];
+
 const ROLLUP_FAN_IN = 8;
 const GOLDEN_OPENING_RECOMMEND_CHAR_THRESHOLD = 120_000;
 
@@ -145,7 +146,10 @@ export function estimateBookAnalysisScopeCost(input: {
     estimatedTotalTokens,
     recommendedBudgetTokens: roundBudgetRecommendation(estimatedTotalTokens),
     coversOpeningChapters:
-      input.startChapterIndex == null || input.startChapterIndex < OPENING_CHAPTER_WINDOW_COUNT,
+      input.startChapterIndex == null
+        ? true
+        : input.startChapterIndex === 0
+          && (input.endChapterIndex == null || input.endChapterIndex >= OPENING_CHAPTER_WINDOW_COUNT - 1),
   };
 }
 
@@ -153,7 +157,7 @@ export class BookAnalysisPreflightService {
   /**
    * Zero-LLM preflight inspection: reads existing document version & cached chapters
    * (or pure regex chapter detection), returning exact bounded-leaf cost estimates
-   * and beginner-friendly presets BEFORE any LLM call is launched.
+   * and executable beginner presets aligned 1:1 with BOOK_ANALYSIS_PRESETS.
    */
   async inspect(input: BookAnalysisPreflightRequest): Promise<BookAnalysisPreflightResult> {
     const document = await prisma.knowledgeDocument.findUnique({
@@ -209,30 +213,31 @@ export class BookAnalysisPreflightService {
 
     const totalChars = normalizedContent.length;
     const provider: LLMProvider = input.provider ?? "deepseek";
-    const openingEndChapterIndex = chapters.length > 0
+    const hasExecutableChapterRange = chapters.length > 0;
+    const openingEndChapterIndex = hasExecutableChapterRange
       ? Math.min(OPENING_CHAPTER_WINDOW_COUNT - 1, chapters.length - 1)
       : null;
-    const openingContent = openingEndChapterIndex !== null
-      ? normalizedContent.slice(chapters[0].startOffset, chapters[openingEndChapterIndex].endOffset)
-      : normalizedContent.slice(0, OPENING_CHAPTER_WINDOW_COUNT * ESTIMATED_CHARS_PER_CHAPTER);
     const openingSourceRange = openingEndChapterIndex !== null
       ? { startChapterIndex: 0, endChapterIndex: openingEndChapterIndex }
       : null;
 
     const shouldRecommendOpening =
-      totalChars > GOLDEN_OPENING_RECOMMEND_CHAR_THRESHOLD || chapters.length > OPENING_CHAPTER_WINDOW_COUNT;
+      Boolean(openingSourceRange)
+      && (totalChars > GOLDEN_OPENING_RECOMMEND_CHAR_THRESHOLD || chapters.length > OPENING_CHAPTER_WINDOW_COUNT);
     const recommendedPresetId: BookAnalysisPreflightPreset["id"] = shouldRecommendOpening
       ? "golden_opening"
-      : "standard_full";
+      : totalChars > GOLDEN_OPENING_RECOMMEND_CHAR_THRESHOLD
+        ? "quick_full"
+        : "standard_full";
 
-    const goldenEstimate = estimateBookAnalysisScopeCost({
-      content: openingContent,
+    const quickEstimate = estimateBookAnalysisScopeCost({
+      content: normalizedContent,
       provider,
       model: input.model,
       maxTokens: input.maxTokens,
-      startChapterIndex: openingSourceRange?.startChapterIndex ?? 0,
-      endChapterIndex: openingSourceRange?.endChapterIndex ?? null,
-      sectionCount: CORE_SECTION_KEYS.length,
+      startChapterIndex: null,
+      endChapterIndex: null,
+      sectionCount: QUICK_PRESET_KEYS.length,
     });
     const standardEstimate = estimateBookAnalysisScopeCost({
       content: normalizedContent,
@@ -241,7 +246,7 @@ export class BookAnalysisPreflightService {
       maxTokens: input.maxTokens,
       startChapterIndex: null,
       endChapterIndex: null,
-      sectionCount: CORE_SECTION_KEYS.length,
+      sectionCount: STANDARD_PRESET_KEYS.length,
     });
     const completeEstimate = estimateBookAnalysisScopeCost({
       content: normalizedContent,
@@ -250,38 +255,69 @@ export class BookAnalysisPreflightService {
       maxTokens: input.maxTokens,
       startChapterIndex: null,
       endChapterIndex: null,
-      sectionCount: ALL_SECTION_KEYS.length,
+      sectionCount: COMPLETE_PRESET_KEYS.length,
     });
 
-    const presets: BookAnalysisPreflightPreset[] = [
-      {
+    const presets: BookAnalysisPreflightPreset[] = [];
+    if (openingSourceRange) {
+      const openingContent = normalizedContent.slice(
+        chapters[0].startOffset,
+        chapters[openingSourceRange.endChapterIndex].endOffset,
+      );
+      const goldenEstimate = estimateBookAnalysisScopeCost({
+        content: openingContent,
+        provider,
+        model: input.model,
+        maxTokens: input.maxTokens,
+        startChapterIndex: openingSourceRange.startChapterIndex,
+        endChapterIndex: openingSourceRange.endChapterIndex,
+        sectionCount: STANDARD_PRESET_KEYS.length,
+      });
+      presets.push({
         id: "golden_opening",
-        label: "黄金前 30 章 + 8 段文风提取",
-        description: "优先拆解开篇留存钩子、前 10 章爽点节奏与前 30 章大转折，成本低、速度快，适合大多数百万字参考书。",
+        presetKey: "standard",
+        label: `黄金前 ${openingSourceRange.endChapterIndex + 1} 章标准拆书`,
+        description: "聚焦开篇留存钩子、前 10 章爽点节奏与前 30 章大转折，成本低、速度快，适合大多数百万字参考书。",
         recommended: recommendedPresetId === "golden_opening",
         sourceRange: openingSourceRange,
-        enabledSectionKeys: CORE_SECTION_KEYS,
+        enabledSectionKeys: STANDARD_PRESET_KEYS,
         estimate: goldenEstimate,
-      },
+      });
+    } else {
+      presets.push({
+        id: "quick_full",
+        presetKey: "quick",
+        label: "全本快速 4 维拆书",
+        description: "未检测到标准章节标题，按有界叶分段覆盖全本，输出总览、剧情结构、人物系统与文风技法 4 项核心结论。",
+        recommended: recommendedPresetId === "quick_full",
+        sourceRange: null,
+        enabledSectionKeys: QUICK_PRESET_KEYS,
+        estimate: quickEstimate,
+      });
+    }
+
+    presets.push(
       {
         id: "standard_full",
-        label: "全本核心结构拆书",
-        description: "按安全叶窗口与树状归并覆盖全本，输出总览、剧情结构、人物系统、文风技法与商业卖点 5 维结论。",
+        presetKey: "standard",
+        label: "全本标准 7 维拆书",
+        description: "按安全叶窗口与树状归并覆盖全本，输出除时间线外的全部 7 项核心分析结论。",
         recommended: recommendedPresetId === "standard_full",
         sourceRange: null,
-        enabledSectionKeys: CORE_SECTION_KEYS,
+        enabledSectionKeys: STANDARD_PRESET_KEYS,
         estimate: standardEstimate,
       },
       {
         id: "complete_full",
-        label: "全本深度 8 维拆书",
-        description: "覆盖全本全部 8 个维度（含时间线、世界观与主题表达），适合需要深度研究整书架构的场景。",
+        presetKey: "complete",
+        label: "全本完整 8 维拆书",
+        description: "覆盖全本全部 8 个维度（含时间线、世界观与主题表达），适合深度研究整书架构。",
         recommended: false,
         sourceRange: null,
-        enabledSectionKeys: ALL_SECTION_KEYS,
+        enabledSectionKeys: COMPLETE_PRESET_KEYS,
         estimate: completeEstimate,
       },
-    ];
+    );
 
     let selectedContent = normalizedContent;
     let selectedStartChapter: number | null = null;
@@ -299,7 +335,7 @@ export class BookAnalysisPreflightService {
 
     const selectedSections = input.enabledSectionKeys?.length
       ? Array.from(new Set<BookAnalysisSectionKey>(["overview", ...input.enabledSectionKeys]))
-      : CORE_SECTION_KEYS;
+      : STANDARD_PRESET_KEYS;
     const selectedEstimate = input.sourceRange || input.enabledSectionKeys?.length
       ? estimateBookAnalysisScopeCost({
           content: selectedContent,

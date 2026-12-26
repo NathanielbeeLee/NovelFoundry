@@ -16,6 +16,8 @@ export interface ReferenceSourceSnapshot {
   coverage?: {
     coversOpeningChapters: boolean;
     analyzedChapterRange: string;
+    startChapterIndex?: number | null;
+    endChapterIndex?: number | null;
   };
   knownEntityNames?: string[];
 }

@@ -11,6 +11,9 @@ const {
   DEFAULT_MAX_LEAF_CHARS,
   resolveEffectiveLeafCharBudget,
 } = require("../dist/services/bookAnalysis/tree/leafSegmentation.js");
+const {
+  BOOK_ANALYSIS_PRESETS,
+} = require("@novelfoundry/shared/types/bookAnalysis");
 const { BookAnalysisPreflightService } = require("../dist/services/bookAnalysis/preflight/bookAnalysisPreflightService.js");
 const { generateIsolatedReferenceBrief } = require("../dist/modules/novel/creation-studio/reference-start/application/referenceBriefPipeline.js");
 const {
@@ -233,7 +236,30 @@ test("Phase 2 P4 Budget Halt: all-or-nothing budget stops before launch and pres
   let usedTokens = 0;
   let budgetTokens = 2_800; // allows 1 small leaf (~1,600 estimate) and halts before leaf #2!
   prisma.bookAnalysis.findUnique = async () => ({ budgetTokens, usedTokens });
-  prisma.bookAnalysis.updateMany = async () => ({ count: 0 });
+  prisma.bookAnalysis.updateMany = async ({ where, data }) => {
+    if (where?.usedTokens === null) {
+      if (usedTokens === null) {
+        usedTokens = data.usedTokens;
+        return { count: 1 };
+      }
+      return { count: 0 };
+    }
+    if (typeof where?.usedTokens?.lte === "number") {
+      if (budgetTokens !== null && usedTokens <= where.usedTokens.lte) {
+        usedTokens += data.usedTokens.increment;
+        return { count: 1 };
+      }
+      return { count: 0 };
+    }
+    if (typeof where?.usedTokens?.gte === "number") {
+      if (usedTokens >= where.usedTokens.gte) {
+        usedTokens -= data.usedTokens.decrement;
+        return { count: 1 };
+      }
+      return { count: 0 };
+    }
+    return { count: 0 };
+  };
   prisma.bookAnalysis.update = async ({ data }) => {
     usedTokens += data.usedTokens.increment;
     return { budgetTokens, usedTokens };
@@ -354,6 +380,36 @@ test("Phase 2 P4 Zero-LLM Preflight: estimates 3M-char book with zero LLM calls 
       sourceRange: { startChapterIndex: 50, endChapterIndex: 79 },
     });
     assert.equal(midRange.selectedEstimate.coversOpeningChapters, false);
+
+    // P1-12: All presets align sectionKeys with BOOK_ANALYSIS_PRESETS
+    for (const preset of result.presets) {
+      const presetSpec = BOOK_ANALYSIS_PRESETS.find((item) => item.key === preset.presetKey);
+      assert.ok(presetSpec, `missing BOOK_ANALYSIS_PRESETS entry for ${preset.presetKey}`);
+      assert.deepEqual(
+        preset.enabledSectionKeys,
+        [...presetSpec.sectionKeys],
+        `preset ${preset.id} must match BOOK_ANALYSIS_PRESETS.${preset.presetKey}`,
+      );
+    }
+
+    // P1-12: Headingless 1M-char book MUST NOT emit unexecutable golden_opening with sourceRange: null
+    const headinglessBook = buildThreeMillionCharBookWithoutToc().slice(0, 1_000_000);
+    prisma.knowledgeDocument.findUnique = async () => ({
+      id: "doc-no-toc",
+      title: "百万字无目录书",
+      activeVersionId: "ver-no-toc",
+      versions: [{ id: "ver-no-toc", versionNumber: 1, content: headinglessBook }],
+    });
+    const noTocResult = await preflight.inspect({
+      documentId: "doc-no-toc",
+      provider: "deepseek",
+      model: "deepseek-chat",
+    });
+    assert.equal(noTocResult.detectedChapterCount, 0);
+    assert.equal(noTocResult.presets.some((p) => p.id === "golden_opening"), false);
+    assert.equal(noTocResult.recommendedPresetId, "quick_full");
+    const quickFull = noTocResult.presets.find((p) => p.id === "quick_full");
+    assert.ok(quickFull && quickFull.estimate.scopeChars === headinglessBook.length);
   } finally {
     prisma.knowledgeDocument.findUnique = originalDocFindUnique;
     prisma.documentChapter.findMany = originalChapterFindMany;
@@ -560,4 +616,91 @@ test("Phase 2 P3-P4 Blueprint: Ch. 51-80 forces opening fields unknown, Layer 2 
   );
   assert.match(handoff.description, /每 5 章完成一次局势反杀升级/);
   assert.doesNotMatch(JSON.stringify(handoff), /叶玄尘|九曜玄城|苍穹旧录|an-mid|开篇节奏基准/);
+
+  // P1-13 regressions:
+  // (a) readReferenceSource strips chapter titles from analyzedChapterRange (numeric-only)
+  const titledSource = await readReferenceSource({ analysisId: "an-titled", sectionKeys: ["plot_structure"] }, {
+    bookAnalysis: {
+      findUnique: async () => ({
+        id: "an-titled",
+        title: "参考书",
+        status: "succeeded",
+        documentVersionId: "v1",
+        sourceStartChapterIndex: 0,
+        sourceEndChapterIndex: 2,
+        sourceStartOffset: 0,
+        sourceEndOffset: 1000,
+        sourceScopeLabel: "第1章 叶玄尘现身 ~ 第3章 血洗青云宗",
+        sections: [{
+          sectionKey: "plot_structure",
+          status: "succeeded",
+          editedContent: "前导字夺回秘印并触发长达十章的宗门内斗反杀链条后缀",
+          structuredDataJson: null,
+          aiContent: null,
+          evidenceJson: null,
+        }],
+        characters: [{ name: "叶玄尘" }],
+      }),
+    },
+  });
+  assert.equal(titledSource.coverage.analyzedChapterRange, "第 1-3 章");
+  assert.doesNotMatch(titledSource.coverage.analyzedChapterRange, /叶玄尘|青云宗/);
+
+  // (b) Ch. 1-3 allows hookPattern/firstRewardByChapter (<=3), forces Ch. 10 & Ch. 30 counts "unknown"
+  const ch1to3Blueprint = normalizeReferenceCraftBlueprint({
+    opening: { hookPattern: "开篇三章强压迫反杀", firstRewardByChapter: 2 },
+    rhythm: { chapter10RewardCount: 4, chapter30MajorReversalCount: 2, escalationCadence: "三章一小高潮", endingHookPattern: "章尾反转" },
+  }, {
+    coversOpeningChapters: true,
+    analyzedChapterRange: "第 1-3 章",
+    startChapterIndex: 0,
+    endChapterIndex: 2,
+  });
+  assert.equal(ch1to3Blueprint.opening.hookPattern, "开篇三章强压迫反杀");
+  assert.equal(ch1to3Blueprint.opening.firstRewardByChapter, 2);
+  assert.equal(ch1to3Blueprint.rhythm.chapter10RewardCount, "unknown");
+  assert.equal(ch1to3Blueprint.rhythm.chapter30MajorReversalCount, "unknown");
+
+  // (c) Ch. 20-80 forces ALL opening metrics "unknown" even if coversOpeningChapters was passed as true
+  const ch20to80Blueprint = normalizeReferenceCraftBlueprint({
+    opening: { hookPattern: "伪造开篇", firstRewardByChapter: 3 },
+    rhythm: { chapter10RewardCount: 3, chapter30MajorReversalCount: 2, escalationCadence: "阶段升级", endingHookPattern: "钩子" },
+  }, {
+    coversOpeningChapters: true,
+    analyzedChapterRange: "第 20-80 章",
+    startChapterIndex: 19,
+    endChapterIndex: 79,
+  });
+  assert.equal(ch20to80Blueprint.opening.hookPattern, "unknown");
+  assert.equal(ch20to80Blueprint.opening.firstRewardByChapter, "unknown");
+  assert.equal(ch20to80Blueprint.rhythm.chapter10RewardCount, "unknown");
+  assert.equal(ch20to80Blueprint.rhythm.chapter30MajorReversalCount, "unknown");
+
+  // (d) 16-char overlap catches +1 offset shift cleanly (step=1 full-stride index)
+  const shiftedOverlap = validateReferenceCraftIsolation(
+    titledSource,
+    cleanAbstract,
+    { ...cleanBrief, originalIdea: "甲乙丙夺回秘印并触发长达十章的宗门内斗反杀链条丁戊" },
+  );
+  assert.equal(shiftedOverlap.passed, false);
+  assert.equal(shiftedOverlap.violations[0].layer, "text_overlap");
+
+  // (e) Layer 2A blocks leaky abstract BEFORE ports.generate() is ever invoked!
+  let generateCalled = false;
+  await assert.rejects(
+    () => generateIsolatedReferenceBrief(titledSource, {
+      stage: async () => {},
+      abstract: async () => ({
+        ...cleanAbstract,
+        mechanisms: ["直接照搬叶玄尘的修炼路径"],
+      }),
+      generate: async () => {
+        generateCalled = true;
+        return cleanBrief;
+      },
+      review: async () => true,
+    }),
+    /过于接近/,
+  );
+  assert.equal(generateCalled, false, "leaky abstract must be rejected BEFORE invoking ports.generate");
 });

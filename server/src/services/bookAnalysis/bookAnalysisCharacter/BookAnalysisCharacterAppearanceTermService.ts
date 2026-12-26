@@ -137,7 +137,8 @@ export class BookAnalysisCharacterAppearanceTermService {
       readProfileAppearance(profile).length + terms.reduce((sum, term) => sum + term.text.length + 120, 0),
       context.maxTokens,
     );
-    const reservedTokens = await budgetGuard.reserveBeforeSection(estimatedTokens);
+    let reservedTokens = await budgetGuard.reserveBeforeSection(estimatedTokens);
+    let settled = false;
     let result;
     try {
       result = await this.promptRunner({
@@ -166,9 +167,14 @@ export class BookAnalysisCharacterAppearanceTermService {
           maxTokens: context.maxTokens,
         },
       });
-      await budgetGuard.onSectionFinished(result.meta?.tokenUsage, reservedTokens, estimatedTokens);
+      settled = true;
+      const toSettle = reservedTokens;
+      reservedTokens = 0;
+      await budgetGuard.onSectionFinished(result.meta?.tokenUsage, toSettle, estimatedTokens);
     } catch (callError) {
-      budgetGuard.releaseReservation(reservedTokens);
+      if (!settled && reservedTokens > 0) {
+        await budgetGuard.releaseReservation(reservedTokens);
+      }
       throw callError;
     }
 

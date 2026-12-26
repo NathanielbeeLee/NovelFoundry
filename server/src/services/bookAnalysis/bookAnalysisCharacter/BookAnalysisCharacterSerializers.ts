@@ -72,6 +72,53 @@ export function normalizeCandidateName(value: string): string {
     .toLowerCase();
 }
 
+export function normalizeProfileSections(
+  rawSections: unknown,
+  dimensions: BookAnalysisCharacterDimension[],
+  depth: BookAnalysisCharacterGenerationDepth,
+  profile: CharacterProfile,
+  evidence: unknown[],
+): unknown[] {
+  if (Array.isArray(rawSections) && rawSections.length > 0) {
+    return rawSections
+      .filter((section) => section && typeof section === "object")
+      .map((section) => ({
+        ...(section as Record<string, unknown>),
+        depth: normalizeDepth((section as Record<string, unknown>).depth ?? depth),
+        updatedAt: new Date().toISOString(),
+      }));
+  }
+  const profileByDimension: Partial<Record<BookAnalysisCharacterDimension, string>> = {
+    basic: [profile.name, profile.role].filter(Boolean).join("："),
+    appearance: [profile.appearance, profile.physique, profile.attireStyle, profile.signatureDetail].filter(Boolean).join("；"),
+    personality: profile.personality,
+    motivation: [profile.outerGoal, profile.innerNeed, profile.fear, profile.wound, profile.misbelief].filter(Boolean).join("；"),
+    arc: profile.growthTrajectory,
+    relations: profile.keyRelations?.map((item) => `${item.targetName}：${item.relationType}${item.description ? `，${item.description}` : ""}`).join("；"),
+    scenes: profile.highlightScenes?.map((item) => `${item.sceneLabel}：${item.performance}`).join("；"),
+    languageStyle: profile.speakingStyle,
+    values: profile.values,
+  };
+  return dimensions
+    .map((dimension) => {
+      const content = profileByDimension[dimension]?.trim();
+      if (!content) {
+        return null;
+      }
+      return {
+        dimension,
+        title: dimension,
+        depth,
+        content,
+        evidence: evidence.filter((item) =>
+          item && typeof item === "object" && (item as Record<string, unknown>).dimension === dimension,
+        ),
+        updatedAt: new Date().toISOString(),
+      };
+    })
+    .filter(Boolean);
+}
+
 export function normalizeDimensions(value: unknown): BookAnalysisCharacterDimension[] {
   if (!Array.isArray(value)) {
     return DEFAULT_CHARACTER_DIMENSIONS;

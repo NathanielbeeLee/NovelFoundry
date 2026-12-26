@@ -9,6 +9,11 @@ import type { RetrievedChunk } from "../../rag/types";
 
 export interface CharacterDimensionRetrievalInput {
   documentId: string;
+  documentVersionId?: string;
+  sourceStartChapterIndex?: number | null;
+  sourceEndChapterIndex?: number | null;
+  sourceStartOffset?: number | null;
+  sourceEndOffset?: number | null;
   characterName: string;
   dimensions: BookAnalysisCharacterDimension[];
   occurringChapters?: string[];
@@ -20,20 +25,92 @@ export interface CharacterDimensionRetrievalResult {
   chunkIds: string[];
 }
 
-function readChapterIndex(chunk: RetrievedChunk): number | undefined {
+function parseChunkMetadata(chunk: RetrievedChunk): Record<string, unknown> | null {
   if (!chunk.metadataJson) {
-    return undefined;
+    return null;
   }
   try {
-    const metadata = JSON.parse(chunk.metadataJson) as Record<string, unknown>;
-    return typeof metadata.chapterIndex === "number"
-      ? metadata.chapterIndex
-      : typeof metadata.chapterOrder === "number"
-        ? metadata.chapterOrder - 1
-        : undefined;
+    const parsed = JSON.parse(chunk.metadataJson) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
   } catch {
+    return null;
+  }
+}
+
+function readChapterIndex(chunk: RetrievedChunk): number | undefined {
+  const metadata = parseChunkMetadata(chunk);
+  if (!metadata) {
     return undefined;
   }
+  if (typeof metadata.chapterIndex === "number" && Number.isInteger(metadata.chapterIndex)) {
+    return metadata.chapterIndex;
+  }
+  if (typeof metadata.chapterOrder === "number" && Number.isInteger(metadata.chapterOrder)) {
+    return metadata.chapterOrder - 1;
+  }
+  return undefined;
+}
+
+/**
+ * Enforces version and chapter-range isolation for deep/exhaustive character RAG:
+ * chunks whose documentVersionId or chapter/offset placement cannot be verified
+ * within the analysis's selected scope are strictly excluded.
+ */
+export function isChunkWithinAnalysisScope(
+  chunk: RetrievedChunk,
+  input: Pick<
+    CharacterDimensionRetrievalInput,
+    | "documentVersionId"
+    | "sourceStartChapterIndex"
+    | "sourceEndChapterIndex"
+    | "sourceStartOffset"
+    | "sourceEndOffset"
+  >,
+): boolean {
+  const metadata = parseChunkMetadata(chunk);
+  if (input.documentVersionId) {
+    const chunkVersionId = typeof metadata?.activeVersionId === "string"
+      ? metadata.activeVersionId
+      : typeof metadata?.documentVersionId === "string"
+        ? metadata.documentVersionId
+        : typeof metadata?.versionId === "string"
+          ? metadata.versionId
+          : null;
+    if (!chunkVersionId || chunkVersionId !== input.documentVersionId) {
+      return false;
+    }
+  }
+
+  const hasChapterScope = input.sourceStartChapterIndex != null || input.sourceEndChapterIndex != null;
+  if (!hasChapterScope) {
+    return true;
+  }
+
+  const chapterIndex = readChapterIndex(chunk);
+  if (typeof chapterIndex === "number") {
+    if (input.sourceStartChapterIndex != null && chapterIndex < input.sourceStartChapterIndex) {
+      return false;
+    }
+    if (input.sourceEndChapterIndex != null && chapterIndex > input.sourceEndChapterIndex) {
+      return false;
+    }
+    return true;
+  }
+
+  // Fallback to exact verified offsets when chapterIndex is absent from chunk metadata.
+  if (
+    metadata
+    && typeof input.sourceStartOffset === "number"
+    && typeof input.sourceEndOffset === "number"
+    && typeof metadata.startOffset === "number"
+    && typeof metadata.endOffset === "number"
+  ) {
+    return metadata.startOffset >= input.sourceStartOffset && metadata.endOffset <= input.sourceEndOffset;
+  }
+
+  return false;
 }
 
 export function buildBookAnalysisCharacterDimensionQuery(
@@ -71,6 +148,9 @@ export class BookAnalysisCharacterRagAdapter {
         },
       });
       for (const row of rows) {
+        if (!isChunkWithinAnalysisScope(row, input)) {
+          continue;
+        }
         if (!chunksById.has(row.id)) {
           chunksById.set(row.id, { ...row, dimension });
         }

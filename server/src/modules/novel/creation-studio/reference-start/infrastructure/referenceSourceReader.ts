@@ -61,11 +61,16 @@ export async function readReferenceSource(
 
   const startChapterIndex = row.sourceStartChapterIndex ?? null;
   const endChapterIndex = row.sourceEndChapterIndex ?? null;
-  const coversOpeningChapters = startChapterIndex === null || startChapterIndex < OPENING_WINDOW_CHAPTER_LIMIT;
-  const analyzedChapterRange = row.sourceScopeLabel?.trim()
-    || (startChapterIndex !== null && endChapterIndex !== null
+  const coversOpeningChapters =
+    startChapterIndex === null
+      ? true
+      : startChapterIndex === 0 && (endChapterIndex === null || endChapterIndex >= OPENING_WINDOW_CHAPTER_LIMIT - 1);
+  // Numeric-only chapter range so raw reference chapter titles from sourceScopeLabel
+  // NEVER enter the craft blueprint or original brief generator.
+  const analyzedChapterRange =
+    startChapterIndex !== null && endChapterIndex !== null
       ? `第 ${startChapterIndex + 1}-${endChapterIndex + 1} 章`
-      : "全本");
+      : "全本";
   const evidenceFingerprints = selected.map((key) => {
     const section = row.sections.find((item) => item.sectionKey === key);
     return section?.evidenceJson?.trim() || "";
@@ -95,6 +100,8 @@ export async function readReferenceSource(
     coverage: {
       coversOpeningChapters,
       analyzedChapterRange,
+      startChapterIndex,
+      endChapterIndex,
     },
     ...(knownEntityNames.length > 0 ? { knownEntityNames } : {}),
   };

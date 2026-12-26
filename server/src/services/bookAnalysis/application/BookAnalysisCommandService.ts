@@ -302,7 +302,7 @@ export class BookAnalysisCommandService {
   }
 
   async rebuildAnalysis(analysisId: string): Promise<BookAnalysisDetail> {
-    return this.queueRebuildAnalysis(analysisId, { resetUsedTokens: true });
+    return this.queueRebuildAnalysis(analysisId, { resetUsedTokens: false });
   }
 
   private async queueRebuildAnalysis(
@@ -631,7 +631,11 @@ export class BookAnalysisCommandService {
     if (!input.range) {
       return null;
     }
-    const result = await this.documentChapterService.ensureChaptersForVersion(input.documentVersionId, input.documentId);
+    const result = await this.documentChapterService.ensureChaptersForVersion(
+      input.documentVersionId,
+      input.documentId,
+      { allowLlmFallback: false },
+    );
     const startChapter = result.chapters.find((chapter) => chapter.chapterIndex === input.range?.startChapterIndex);
     const endChapter = result.chapters.find((chapter) => chapter.chapterIndex === input.range?.endChapterIndex);
     if (!startChapter || !endChapter || endChapter.endOffset <= startChapter.startOffset) {

@@ -22,7 +22,7 @@ import {
   estimateBookAnalysisCallTokens,
 } from "../caching/bookAnalysis.budget";
 import { BookAnalysisSourceCacheService } from "../caching/bookAnalysis.cache";
-import { buildBookAnalysisSourceScope } from "../generation/sourceScope";
+import { buildBookAnalysisSourceScope, type BookAnalysisSourceScope } from "../generation/sourceScope";
 import {
   getEffectiveContent,
   normalizeMaxTokens,
@@ -35,6 +35,7 @@ import {
   normalizeDepth,
   normalizeDimensions,
   normalizeProfile,
+  normalizeProfileSections,
   parseJsonObject,
   parseStringArray,
   serializeCharacter,
@@ -48,6 +49,8 @@ type CharacterPromptRunner = typeof runStructuredPrompt;
 
 type CharacterGenerationContext = {
   documentId: string;
+  documentVersionId: string;
+  sourceScope: Pick<BookAnalysisSourceScope, "startChapterIndex" | "endChapterIndex" | "startOffset" | "endOffset">;
   provider: LLMProvider;
   model?: string;
   temperature: number;
@@ -213,7 +216,8 @@ export class BookAnalysisCharacterService {
       context.notesText.length + context.characterSystemContext.length,
       context.maxTokens,
     );
-    const reservedTokens = await budgetGuard.reserveBeforeSection(estimatedTokens);
+    let reservedTokens = await budgetGuard.reserveBeforeSection(estimatedTokens);
+    let settled = false;
     let result;
     try {
       result = await this.promptRunner({
@@ -231,9 +235,14 @@ export class BookAnalysisCharacterService {
           maxTokens: context.maxTokens,
         },
       });
-      await budgetGuard.onSectionFinished(result.meta?.tokenUsage, reservedTokens, estimatedTokens);
+      settled = true;
+      const toSettle = reservedTokens;
+      reservedTokens = 0;
+      await budgetGuard.onSectionFinished(result.meta?.tokenUsage, toSettle, estimatedTokens);
     } catch (error) {
-      budgetGuard.releaseReservation(reservedTokens);
+      if (!settled && reservedTokens > 0) {
+        await budgetGuard.releaseReservation(reservedTokens);
+      }
       throw error;
     }
 
@@ -362,6 +371,8 @@ export class BookAnalysisCharacterService {
       temperature,
       maxTokens,
       documentId: analysis.documentId,
+      documentVersionId: analysis.documentVersionId,
+      sourceScope,
       characterSystemContext: characterSystemSection ? getEffectiveContent(characterSystemSection) : "",
       notesText: renderNotesForPrompt(notesResult.notes, "character_system"),
     };
@@ -472,6 +483,11 @@ export class BookAnalysisCharacterService {
       const ragEvidence = generationDepth === "deep" || generationDepth === "exhaustive"
         ? await bookAnalysisCharacterRagAdapter.retrieveDimensionEvidence({
           documentId: context.documentId,
+          documentVersionId: context.documentVersionId,
+          sourceStartChapterIndex: context.sourceScope.startChapterIndex,
+          sourceEndChapterIndex: context.sourceScope.endChapterIndex,
+          sourceStartOffset: context.sourceScope.startOffset,
+          sourceEndOffset: context.sourceScope.endOffset,
           characterName: character.name,
           dimensions: selectedDimensions,
           occurringChapters,
@@ -481,7 +497,8 @@ export class BookAnalysisCharacterService {
         context.notesText.length + context.characterSystemContext.length + ragEvidence.promptBlock.length,
         context.maxTokens,
       );
-      const reservedTokens = await budgetGuard.reserveBeforeSection(estimatedTokens);
+      let reservedTokens = await budgetGuard.reserveBeforeSection(estimatedTokens);
+      let settled = false;
       let result;
       try {
         result = await this.promptRunner({
@@ -507,9 +524,14 @@ export class BookAnalysisCharacterService {
             maxTokens: context.maxTokens,
           },
         });
-        await budgetGuard.onSectionFinished(result.meta?.tokenUsage, reservedTokens, estimatedTokens);
+        settled = true;
+        const toSettle = reservedTokens;
+        reservedTokens = 0;
+        await budgetGuard.onSectionFinished(result.meta?.tokenUsage, toSettle, estimatedTokens);
       } catch (callError) {
-        budgetGuard.releaseReservation(reservedTokens);
+        if (!settled && reservedTokens > 0) {
+          await budgetGuard.releaseReservation(reservedTokens);
+        }
         throw callError;
       }
       const row = result.output?.character;
@@ -518,7 +540,7 @@ export class BookAnalysisCharacterService {
       const role = typeof row?.role === "string" ? row.role.trim() : character.role;
       const profile = normalizeProfile(row?.profile && typeof row.profile === "object" ? row.profile : {}, name, role);
       const modelEvidence = Array.isArray(row?.evidence) ? row.evidence : [];
-      const profileSections = this.normalizeProfileSections(row?.profileSections, selectedDimensions, generationDepth, profile, [
+      const profileSections = normalizeProfileSections(row?.profileSections, selectedDimensions, generationDepth, profile, [
         ...modelEvidence,
         ...ragEvidence.evidence,
       ]);
@@ -624,53 +646,6 @@ export class BookAnalysisCharacterService {
         });
       }
     });
-  }
-
-  private normalizeProfileSections(
-    rawSections: unknown,
-    dimensions: BookAnalysisCharacterDimension[],
-    depth: BookAnalysisCharacterGenerationDepth,
-    profile: CharacterProfile,
-    evidence: unknown[],
-  ): unknown[] {
-    if (Array.isArray(rawSections) && rawSections.length > 0) {
-      return rawSections
-        .filter((section) => section && typeof section === "object")
-        .map((section) => ({
-          ...(section as Record<string, unknown>),
-          depth: normalizeDepth((section as Record<string, unknown>).depth ?? depth),
-          updatedAt: new Date().toISOString(),
-        }));
-    }
-    const profileByDimension: Partial<Record<BookAnalysisCharacterDimension, string>> = {
-      basic: [profile.name, profile.role].filter(Boolean).join("："),
-      appearance: [profile.appearance, profile.physique, profile.attireStyle, profile.signatureDetail].filter(Boolean).join("；"),
-      personality: profile.personality,
-      motivation: [profile.outerGoal, profile.innerNeed, profile.fear, profile.wound, profile.misbelief].filter(Boolean).join("；"),
-      arc: profile.growthTrajectory,
-      relations: profile.keyRelations?.map((item) => `${item.targetName}：${item.relationType}${item.description ? `，${item.description}` : ""}`).join("；"),
-      scenes: profile.highlightScenes?.map((item) => `${item.sceneLabel}：${item.performance}`).join("；"),
-      languageStyle: profile.speakingStyle,
-      values: profile.values,
-    };
-    return dimensions
-      .map((dimension) => {
-        const content = profileByDimension[dimension]?.trim();
-        if (!content) {
-          return null;
-        }
-        return {
-          dimension,
-          title: dimension,
-          depth,
-          content,
-          evidence: evidence.filter((item) =>
-            item && typeof item === "object" && (item as Record<string, unknown>).dimension === dimension,
-          ),
-          updatedAt: new Date().toISOString(),
-        };
-      })
-      .filter(Boolean);
   }
 
   private async assertAnalysisWritable(analysisId: string): Promise<void> {

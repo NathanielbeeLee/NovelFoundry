@@ -25,6 +25,38 @@ export interface GenerateBookAnalysisSectionOptions {
   openingNotes?: SourceNote[];
   leafNotes?: SourceNote[];
   coversOpeningChapters?: boolean;
+  onLlmReturned?: (usage: LlmTokenUsageSnapshot | null) => Promise<void> | void;
+}
+
+export function estimateBookAnalysisSectionPromptChars(
+  sectionKey: BookAnalysisSectionKey,
+  notes: SourceNote[],
+  provider: LLMProvider,
+  model?: string,
+  options: GenerateBookAnalysisSectionOptions = {},
+): number {
+  const prompt = SECTION_PROMPTS[sectionKey];
+  const selectedNotes = selectSectionNotesWithTreeEvidence({
+    sectionKey,
+    topNotes: notes,
+    openingNotes: options.openingNotes,
+    leafNotes: options.leafNotes,
+    coversOpeningChapters: options.coversOpeningChapters,
+    provider,
+    model,
+  });
+  const notesText = renderNotesForPrompt(selectedNotes, sectionKey);
+  const overviewContextText = sectionKey === "overview" || !options.overviewContext
+    ? ""
+    : renderOverviewContextForPrompt(options.overviewContext);
+  return (
+    prompt.length
+    + notesText.length
+    + overviewContextText.length
+    + (options.userFocusInstruction?.length ?? 0)
+    + (options.sectionFocusInstruction?.length ?? 0)
+    + 1_200
+  );
 }
 
 export class BookAnalysisSectionWriter {
@@ -70,6 +102,14 @@ export class BookAnalysisSectionWriter {
         maxTokens: normalizeMaxTokens(maxTokens),
       },
     });
+
+    // Report raw provider usage immediately once the LLM call returns (BEFORE
+    // output validation) so empty/invalid outputs are still billed conservatively.
+    const rawUsage = result.meta?.tokenUsage && result.meta.tokenUsage.totalTokens > 0
+      ? result.meta.tokenUsage
+      : null;
+    await options.onLlmReturned?.(rawUsage);
+
     const parsed = result.output as Record<string, unknown>;
     const markdown = typeof parsed?.markdown === "string" ? parsed.markdown.trim() : "";
     if (!markdown) {
@@ -90,11 +130,7 @@ export class BookAnalysisSectionWriter {
       structuredData: normalizedStructuredData.structuredData,
       normalizationWarnings: normalizedStructuredData.normalizationWarnings,
       evidence,
-      tokenUsage: buildSectionTokenUsage(
-        result.meta?.tokenUsage,
-        result.context?.estimatedInputTokens ?? 0,
-        markdown,
-      ),
+      tokenUsage: rawUsage,
     };
   }
 
@@ -110,7 +146,7 @@ export class BookAnalysisSectionWriter {
     model?: string;
     temperature?: number;
     maxTokens?: number;
-    onUsage?: (usage: LlmTokenUsageSnapshot | null) => void;
+    onUsage?: (usage: LlmTokenUsageSnapshot | null) => Promise<void> | void;
   }): Promise<string> {
     const selectedNotes = selectSectionNotesWithTreeEvidence({
       sectionKey: input.sectionKey,
@@ -138,38 +174,22 @@ export class BookAnalysisSectionWriter {
         maxTokens: normalizeMaxTokens(input.maxTokens),
       },
     });
+    const rawUsage = result.meta?.tokenUsage && result.meta.tokenUsage.totalTokens > 0
+      ? result.meta.tokenUsage
+      : null;
+    await input.onUsage?.(rawUsage);
+
     const parsed = result.output as Record<string, unknown>;
     const optimizedDraft = typeof parsed?.optimizedDraft === "string" ? parsed.optimizedDraft.trim() : "";
     if (!optimizedDraft) {
       throw new Error(`Section "${input.sectionKey}" optimization returned empty draft.`);
     }
-    input.onUsage?.(
-      buildSectionTokenUsage(
-        result.meta?.tokenUsage,
-        result.context?.estimatedInputTokens ?? 0,
-        optimizedDraft,
-      ),
-    );
     return optimizedDraft;
   }
 }
 
 function normalizeInstructionForPrompt(value: string | null | undefined): string {
   return value?.trim() || "";
-}
-
-function buildSectionTokenUsage(
-  usage: LlmTokenUsageSnapshot | null | undefined,
-  estimatedInputTokens: number,
-  markdown: string,
-): LlmTokenUsageSnapshot | null {
-  if (usage && usage.totalTokens > 0) {
-    return usage;
-  }
-  const promptTokens = Math.max(0, Math.round(estimatedInputTokens));
-  const completionTokens = Math.max(0, Math.ceil(markdown.length / 4));
-  const totalTokens = promptTokens + completionTokens;
-  return totalTokens > 0 ? { promptTokens, completionTokens, totalTokens } : null;
 }
 
 function renderOverviewContextForPrompt(context: BookAnalysisOverviewContext): string {

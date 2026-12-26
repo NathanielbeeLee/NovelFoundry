@@ -4,7 +4,6 @@ import { prisma } from "../../db/prisma";
 import {
   BookAnalysisBudgetExceededError,
   BookAnalysisBudgetGuard,
-  estimateBookAnalysisCallTokens,
 } from "./caching/bookAnalysis.budget";
 import { BookAnalysisSourceCacheService } from "./caching/bookAnalysis.cache";
 import { getBookAnalysisSectionConcurrency } from "./shared/bookAnalysis.config";
@@ -51,6 +50,7 @@ import {
 } from "./generation/overviewContext";
 import { getDocumentChaptersSafely } from "./generation/documentChapters";
 import { optimizeSectionPreview as runOptimizeSectionPreview } from "./generation/optimizeSectionPreview";
+import { executeGuardedBookAnalysisSection } from "./generation/sectionExecution";
 
 const OVERVIEW_SECTION_PROGRESS_SHARE = 0.25;
 
@@ -201,27 +201,21 @@ export class BookAnalysisGenerationService {
             },
           });
 
-          let reservedTokens = 0;
-          const sectionEstimatedTokens = estimateBookAnalysisCallTokens(4_000, maxTokens);
           try {
-            reservedTokens = await budgetGuard.reserveBeforeSection(sectionEstimatedTokens);
-            const generated = await this.sectionWriter.generateSection(
-              "overview",
+            const generated = await executeGuardedBookAnalysisSection({
+              analysisId,
+              sectionKey: "overview",
               notes,
               provider,
               model,
               temperature,
               maxTokens,
-              {
-                userFocusInstruction: analysis.userFocusInstruction,
-                sectionFocusInstruction: overviewSection.focusInstruction,
-                ...treeSectionOptions,
-              },
-            );
-            if (!generated.markdown || !generated.markdown.trim()) {
-              throw new Error("Overview section generated empty markdown.");
-            }
-            await ensureNotCancelled(analysisId);
+              userFocusInstruction: analysis.userFocusInstruction,
+              sectionFocusInstruction: overviewSection.focusInstruction,
+              ...treeSectionOptions,
+              budgetGuard,
+              sectionWriter: this.sectionWriter,
+            });
             const evidence = bindEvidenceToDocumentChapters(
               generated.evidence,
               documentChapters,
@@ -248,10 +242,7 @@ export class BookAnalysisGenerationService {
             }
 
             summary = buildAnalysisSummaryFromContent(generated.markdown);
-            await budgetGuard.onSectionFinished(generated.tokenUsage, reservedTokens, sectionEstimatedTokens);
-            reservedTokens = 0;
           } catch (error) {
-            budgetGuard.releaseReservation(reservedTokens);
             if (error instanceof AnalysisCancelledError || error instanceof BookAnalysisBudgetExceededError || error instanceof AnalysisTimeoutError) {
               throw error;
             }
@@ -310,28 +301,22 @@ export class BookAnalysisGenerationService {
             },
           });
 
-          let reservedTokens = 0;
-          const sectionEstimatedTokens = estimateBookAnalysisCallTokens(4_000, maxTokens);
           try {
-            reservedTokens = await budgetGuard.reserveBeforeSection(sectionEstimatedTokens);
-            const generated = await this.sectionWriter.generateSection(
-              section.sectionKey as BookAnalysisSectionKey,
+            const generated = await executeGuardedBookAnalysisSection({
+              analysisId,
+              sectionKey: section.sectionKey as BookAnalysisSectionKey,
               notes,
               provider,
               model,
               temperature,
               maxTokens,
-              {
-                overviewContext,
-                userFocusInstruction: analysis.userFocusInstruction,
-                sectionFocusInstruction: section.focusInstruction,
-                ...treeSectionOptions,
-              },
-            );
-            if (!generated.markdown || !generated.markdown.trim()) {
-              throw new Error(`Section "${section.sectionKey}" generated empty markdown.`);
-            }
-            await ensureNotCancelled(analysisId);
+              overviewContext,
+              userFocusInstruction: analysis.userFocusInstruction,
+              sectionFocusInstruction: section.focusInstruction,
+              ...treeSectionOptions,
+              budgetGuard,
+              sectionWriter: this.sectionWriter,
+            });
             const evidence = bindEvidenceToDocumentChapters(
               generated.evidence,
               documentChapters,
@@ -355,11 +340,7 @@ export class BookAnalysisGenerationService {
                 },
               });
             }
-            await budgetGuard.onSectionFinished(generated.tokenUsage, reservedTokens, sectionEstimatedTokens);
-            reservedTokens = 0;
-
           } catch (error) {
-            budgetGuard.releaseReservation(reservedTokens);
             if (error instanceof AnalysisCancelledError || error instanceof BookAnalysisBudgetExceededError || error instanceof AnalysisTimeoutError) {
               throw error;
             }
@@ -511,32 +492,21 @@ export class BookAnalysisGenerationService {
           : buildOverviewContextFromSection(analysis.sections.find((item) => item.sectionKey === "overview"));
 
         await ensureNotCancelled(analysisId);
-        const singleEstimatedTokens = estimateBookAnalysisCallTokens(4_000, maxTokens);
-        const singleReserved = await budgetGuard.reserveBeforeSection(singleEstimatedTokens);
-        let generated;
-        try {
-          generated = await this.sectionWriter.generateSection(
-            sectionKey,
-            notes,
-            provider,
-            model,
-            temperature,
-            maxTokens,
-            {
-              overviewContext,
-              userFocusInstruction: analysis.userFocusInstruction,
-              sectionFocusInstruction: section.focusInstruction,
-              ...treeSectionOptions,
-            },
-          );
-          if (!generated.markdown || !generated.markdown.trim()) {
-            throw new Error(`Section "${sectionKey}" generated empty markdown.`);
-          }
-          await ensureNotCancelled(analysisId);
-        } catch (sectionError) {
-          budgetGuard.releaseReservation(singleReserved);
-          throw sectionError;
-        }
+        const generated = await executeGuardedBookAnalysisSection({
+          analysisId,
+          sectionKey,
+          notes,
+          provider,
+          model,
+          temperature,
+          maxTokens,
+          overviewContext,
+          userFocusInstruction: analysis.userFocusInstruction,
+          sectionFocusInstruction: section.focusInstruction,
+          ...treeSectionOptions,
+          budgetGuard,
+          sectionWriter: this.sectionWriter,
+        });
         const evidence = bindEvidenceToDocumentChapters(
           generated.evidence,
           documentChapters,
@@ -560,7 +530,6 @@ export class BookAnalysisGenerationService {
             },
           });
         }
-        await budgetGuard.onSectionFinished(generated.tokenUsage, singleReserved, singleEstimatedTokens);
 
         const sectionStatuses = await prisma.bookAnalysisSection.findMany({
           where: { analysisId },

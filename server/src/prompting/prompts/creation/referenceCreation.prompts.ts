@@ -75,7 +75,7 @@ export const referenceAbstractPrompt: PromptAsset<{
       "严禁输出原作专名、人物身份关系组合、独特世界规则、具体情节或原作事件序列；不能把换名的人物、设定、剧情当抽象机制。",
       "creativeConstraints 是用户希望创作的新作品偏好，也必须去除原作身份、情节和专名；用户请求沿用原作事实时，将其转为同等阅读体验的原创要求。",
       "mechanisms 必须是适用于多部不同故事的机制。",
-      "可额外输出 craftBlueprint（纯抽象工艺节奏蓝图）：opening.hookPattern、opening.firstRewardByChapter、rhythm.chapter10RewardCount、rhythm.chapter30MajorReversalCount、rhythm.escalationCadence、rhythm.endingHookPattern；不得包含原作专名或情节；如果当前分析范围未覆盖第 1-30 章或缺少依据，必须输出 \"unknown\"，严禁编造前 3/10/30 章结论。",
+      "可额外输出 craftBlueprint（纯抽象工艺节奏蓝图）：opening.hookPattern、opening.firstRewardByChapter、rhythm.chapter10RewardCount、rhythm.chapter30MajorReversalCount、rhythm.escalationCadence、rhythm.endingHookPattern；不得包含原作专名、原章节标题或具体情节；仅当分析范围真正覆盖对应绝对章节区间（前 3 章 / 前 10 章 / 前 30 章）且有明确依据时才填写对应字段，否则必须输出 \"unknown\"，严禁编造。",
       "输出严格 JSON。",
       input.retry ? "前一轮未通过独立性审查：重新提炼更抽象、能跨题材迁移的机制。" : "",
     ].filter(Boolean).join("\n")),

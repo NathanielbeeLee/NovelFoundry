@@ -259,13 +259,29 @@ export function sanitizeStyleContextForGeneration(
   context: ResolvedStyleContext,
   now: Date = new Date(),
 ): ResolvedStyleContext {
+  const sanitizedGenerationProfile = context.sanitizedGenerationProfile ?? sanitizeStyleContractForGeneration(
+    context.compiledBlocks?.contract,
+    (context.matchedBindings ?? []).flatMap((binding) => binding.styleProfile ? [binding.styleProfile] : []),
+    now,
+  );
+  // Strip raw sourceContent from matched style profiles before returning any runtime bundle
+  // while preserving compiledBlocks for downstream post-generation style review.
+  const strippedBindings = (context.matchedBindings ?? []).map((binding) => {
+    if (!binding.styleProfile || !("sourceContent" in binding.styleProfile)) {
+      return binding;
+    }
+    return {
+      ...binding,
+      styleProfile: {
+        ...binding.styleProfile,
+        sourceContent: null,
+      },
+    };
+  });
   return {
     ...context,
-    sanitizedGenerationProfile: context.sanitizedGenerationProfile ?? sanitizeStyleContractForGeneration(
-      context.compiledBlocks?.contract,
-      (context.matchedBindings ?? []).flatMap((binding) => binding.styleProfile ? [binding.styleProfile] : []),
-      now,
-    ),
+    matchedBindings: strippedBindings,
+    sanitizedGenerationProfile,
   };
 }
 

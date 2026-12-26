@@ -200,6 +200,7 @@ export class DocumentChapterService {
   async ensureChaptersForVersion(
     documentVersionId: string,
     documentId?: string,
+    options?: { allowLlmFallback?: boolean },
   ): Promise<DocumentChapterSplitResult> {
     await this.assertVersionBelongsToDocument(documentVersionId, documentId);
     const existing = await this.listChapters(documentVersionId);
@@ -210,12 +211,13 @@ export class DocumentChapterService {
         chapters: existing,
       };
     }
-    return this.rebuildChaptersForVersion(documentVersionId);
+    return this.rebuildChaptersForVersion(documentVersionId, documentId, options);
   }
 
   async rebuildChaptersForVersion(
     documentVersionId: string,
     documentId?: string,
+    options?: { allowLlmFallback?: boolean },
   ): Promise<DocumentChapterSplitResult> {
     const version = await prisma.knowledgeDocumentVersion.findUnique({
       where: { id: documentVersionId },
@@ -232,7 +234,7 @@ export class DocumentChapterService {
       throw new Error("Knowledge document version not found.");
     }
 
-    const drafts = await this.splitContent(version.content);
+    const drafts = await this.splitContent(version.content, options?.allowLlmFallback !== false);
     await prisma.$transaction(async (tx) => {
       await tx.documentChapter.deleteMany({ where: { documentVersionId } });
       await tx.documentChapter.createMany({
@@ -303,14 +305,16 @@ export class DocumentChapterService {
     }
   }
 
-  private async splitContent(content: string): Promise<ChapterDraft[]> {
+  private async splitContent(content: string, allowLlmFallback = true): Promise<ChapterDraft[]> {
     const ruleChapters = splitChaptersByRules(content);
     if (ruleChapters.length > 0) {
       return ruleChapters;
     }
-    const llmChapters = await this.splitContentWithLlm(content);
-    if (llmChapters.length > 0) {
-      return llmChapters;
+    if (allowLlmFallback) {
+      const llmChapters = await this.splitContentWithLlm(content);
+      if (llmChapters.length > 0) {
+        return llmChapters;
+      }
     }
     return buildSingleChapter(content);
   }

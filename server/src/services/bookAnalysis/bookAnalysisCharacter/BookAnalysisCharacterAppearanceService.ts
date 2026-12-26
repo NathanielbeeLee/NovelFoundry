@@ -234,7 +234,8 @@ export class BookAnalysisCharacterAppearanceService {
         chapter.content.length + characterNotesText.length,
         context.maxTokens,
       );
-      const snapshotReserved = await budgetGuard.reserveBeforeSection(snapshotEstimatedTokens);
+      let snapshotReserved = await budgetGuard.reserveBeforeSection(snapshotEstimatedTokens);
+      let snapshotSettled = false;
       let result;
       try {
         result = await this.promptRunner({
@@ -255,9 +256,14 @@ export class BookAnalysisCharacterAppearanceService {
             maxTokens: context.maxTokens,
           },
         });
-        await budgetGuard.onSectionFinished(result.meta?.tokenUsage, snapshotReserved, snapshotEstimatedTokens);
+        snapshotSettled = true;
+        const toSettle = snapshotReserved;
+        snapshotReserved = 0;
+        await budgetGuard.onSectionFinished(result.meta?.tokenUsage, toSettle, snapshotEstimatedTokens);
       } catch (callError) {
-        budgetGuard.releaseReservation(snapshotReserved);
+        if (!snapshotSettled && snapshotReserved > 0) {
+          await budgetGuard.releaseReservation(snapshotReserved);
+        }
         throw callError;
       }
       const snapshotEvidence = this.normalizeSnapshotEvidence(result.output.evidence, chapter.chapterIndex);
@@ -325,7 +331,8 @@ export class BookAnalysisCharacterAppearanceService {
       snapshot.appearanceJson ? `结构：${snapshot.appearanceJson}` : "",
     ].filter(Boolean).join("\n")).join("\n\n");
     const consolidateEstimatedTokens = estimateBookAnalysisCallTokens(snapshotsText.length, context.maxTokens);
-    const consolidateReserved = await budgetGuard.reserveBeforeSection(consolidateEstimatedTokens);
+    let consolidateReserved = await budgetGuard.reserveBeforeSection(consolidateEstimatedTokens);
+    let consolidateSettled = false;
     let result;
     try {
       result = await this.promptRunner({
@@ -345,9 +352,14 @@ export class BookAnalysisCharacterAppearanceService {
           maxTokens: context.maxTokens,
         },
       });
-      await budgetGuard.onSectionFinished(result.meta?.tokenUsage, consolidateReserved, consolidateEstimatedTokens);
+      consolidateSettled = true;
+      const toSettle = consolidateReserved;
+      consolidateReserved = 0;
+      await budgetGuard.onSectionFinished(result.meta?.tokenUsage, toSettle, consolidateEstimatedTokens);
     } catch (callError) {
-      budgetGuard.releaseReservation(consolidateReserved);
+      if (!consolidateSettled && consolidateReserved > 0) {
+        await budgetGuard.releaseReservation(consolidateReserved);
+      }
       throw callError;
     }
     const lastIndexedChapterIndex = snapshots.length > 0
@@ -581,6 +593,7 @@ export class BookAnalysisCharacterAppearanceService {
     const { chapters } = await this.chapterService.ensureChaptersForVersion(
       context.documentVersionId,
       context.documentId,
+      { allowLlmFallback: false },
     );
     return chapters
       .filter((chapter) =>

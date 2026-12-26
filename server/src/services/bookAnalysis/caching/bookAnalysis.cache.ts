@@ -273,7 +273,7 @@ export class BookAnalysisSourceCacheService {
     budgetGuard?: BookAnalysisBudgetGuard;
   }): Promise<SourceNote> {
     const estimatedTokens = estimateBookAnalysisCallTokens(input.segment.content.length, input.maxTokens);
-    const reservedTokens = input.budgetGuard
+    let reservedTokens = input.budgetGuard
       ? await input.budgetGuard.reserveBeforeSection(estimatedTokens)
       : 0;
 
@@ -291,13 +291,17 @@ export class BookAnalysisSourceCacheService {
           maxTokens: input.maxTokens,
         },
       });
+      // Settle usage immediately upon model return BEFORE output validation so
+      // invalid/empty responses are still billed against persistent budget.
+      const toSettle = reservedTokens;
+      reservedTokens = 0;
+      await input.budgetGuard?.onSectionFinished(result.meta?.tokenUsage, toSettle, estimatedTokens);
+
       const record = result.output as unknown as Record<string, unknown>;
       const summary = typeof record?.summary === "string" ? record.summary.trim() : "";
       if (!summary) {
         throw new Error(`Source note extraction returned empty summary for segment "${input.segment.label}".`);
       }
-
-      await input.budgetGuard?.onSectionFinished(result.meta?.tokenUsage, reservedTokens, estimatedTokens);
 
       return {
         sourceLabel: input.segment.label,
@@ -314,7 +318,9 @@ export class BookAnalysisSourceCacheService {
         evidence: toEvidenceList(record.evidence, input.segment.label),
       };
     } catch (error) {
-      input.budgetGuard?.releaseReservation(reservedTokens);
+      if (reservedTokens > 0) {
+        await input.budgetGuard?.releaseReservation(reservedTokens);
+      }
       throw error;
     }
   }
